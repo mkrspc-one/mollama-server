@@ -268,12 +268,18 @@ const chatAttachmentSchema = new mongoose.Schema({
     name: { type: String, required: true, maxlength: 255 },
     source: { type: String, enum: [SERVICE, 'fs-one'], default: SERVICE },
     path: { type: String, default: null },
-    text: { type: String, default: '', required: function needsText() { return !this.image; } },
+    text: { type: String, default: '', required: function needsText() { return !this.image && !this.indexed; } },
     image: { type: String, default: null },
     mime: { type: String, default: null },
     chars: { type: Number, required: true },
     tokens: { type: Number, required: true },
-    sent: { type: Boolean, default: false }
+    sent: { type: Boolean, default: false },
+    // A document too long to send whole is indexed instead (its pieces are IndexedFile records) and each reply is sent the
+    // passages that match; `indexedOn` says where the numbers were made: 'device' (free) or 'server' (charged).
+    indexed: { type: Boolean, default: false },
+    indexedOn: { type: String, default: null },
+    // A file from the person's own computer indexed there is kept there too: the computer that holds its pieces.
+    keptOn: { type: String, default: null }
 }, { timestamps: { createdAt: true, updatedAt: false } });
 
 const chatMessageSchema = new mongoose.Schema({
@@ -379,6 +385,43 @@ const chatSchema = new mongoose.Schema({
 chatSchema.index({ service: 1, owner: 1, updatedAt: -1 });
 
 export const Chat = mongoose.models.Chat || mongoose.model('Chat', chatSchema);
+
+// Searching a person's FilesystemOne folders: one record per person with the folders, the key of the personal
+// integration Mollama reads them with (sealed, never sent to the page) and what indexing has cost so far, and one record
+// per indexed file with its pieces and their numbers (one signed byte a number).
+const fileSearchSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, index: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    integration: { type: String, default: null },
+    key: { type: String, default: null, select: false },
+    folders: { type: [String], default: [] },
+    state: { type: String, enum: ['waiting', 'indexing', 'ready', 'paused', 'failed'], default: 'waiting' },
+    problem: { type: String, default: null },
+    files: { type: Number, default: 0 },
+    pieces: { type: Number, default: 0 },
+    owed: { type: Number, default: 0 },
+    spent: { type: Number, default: 0 },
+    checkedAt: { type: Date, default: null }
+}, { timestamps: true });
+fileSearchSchema.index({ service: 1, owner: 1 }, { unique: true });
+export const FileSearch = mongoose.models.FileSearch || mongoose.model('FileSearch', fileSearchSchema);
+
+const indexedFileSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    path: { type: String, required: true },
+    changedAt: { type: Date, default: null },
+    size: { type: Number, default: 0 },
+    count: { type: Number, default: 0 },
+    problem: { type: String, default: null },
+    pieces: { type: [new mongoose.Schema({ at: Number, text: String, hash: String, numbers: Buffer }, { _id: false })], default: [] }
+}, { timestamps: true });
+indexedFileSchema.index({ service: 1, owner: 1, path: 1 }, { unique: true });
+export const IndexedFile = mongoose.models.IndexedFile || mongoose.model('IndexedFile', indexedFileSchema);
+
+export const fileSearchSchemas = {
+    folders: Joi.object({ folders: Joi.array().items(Joi.string().trim().min(1).max(1024).pattern(/^\//)).min(1).max(10).required() })
+};
 
 export const TOOL_HEALTH_STATES = ['unchecked', 'healthy', 'signin', 'refused', 'unreachable', 'busy', 'blocked', 'empty', 'offline', 'outdated', 'stopped', 'missing', 'waiting'];
 
@@ -583,8 +626,8 @@ export const chatSchemas = {
         anyway: Joi.boolean(),
         editIndex: Joi.number().integer().min(0).max(199)
     }).or('content', 'regenerate').without('regenerate', ['content', 'editIndex']).with('editIndex', 'content'),
-    attachUpload: Joi.object({ name: Joi.string().trim().min(1).max(255).required() }),
-    attachFile: Joi.object({ path: filePath.required() }),
+    attachUpload: Joi.object({ name: Joi.string().trim().min(1).max(255).required(), index: Joi.boolean() }),
+    attachFile: Joi.object({ path: filePath.required(), index: Joi.boolean() }),
     exportQuery: Joi.object({ format: Joi.string().valid('markdown', 'jsonl').default('markdown') }),
     browse: Joi.object({ path: filePath.default('/') }),
     remote: Joi.object({ url: Joi.string().uri({ scheme: ['http', 'https'] }).max(2000).required() }),

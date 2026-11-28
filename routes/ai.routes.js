@@ -4,7 +4,7 @@ import * as authMiddleware from '../middleware/auth.middleware.js';
 import { RIGHTS } from '../config/rights.js';
 import { noCacheResponse } from '../middleware/cache.middleware.js';
 import { validateRequest } from '../middleware/validation.middleware.js';
-import { deviceSchemas, modelSchemas, chatSchemas, promptSchemas, guideSchemas, toolSchemas, providerSchemas, skillSchemas, trainingSchemas, rentalSchemas } from '../models/ai.model.js';
+import { deviceSchemas, modelSchemas, chatSchemas, promptSchemas, guideSchemas, toolSchemas, providerSchemas, skillSchemas, trainingSchemas, rentalSchemas, fileSearchSchemas } from '../models/ai.model.js';
 
 const router = Router();
 
@@ -75,6 +75,9 @@ router.validRoutes = [
     '/api/v1/files/save',
     '/api/v1/files/remote',
     '/api/v1/files/save-address',
+    '/api/v1/file-search',
+    '/api/v1/file-search/estimate',
+    '/api/v1/file-search/check',
     '/api/v1/providers',
     '/api/v1/providers/:id',
     '/api/v1/providers/:id/check',
@@ -177,6 +180,12 @@ router.get('/files/text', ...signedIn, validateRequest(chatSchemas.fileText, 'qu
 router.get('/files/remote', ...signedIn, validateRequest(chatSchemas.remote, 'query'), aiController.loadRemote);
 router.post('/files/save', ...signedIn, validateRequest(chatSchemas.fileSave), aiController.saveFile);
 router.post('/files/save-address', ...signedIn, validateRequest(chatSchemas.fileSaveAddress), aiController.saveFileFromAddress);
+
+router.get('/file-search', ...signedIn, aiController.getFileSearch);
+router.post('/file-search/estimate', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.estimateFileSearch);
+router.put('/file-search', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.setFileSearch);
+router.delete('/file-search', ...signedIn, aiController.removeFileSearch);
+router.post('/file-search/check', ...signedIn, aiController.checkFileSearch);
 
 const withToolServerId = validateRequest(toolSchemas.serverId, 'params');
 router.get('/tools/callback', aiController.requireDatabase, validateRequest(toolSchemas.callback, 'query'), aiController.finishToolServerSignIn);

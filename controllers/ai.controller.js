@@ -11,10 +11,10 @@ import logger from '../utils/app.logger.js';
 import { asyncHandler, getNotificationService } from '../middleware/app.middleware.js';
 import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
 import User from '../models/user.model.js';
-import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, ToolServer, Provider, Skill, Training, Rental } from '../models/ai.model.js';
+import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, ToolServer, Provider, Skill, Training, Rental, FileSearch, IndexedFile } from '../models/ai.model.js';
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
-    GenerationQueue, estimateTokens, extractText, createFilesClient, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
+    GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
     searchReady, searchWeb, readPage, deviceGateway,
     CLOUD_PROVIDERS, CLOUD_SERVICE, PROVIDER_HEALTH, createCloudClient, ollamaOnlineNames, runsOnline,
     TOOL_HEALTH, TOOL_CATALOGUE, TOOL_LOCAL_CATALOGUE, toolKeyNeeded, listedTool, seal, unseal, accountKeeper, withToolServer, finishToolSignIn, readTools, toolFault, ToolSignInError,
@@ -411,23 +411,27 @@ const syncCloud = async (req) => {
         { upsert: true, new: true }
     );
 };
-// Charges what a request used. The ledger takes whole cents, so what is under a cent waits on the person's Cloud entry.
-const cloudSpend = async (provider, model, sent, wrote) => {
-    const facts = provider.models.find((one) => one.name === model) || {};
-    const cents = ((sent * (cloudPrice(facts.costIn) || 0)) + (wrote * (cloudPrice(facts.costOut) || 0))) / 1e6 * 100;
+// Charges what was used. The ledger takes whole cents, so what is under a cent waits in the record's `owed` (a person's
+// Cloud entry, or their file search) until it adds up to one; a file search also counts what it charged in `spent`.
+const spendOwed = async (Model, query, owner, cents, about) => {
     if (!(cents > 0)) return;
-    const updated = await Provider.findOneAndUpdate({ _id: provider._id }, { $inc: { owed: cents } }, { new: true });
+    const updated = await Model.findOneAndUpdate(query, { $inc: { owed: cents } }, { new: true });
     const whole = Math.floor(updated?.owed || 0);
     if (whole < 1) return;
     let taken = whole;
     try {
-        await charge(provider.owner, whole, { about: `Cloud: ${facts.title || model}` });
+        await charge(owner, whole, { about });
     } catch (error) {
         if (!(error instanceof BillingError) || error.code !== 'NOT_ENOUGH_CREDIT') throw error;
-        taken = Math.max(0, Math.floor(error.extra?.balance ?? (await balanceOf(provider.owner)).balance));
-        if (taken > 0) await charge(provider.owner, taken, { about: `Cloud: ${facts.title || model}` });
+        taken = Math.max(0, Math.floor(error.extra?.balance ?? (await balanceOf(owner)).balance));
+        if (taken > 0) await charge(owner, taken, { about });
     }
-    if (taken > 0) await Provider.updateOne({ _id: provider._id }, { $inc: { owed: -taken } });
+    if (taken > 0) await Model.updateOne(query, { $inc: { owed: -taken, ...(Model === FileSearch ? { spent: taken } : {}) } });
+};
+const cloudSpend = async (provider, model, sent, wrote) => {
+    const facts = provider.models.find((one) => one.name === model) || {};
+    const cents = ((sent * (cloudPrice(facts.costIn) || 0)) + (wrote * (cloudPrice(facts.costOut) || 0))) / 1e6 * 100;
+    await spendOwed(Provider, { _id: provider._id }, provider.owner, cents, `Cloud: ${facts.title || model}`);
 };
 // A Cloud client that refuses a request while the credit left is too low and charges each one when it ends. A reply
 // stopped before the service counted it is charged from what was sent and written.
@@ -6218,7 +6222,11 @@ const loadEmbedder = async () => {
     }
     return embedderLoading;
 };
-export const readySkillSearch = async () => loadEmbedder();
+export const readySkillSearch = async () => {
+    const ready = await loadEmbedder();
+    await loadReranker().catch(() => null);
+    return ready;
+};
 
 // Words as both sides of BM25 read them: lower case, letters and digits, without the commonest words.
 const SEARCH_STOP = new Set([...FILLER_WORDS, 'are', 'was', 'were', 'has', 'have', 'had', 'its', 'not', 'but', 'from', 'into', 'than', 'then', 'them', 'they', 'what', 'when', 'which', 'will', 'would', 'should', 'could', 'there', 'their', 'each', 'any', 'all', 'one', 'out', 'use', 'using', 'used', 'more', 'most', 'some', 'such', 'only', 'also', 'very', 'just', 'like', 'please', 'thanks', 'thank']);
@@ -6377,11 +6385,67 @@ export const searchSkills = async (skills, request, { limit = SEARCH_RULES.limit
     }
     // A real match: standing out from the library in meaning, or, while meaning is not known, a strong match by words.
     const meaningKnown = middle !== null && byMeaning.length > 0;
-    return [...bySkill.values()]
+    const ranked = [...bySkill.values()]
         .map((hit) => ({ ...hit, lift: middle !== null && hit.meaning > 0 ? hit.meaning - middle : 0, parts: hit.parts.sort((a, b) => b.score - a.score).slice(0, 4) }))
         .map((hit) => ({ ...hit, matches: (meaningKnown ? hit.meaning > 0 && hit.lift >= SEARCH_RULES.lift : hit.words >= SEARCH_RULES.words) || hit.words >= SEARCH_RULES.words * 2 }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit);
+        .sort((a, b) => b.score - a.score);
+    return (await rerankSkills(text, ranked)).slice(0, limit);
+};
+
+// The top of a skill search put in order by a small cross-encoder that reads the request and each skill together
+// (ms-marco TinyBERT, about 4 MB at q8): measured on the evaluation set, the right skill first for 28 of 32 requests
+// against 21, at about 30 MB and 40 ms a request. It only orders; which skills match stays the search's own call, and
+// long-chat and file passages are not reordered (it did worse there). Until it is ready, or when it fails, the order
+// stands as it was.
+export const RERANK_MODEL = 'Xenova/ms-marco-TinyBERT-L-2-v2';
+const RERANK_TOP = 20;
+let reranker = null;
+let rerankerLoading = null;
+let rerankerFailed = false;
+// For the suite: a stand-in (request, texts) => scores, or null for none.
+export const setSkillRerank = (score) => {
+    reranker = score;
+    rerankerFailed = false;
+    rerankerLoading = null;
+};
+const loadReranker = async () => {
+    if (reranker || rerankerFailed || process.env.NODE_ENV === 'test') return reranker;
+    if (!rerankerLoading) {
+        rerankerLoading = (async () => {
+            const { AutoTokenizer, AutoModelForSequenceClassification } = await import('@huggingface/transformers');
+            const tokenizer = await AutoTokenizer.from_pretrained(RERANK_MODEL);
+            const model = await AutoModelForSequenceClassification.from_pretrained(RERANK_MODEL, { dtype: 'q8', session_options: { enableCpuMemArena: false, enableMemPattern: false, intraOpNumThreads: 1, interOpNumThreads: 1 } });
+            reranker = async (request, texts) => {
+                const scores = [];
+                for (let at = 0; at < texts.length; at += 2) {
+                    const batch = texts.slice(at, at + 2);
+                    const { logits } = await model(tokenizer(new Array(batch.length).fill(request), { text_pair: batch, padding: true, truncation: true, max_length: 128 }));
+                    scores.push(...logits.tolist().map((row) => row[0]));
+                }
+                return scores;
+            };
+            logger.info('[Search] The reranker is ready', { model: RERANK_MODEL });
+            return reranker;
+        })().catch((error) => {
+            rerankerFailed = true;
+            logger.warn('[Search] The reranker could not be loaded; skills keep the search\'s order', { reason: error.message });
+            return null;
+        });
+    }
+    return rerankerLoading;
+};
+const rerankSkills = async (request, ranked) => {
+    if (!searchOn || ranked.length < 2) return ranked;
+    const score = await loadReranker().catch(() => null);
+    if (!score) return ranked;
+    try {
+        const top = ranked.slice(0, RERANK_TOP);
+        const scores = await score(queryText(request), top.map((hit) => `${hit.skill.name}: ${hit.skill.description || ''}${hit.parts[0]?.title ? ` (${hit.parts[0].title})` : ''}`));
+        return [...top.map((hit, at) => ({ hit, value: scores[at] })).sort((a, b) => b.value - a.value).map((one) => one.hit), ...ranked.slice(RERANK_TOP)];
+    } catch (error) {
+        logger.warn('[Search] Skills could not be reranked; the search\'s order stands', { reason: error.message });
+        return ranked;
+    }
 };
 
 // The request a reply answers: the newest message from the person.
@@ -6445,14 +6509,16 @@ const cutText = (text, size) => {
     if (held) pieces.push(held);
     return pieces;
 };
+// What BM25 reads of a piece: how often each word appears in it, and how many words it has.
+const pieceWords = (text) => {
+    const words = searchWords(text);
+    const counts = new Map();
+    for (const word of words) counts.set(word, (counts.get(word) || 0) + 1);
+    return { counts, length: words.length };
+};
 export const earlierPieces = (chat) => chat.messages.slice(0, memoryStart(chat)).flatMap((message, index) => {
     if (!message.content) return [];
-    return cutText(message.role === 'assistant' ? shortenPages(message.content) : message.content, EARLIER_CHARS).map((text, at) => {
-        const words = searchWords(text);
-        const counts = new Map();
-        for (const word of words) counts.set(word, (counts.get(word) || 0) + 1);
-        return { key: `${index}:${at}`, index, at, role: message.role, text, hash: hashOf(text), counts, length: words.length };
-    });
+    return cutText(message.role === 'assistant' ? shortenPages(message.content) : message.content, EARLIER_CHARS).map((text, at) => ({ key: `${index}:${at}`, index, at, role: message.role, text, hash: hashOf(text), ...pieceWords(text) }));
 });
 // Kept as one signed byte a number (the numbers are each between -1 and 1), a quarter of the room of 32-bit floats.
 const packNumbers = (numbers) => Buffer.from(Int8Array.from(numbers, (value) => Math.max(-127, Math.min(127, Math.round(value * 127)))).buffer);
@@ -6476,12 +6542,9 @@ export const earlierVectors = async (chat) => {
     const found = await Chat.findById(chat._id).select('recall').lean().catch(() => null);
     return new Map((found?.recall || []).map((one) => [one.hash, unpackNumbers(one.numbers)]));
 };
-// The earlier passages that match a request, best first. With `nearest`, the best ones are given even when none
-// matches (for a model that asked).
-export const searchEarlier = async (chat, request, { limit = EARLIER_RULES.pieces, nearest = false, vectors = null } = {}) => {
-    const text = String(request || '').trim();
-    const pieces = earlierPieces(chat);
-    if (!text || pieces.length === 0) return [];
+// Ranks pieces (a long chat's or a person's files') against a request, words and meaning fused, best first. A piece's
+// numbers come from `vectorOf` (packed bytes, or nothing yet); with `nearest`, the best are given even when none matches.
+const rankPieces = async (pieces, text, vectorOf, { limit, nearest }) => {
     const scoreWords = bm25Of(pieces, [...new Set(searchWords(text))]);
     const byWords = pieces.map((piece) => ({ piece, score: scoreWords(piece) })).filter((hit) => hit.score > 0).sort((a, b) => b.score - a.score);
     let byMeaning = [];
@@ -6489,12 +6552,11 @@ export const searchEarlier = async (chat, request, { limit = EARLIER_RULES.piece
     const embed = searchOn ? await loadEmbedder().catch(() => null) : null;
     if (embed) {
         try {
-            const held = vectors || (await earlierVectors(chat));
-            const known = pieces.filter((piece) => held.has(piece.hash));
+            const known = pieces.filter((piece) => vectorOf(piece));
             if (known.length > 0) {
                 const asked = await embedQuery(embed, text);
                 byMeaning = known.map((piece) => {
-                    const vector = held.get(piece.hash);
+                    const vector = vectorOf(piece);
                     let dot = 0;
                     for (let at = 0; at < vector.length; at += 1) dot += vector[at] * asked[at];
                     return { piece, score: dot / 127 };
@@ -6502,7 +6564,7 @@ export const searchEarlier = async (chat, request, { limit = EARLIER_RULES.piece
                 if (known.length >= EARLIER_RULES.known) middle = byMeaning[Math.floor(byMeaning.length / 2)].score;
             }
         } catch (error) {
-            logger.warn('[Search] Earlier messages could not be searched by meaning; words are used alone', { reason: error.message });
+            logger.warn('[Search] Pieces could not be searched by meaning; words are used alone', { reason: error.message });
         }
     }
     const fused = new Map();
@@ -6519,7 +6581,16 @@ export const searchEarlier = async (chat, request, { limit = EARLIER_RULES.piece
         .map((entry) => ({ ...entry, matches: (middle !== null ? entry.meaning >= EARLIER_RULES.floor && entry.lift >= EARLIER_RULES.lift : entry.words >= EARLIER_RULES.words) || entry.words >= EARLIER_RULES.words * 2 }))
         .sort((a, b) => b.fused - a.fused)
         .filter((entry) => entry.matches || nearest)
-        .slice(0, limit)
+        .slice(0, limit);
+};
+// The earlier passages of a long chat that match a request, best first. With `nearest`, the best ones are given even
+// when none matches (for a model that asked).
+export const searchEarlier = async (chat, request, { limit = EARLIER_RULES.pieces, nearest = false, vectors = null } = {}) => {
+    const text = String(request || '').trim();
+    const pieces = earlierPieces(chat);
+    if (!text || pieces.length === 0) return [];
+    const held = vectors || (searchOn ? await earlierVectors(chat).catch(() => new Map()) : new Map());
+    return (await rankPieces(pieces, text, (piece) => held.get(piece.hash), { limit, nearest }))
         .map((entry) => ({ index: entry.piece.index, at: entry.piece.at, role: entry.piece.role, text: entry.piece.text, words: entry.words, meaning: entry.meaning, lift: entry.lift, matches: entry.matches }));
 };
 // One chat's pieces worked out at a time, after its reply, so a long chat never holds up another or the server's memory.
@@ -6615,6 +6686,356 @@ const earlierTool = (chat) => ({
         return { content: [close.length === 0 && 'Nothing matched closely. The nearest passages:', passagesText(close.length > 0 ? close : found.slice(0, 3)), 'Call again with message to read one whole.'].filter(Boolean).join('\n\n') };
     }
 });
+
+// Searching a person's FilesystemOne folders (Stage 5H). Paid with credit: Mollama's server does the reading and the
+// numbers. The person chooses folders after being told what it costs and that folders on their own computer are searched
+// free through the desktop app; Mollama then reads them with a personal, inbound-only integration on FilesystemOne (its
+// key sealed on the person's record, never their sign-in), in the background, one file batch at a time behind every other
+// indexing job, and checks for new and changed files when they search. Saving files to FilesystemOne stays free.
+// The prices are placeholders until Stage 6C.
+export const FILE_SEARCH_RULES = { perThousandPieces: 5, least: 25, most: 5000, folders: 10, fileBytes: 10 * 1024 * 1024, batchFiles: 20, checkMs: 10 * 60 * 1000, walk: 2000 };
+const SEARCHABLE_FILE = /\.(txt|md|markdown|csv|tsv|json|ya?ml|xml|html?|css|jsx?|tsx?|mjs|cjs|py|rb|go|rs|java|c|cpp|h|cs|php|sh|sql|ini|toml|log|tex|rst|pdf|docx)$/i;
+const searchable = (file) => (SEARCHABLE_FILE.test(file.fileName || file.name || file.filePath || file.path || '') || file.fileType === 'text') && (file.size || 0) <= FILE_SEARCH_RULES.fileBytes;
+export const fileSearchOn = (roles) => billingOn() && Boolean(process.env.FILESYSTEM_ONE_URL) && hasRight(roles || [], RIGHTS.SEARCH_MY_FILES);
+const FILE_SEARCH_ABOUT = 'Indexing and searching your FilesystemOne folders';
+const fileCreditOk = async (owner, search) => (await balanceOf(owner)).balance - Math.ceil(search?.owed || 0) >= FILE_SEARCH_RULES.least;
+// About how many pieces a file makes: a text file's characters a piece, a PDF or Word file a little more than its bytes.
+const piecesGuess = (file) => Math.max(1, Math.ceil((file.size || 0) / (/\.(pdf|docx)$/i.test(file.name || file.fileName || '') ? 2400 : EARLIER_CHARS)));
+const centsFor = (pieces) => (pieces * FILE_SEARCH_RULES.perThousandPieces) / 1000;
+const showCents = (cents) => (cents < 1 ? 'under 1¢' : `about ${Math.ceil(cents)}¢`);
+// What indexing folders would take, read with the person's own session before anything is set up.
+export const estimateFolders = async (files, folders) => {
+    let count = 0;
+    let pieces = 0;
+    let walked = 0;
+    const walk = async (folder) => {
+        for (const entry of await files.browse(folder)) {
+            if (++walked > FILE_SEARCH_RULES.walk) return;
+            if (entry.type === 'folder') await walk(entry.path);
+            else if (searchable(entry)) {
+                count += 1;
+                pieces += piecesGuess(entry);
+            }
+        }
+    };
+    for (const folder of folders) await walk(folder);
+    pieces = Math.min(pieces, FILE_SEARCH_RULES.most);
+    return { files: count, pieces, cents: centsFor(pieces), partial: walked > FILE_SEARCH_RULES.walk };
+};
+const costLine = (estimate) => `This costs credit: ${estimate.files} ${estimate.files === 1 ? 'file' : 'files'}, ${showCents(estimate.cents)} to index; searching is free. Folders on your own computer can be searched free through the Mollama desktop app instead.`;
+// Sets up (or changes) the integration Mollama reads the folders with, using the person's session once.
+const grantFolders = async (owner, folders, accessToken) => {
+    const grants = createFileGrants({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken });
+    let search = await FileSearch.findOne({ service: SERVICE, owner }).select('+key');
+    if (!search) search = await FileSearch.create({ owner });
+    if (!search.integration || !search.key) {
+        search.integration = await grants.create('Mollama file search');
+        search.key = seal(await grants.key(search.integration));
+    }
+    await grants.grant(search.integration, folders);
+    search.folders = folders;
+    search.state = 'waiting';
+    search.problem = null;
+    await search.save();
+    indexFiles(owner);
+    return search;
+};
+
+// Indexing, one batch of files a turn on the shared queue, so a large folder never holds up a chat's own indexing.
+const filesWaiting = new Set();
+export const indexFiles = (owner) => {
+    const id = String(owner);
+    if (!searchOn || filesWaiting.has(id)) return earlierWork;
+    filesWaiting.add(id);
+    earlierWork = earlierWork.then(() => indexFilesNow(id)).catch((error) => logger.warn('[Search] A person\'s files could not be indexed', { owner: id, reason: error.message }));
+    return earlierWork;
+};
+const indexFilesNow = async (owner) => {
+    filesWaiting.delete(owner);
+    const search = await FileSearch.findOne({ service: SERVICE, owner }).select('+key');
+    if (!search?.key || search.folders.length === 0) return;
+    const set = (change) => FileSearch.updateOne({ _id: search._id }, { $set: change });
+    if (!(await fileCreditOk(owner, search))) return set({ state: 'paused', problem: 'FILE_SEARCH_NO_CREDIT' });
+    const key = unseal(search.key);
+    if (!key) return set({ state: 'failed', problem: 'FILE_SEARCH_SETUP' });
+    await set({ state: 'indexing', problem: null });
+    try {
+        const granted = createGrantedFiles({ baseUrl: process.env.FILESYSTEM_ONE_URL, key });
+        const listed = new Map();
+        for (const folder of search.folders) for (const file of (await granted.list(folder)).files) if (searchable(file)) listed.set(file.filePath, file);
+        const held = await IndexedFile.find({ service: SERVICE, owner, path: { $not: /^chat:/ } }).select('path changedAt size count').lean();
+        const gone = held.filter((file) => !listed.has(file.path)).map((file) => file.path);
+        if (gone.length > 0) await IndexedFile.deleteMany({ service: SERVICE, owner, path: { $in: gone } });
+        const kept = new Map(held.filter((file) => listed.has(file.path)).map((file) => [file.path, file]));
+        const changed = [...listed.values()].filter((file) => {
+            const was = kept.get(file.filePath);
+            return !was || new Date(was.changedAt || 0).getTime() !== new Date(file.updatedAt || 0).getTime() || was.size !== (file.size || 0);
+        });
+        const changedPaths = new Set(changed.map((file) => file.filePath));
+        let total = [...kept.values()].filter((file) => !changedPaths.has(file.path)).reduce((sum, file) => sum + (file.count || 0), 0);
+        let full = false;
+        for (const file of changed.slice(0, FILE_SEARCH_RULES.batchFiles)) {
+            if (!(await fileCreditOk(owner, await FileSearch.findById(search._id).lean()))) {
+                await set({ state: 'paused', problem: 'FILE_SEARCH_NO_CREDIT', pieces: total });
+                return;
+            }
+            const room = FILE_SEARCH_RULES.most - total;
+            if (room <= 0) {
+                full = true;
+                break;
+            }
+            let texts = [];
+            let problem = null;
+            try {
+                texts = cutText(await granted.text(file.filePath), EARLIER_CHARS).slice(0, room);
+            } catch (error) {
+                problem = mapOllamaError(error).code;
+            }
+            const numbers = texts.length > 0 ? await earlierNumbers(texts) : [];
+            await IndexedFile.updateOne(
+                { service: SERVICE, owner, path: file.filePath },
+                { $set: { changedAt: file.updatedAt || null, size: file.size || 0, count: texts.length, problem, pieces: texts.map((text, at) => ({ at, text, hash: hashOf(text), numbers: numbers?.[at] || null })) } },
+                { upsert: true }
+            );
+            total += texts.length;
+            await spendOwed(FileSearch, { _id: search._id }, owner, centsFor(texts.length), FILE_SEARCH_ABOUT);
+        }
+        const more = !full && changed.length > FILE_SEARCH_RULES.batchFiles;
+        await set({ state: more ? 'indexing' : 'ready', problem: full ? 'FILE_SEARCH_FULL' : null, files: listed.size, pieces: total, ...(more ? {} : { checkedAt: new Date() }) });
+        if (more) indexFiles(owner);
+    } catch (error) {
+        await set({ state: 'failed', problem: mapOllamaError(error).code });
+    }
+};
+
+// The passages of the person's indexed files that match a request, best first.
+export const searchFiles = async (owner, request, { limit = EARLIER_RULES.pieces, nearest = false } = {}) => {
+    const text = String(request || '').trim();
+    if (!text) return [];
+    const files = await IndexedFile.find({ service: SERVICE, owner, count: { $gt: 0 }, path: { $not: /^chat:/ } }).select('path pieces').lean();
+    const pieces = files.flatMap((file) => file.pieces.map((piece) => ({ key: `${file.path}:${piece.at}`, path: file.path, at: piece.at, text: piece.text, numbers: piece.numbers ? unpackNumbers(piece.numbers) : null, ...pieceWords(piece.text) })));
+    if (pieces.length === 0) return [];
+    return (await rankPieces(pieces, text, (piece) => piece.numbers, { limit, nearest }))
+        .map((entry) => ({ path: entry.piece.path, at: entry.piece.at, text: entry.piece.text, meaning: entry.meaning, lift: entry.lift, words: entry.words, matches: entry.matches }));
+};
+const filePassages = (found) => {
+    const ordered = [...found].sort((a, b) => a.path.localeCompare(b.path) || a.at - b.at);
+    const blocks = [];
+    for (const hit of ordered) {
+        const last = blocks.at(-1);
+        if (last && last.path === hit.path && last.at + 1 === hit.at) {
+            last.text = `${last.text}\n\n${hit.text}`;
+            last.at = hit.at;
+        } else blocks.push({ ...hit });
+    }
+    return blocks.map((block) => `[${block.path}]\n${block.text}`).join('\n\n');
+};
+// The person's file search, when they may use it and it has folders, with a check for new and changed files once it is
+// older than `checkMs`.
+const usableFileSearch = async (owner, roles) => {
+    if (!fileSearchOn(roles)) return null;
+    const search = await FileSearch.findOne({ service: SERVICE, owner }).lean();
+    if (!search || search.folders.length === 0) return null;
+    if (search.state === 'ready' && Date.now() - new Date(search.checkedAt || 0).getTime() > FILE_SEARCH_RULES.checkMs) indexFiles(owner);
+    return search;
+};
+// The passages of the person's files sent with a reply, found once per reply and kept within a share of the room.
+const chatFileRecall = new WeakMap();
+const recallFiles = async (chat, owner, roles, capacity) => {
+    chatFileRecall.delete(chat);
+    try {
+        const search = await usableFileSearch(owner, roles);
+        if (!search || search.pieces === 0) return [];
+        const found = await searchFiles(owner, requestOf(chat));
+        let room = Math.floor(capacity * EARLIER_RULES.share) * 4;
+        const kept = [];
+        for (const hit of found) {
+            if (hit.text.length > room) break;
+            room -= hit.text.length;
+            kept.push(hit);
+        }
+        if (kept.length > 0) chatFileRecall.set(chat, kept);
+        return kept;
+    } catch (error) {
+        logger.warn('[Search] A person\'s files could not be searched', { reason: error.message });
+        return [];
+    }
+};
+const fileRecallText = (chat) => {
+    const found = chatFileRecall.get(chat) || [];
+    return found.length > 0 ? `Passages from the user's FilesystemOne files that bear on the newest message, word for word, each under its file's path:\n${filePassages(found)}` : '';
+};
+const FILE_SEARCH_STEP = 'Search my files';
+const findInFilesTool = (owner) => ({
+    fn: 'find_in_my_files',
+    label: FILE_SEARCH_STEP,
+    doing: 'Searching your files…',
+    changes: false,
+    shown: (input) => clip(String(input?.query ?? ''), 80),
+    definition: {
+        type: 'function',
+        function: {
+            name: 'find_in_my_files',
+            description: 'Search the folders of the user\'s FilesystemOne files they made searchable, by meaning and words, for what bears on a question. Returns matching passages word for word, each under its file\'s path; read a whole file with read_my_file.',
+            parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to look for, in a few words or a question' } }, required: ['query'] }
+        }
+    },
+    run: async (input) => {
+        const query = String(input?.query ?? '').trim();
+        if (!query) return { content: 'Give a query.', failed: 'failed' };
+        const search = await FileSearch.findOne({ service: SERVICE, owner }).lean();
+        if (!search || search.pieces === 0) return { content: 'None of the user\'s folders is indexed yet. Use index_my_folder to ask them for one, or read files with read_my_file.' };
+        const found = await searchFiles(owner, query, { limit: 5, nearest: true });
+        if (found.length === 0) return { content: 'Nothing in the user\'s indexed folders matches.' };
+        const close = found.filter((hit) => hit.matches);
+        return { content: [close.length === 0 && 'Nothing matched closely. The nearest passages:', filePassages(close.length > 0 ? close : found.slice(0, 3)), search.state === 'indexing' && 'Some files are still being indexed.'].filter(Boolean).join('\n\n') };
+    }
+});
+// Asking to make a folder searchable costs credit, so it always asks the person first, with the cost and the free choice.
+const indexFolderTool = (owner) => ({
+    fn: 'index_my_folder',
+    label: 'Index a folder',
+    doing: 'Indexing a folder…',
+    changes: true,
+    shown: (input) => clip(String(input?.folder ?? ''), 120),
+    asks: async (input) => {
+        const folder = inHome(String(input?.folder ?? '').trim() || '/');
+        const estimate = await estimateFolders(personFiles(), [folder]).catch(() => null);
+        return `index ${folder} in your FilesystemOne files so it can be searched. ${estimate ? costLine(estimate) : `This costs credit to index; searching is free. Folders on your own computer can be searched free through the Mollama desktop app instead.`}`;
+    },
+    definition: {
+        type: 'function',
+        function: {
+            name: 'index_my_folder',
+            description: 'Ask the user to make one of their FilesystemOne folders searchable with find_in_my_files. Indexing costs them credit, so they are asked first and told the cost; their own computer\'s folders are searched free through the desktop app. Use it only when the user wants their files searched and the folder is not indexed yet.',
+            parameters: { type: 'object', properties: { folder: { type: 'string', description: 'The folder, such as /Notes' } }, required: ['folder'] }
+        }
+    },
+    run: async (input) => {
+        const folder = inHome(String(input?.folder ?? '').trim() || '/');
+        const search = await FileSearch.findOne({ service: SERVICE, owner }).lean();
+        const folders = [...new Set([...(search?.folders || []), folder])].slice(0, FILE_SEARCH_RULES.folders);
+        await grantFolders(owner, folders, filesScope.getStore()?.token);
+        return { content: `${folder} is being indexed. It takes a few minutes; find_in_my_files searches what is done so far.` };
+    }
+});
+
+// A document too long to send whole is indexed instead, and each reply is sent the passages that match (Stage 5H). Where
+// the numbers are made decides the cost, not where the file came from: on one of the person's own computers whose desktop
+// app can (free), otherwise on this server, charged like file search and only once the person has agreed. The pieces are
+// IndexedFile records under the attachment's own key, kept while the chat is.
+const attachmentKey = (chatId, attachmentId) => `chat:${chatId}:${attachmentId}`;
+const embedDevice = async (owner) => (await ownDevices(owner)).find((device) => deviceGateway.isOnline(device.id) && deviceGateway.canEmbed(device.id)) || null;
+// The numbers of an indexed document's pieces, worked out after it was attached: a batch at a time on the person's
+// computer, or one at a time on this server's indexing queue, charged per piece.
+const numberAttachment = (owner, key, place, deviceId) => {
+    const job = async () => {
+        const held = await IndexedFile.findOne({ service: SERVICE, owner, path: key }).lean();
+        if (!held) return;
+        const texts = held.pieces.map((piece) => piece.text);
+        let numbers = [];
+        if (place === 'device') {
+            for (let at = 0; at < texts.length; at += 64) numbers.push(...(await deviceGateway.embed(deviceId, texts.slice(at, at + 64))));
+        } else {
+            numbers = (await earlierNumbers(texts)) || [];
+            const search = await FileSearch.findOneAndUpdate({ service: SERVICE, owner }, { $setOnInsert: { owner } }, { upsert: true, new: true });
+            await spendOwed(FileSearch, { _id: search._id }, owner, centsFor(numbers.length), 'Indexing a long document attached to a chat');
+        }
+        await IndexedFile.updateOne({ service: SERVICE, owner, path: key }, { $set: { problem: null, pieces: held.pieces.map((piece, at) => ({ ...piece, numbers: numbers[at] || null })) } });
+    };
+    if (place === 'device') {
+        return job().catch(async (error) => {
+            logger.warn('[Search] A document could not be indexed on the person\'s computer; it is searched by words until the computer is back', { reason: error.message });
+            await IndexedFile.updateOne({ service: SERVICE, owner, path: key }, { $set: { problem: `device:${deviceId}` } });
+        });
+    }
+    earlierWork = earlierWork.then(job).catch((error) => logger.warn('[Search] A document could not be indexed', { reason: error.message }));
+    return earlierWork;
+};
+const KEEP_HOLD_MS = 2 * 60 * 60 * 1000;
+const waitingKeeps = new Map();
+const keepOnDevice = async (deviceId, key, name, texts) => {
+    try {
+        await deviceGateway.keep(deviceId, key, name, texts);
+        waitingKeeps.delete(key);
+    } catch (error) {
+        logger.warn('[Search] A document could not be kept on the person\'s computer yet; it is sent when the computer is back', { reason: error.message });
+        waitingKeeps.set(key, { deviceId: String(deviceId), name, texts, at: Date.now() });
+    }
+};
+deviceGateway.on('online', async (deviceId) => {
+    const id = String(deviceId);
+    for (const [key, held] of [...waitingKeeps]) {
+        if (Date.now() - held.at > KEEP_HOLD_MS) waitingKeeps.delete(key);
+        else if (held.deviceId === id) await keepOnDevice(id, key, held.name, held.texts);
+    }
+    const waiting = await IndexedFile.find({ service: SERVICE, problem: `device:${id}` }).select('owner path').lean().catch(() => []);
+    for (const file of waiting) numberAttachment(String(file.owner), file.path, 'device', id);
+});
+// Indexes a document for a chat: its pieces now (searchable by words at once), their numbers in the background.
+const indexAttachment = async (owner, chat, attachment, text, place, deviceId = null) => {
+    const texts = cutText(text, EARLIER_CHARS).slice(0, FILE_SEARCH_RULES.most);
+    const key = attachmentKey(chat.id, attachment._id);
+    await IndexedFile.updateOne(
+        { service: SERVICE, owner, path: key },
+        { $set: { changedAt: new Date(), size: text.length, count: texts.length, problem: null, pieces: texts.map((one, at) => ({ at, text: one, hash: hashOf(one), numbers: null })) } },
+        { upsert: true }
+    );
+    numberAttachment(owner, key, place, deviceId);
+    return texts.length;
+};
+const forgetDocuments = async (owner, chat, attachments) => {
+    const keys = attachments.map((attachment) => attachmentKey(chat.id, attachment._id));
+    await IndexedFile.deleteMany({ service: SERVICE, owner, path: { $in: keys } });
+    keys.forEach((key) => waitingKeeps.delete(key));
+    for (const deviceId of new Set(attachments.map((attachment) => attachment.keptOn).filter(Boolean))) {
+        const theirs = attachments.filter((attachment) => attachment.keptOn === deviceId).map((attachment) => attachmentKey(chat.id, attachment._id));
+        await deviceGateway.forget(deviceId, theirs).catch((error) => logger.warn('[Search] A computer could not be told to forget a document', { reason: error.message }));
+    }
+};
+const attachmentPieces = async (owner, chat) => {
+    const indexed = chat.attachments.filter((attachment) => attachment.indexed);
+    if (indexed.length === 0) return [];
+    const names = new Map(indexed.map((attachment) => [attachmentKey(chat.id, attachment._id), attachment.name]));
+    const files = await IndexedFile.find({ service: SERVICE, owner, path: { $in: [...names.keys()] } }).select('path pieces').lean();
+    return files.flatMap((file) => file.pieces.map((piece) => ({ key: `${file.path}:${piece.at}`, path: names.get(file.path), at: piece.at, text: piece.text, numbers: piece.numbers ? unpackNumbers(piece.numbers) : null, ...pieceWords(piece.text) })));
+};
+// The passages of the chat's indexed documents sent with a reply, within a share of the room. Searching costs nothing.
+const chatDocumentRecall = new WeakMap();
+const recallDocuments = async (chat, owner, capacity) => {
+    chatDocumentRecall.delete(chat);
+    try {
+        const pieces = await attachmentPieces(owner, chat);
+        const text = String(requestOf(chat) || '').trim();
+        const onDevice = chat.attachments.filter((attachment) => attachment.indexed && attachment.keptOn);
+        if ((pieces.length === 0 && onDevice.length === 0) || !text) return [];
+        const found = pieces.length === 0 ? [] : (await rankPieces(pieces, text, (piece) => piece.numbers, { limit: EARLIER_RULES.pieces }))
+            .map((entry) => ({ path: entry.piece.path, at: entry.piece.at, text: entry.piece.text }));
+        const rules = { lift: EARLIER_RULES.lift, floor: EARLIER_RULES.floor, words: EARLIER_RULES.words, known: EARLIER_RULES.known, limit: EARLIER_RULES.pieces };
+        for (const deviceId of new Set(onDevice.map((attachment) => attachment.keptOn))) {
+            if (!deviceGateway.isOnline(deviceId)) continue;
+            const keys = onDevice.filter((attachment) => attachment.keptOn === deviceId).map((attachment) => attachmentKey(chat.id, attachment._id));
+            const passages = await deviceGateway.search(deviceId, keys, text, rules).catch(() => []);
+            found.push(...passages.map((passage) => ({ path: passage.name, at: passage.at, text: passage.text })));
+        }
+        let room = Math.floor(capacity * EARLIER_RULES.share) * 4;
+        const kept = [];
+        for (const hit of found) {
+            if (hit.text.length > room) break;
+            room -= hit.text.length;
+            kept.push(hit);
+        }
+        if (kept.length > 0) chatDocumentRecall.set(chat, kept);
+        return kept;
+    } catch (error) {
+        logger.warn('[Search] A chat\'s documents could not be searched', { reason: error.message });
+        return [];
+    }
+};
+const documentRecallText = (chat) => {
+    const found = chatDocumentRecall.get(chat) || [];
+    return found.length > 0 ? `Passages from the long documents attached to this chat that bear on the newest message, word for word, each under its document's name:\n${filePassages(found)}` : '';
+};
 
 const findSkillTool = (others) => ({
     fn: 'find_skill',
@@ -7015,7 +7436,7 @@ const buildMessages = (chat, listing = false, seeing = false, capacity = Infinit
     const active = matched ? sorted.filter((skill) => skill.source === 'mollama' || matched.skills.has(skill.id)) : sorted;
     const resting = matched ? sorted.filter((skill) => !active.includes(skill)) : [];
     const through = memoryStart(chat);
-    const system = [...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : skill.text)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
+    const system = [...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : skill.text)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
     if (system) out.push({ role: 'system', content: system });
     for (const message of chat.messages.slice(through)) {
         if (!message.content) continue;
@@ -7023,7 +7444,7 @@ const buildMessages = (chat, listing = false, seeing = false, capacity = Infinit
         let images = [];
         if (message.role === 'user' && message.attachmentIds.length > 0) {
             const attached = message.attachmentIds.map((id) => chat.attachments.id(id)).filter(Boolean);
-            const documents = attached.filter((attachment) => !attachment.image).map((attachment) => `Document "${attachment.name}":\n${attachment.text}`);
+            const documents = attached.filter((attachment) => !attachment.image).map((attachment) => (attachment.indexed ? `Document "${attachment.name}" (${attachment.chars.toLocaleString('en-GB')} characters, too long to send whole: the passages that bear on each message are given with the instructions)` : `Document "${attachment.name}":\n${attachment.text}`));
             if (documents.length > 0) content = `${documents.join('\n\n')}\n\n${content}`;
             if (seeing) images = attached.filter((attachment) => attachment.image).map((attachment) => attachment.image);
         }
@@ -7082,7 +7503,9 @@ const presentAttachment = (attachment) => ({
     path: attachment.path,
     chars: attachment.chars,
     tokens: attachment.tokens,
-    image: Boolean(attachment.image)
+    image: Boolean(attachment.image),
+    indexed: attachment.indexed ? attachment.indexedOn || 'server' : null,
+    kept: attachment.indexed ? (attachment.keptOn ? 'device' : 'server') : null
 });
 
 const presentMessage = (chat, message, index) => ({
@@ -7258,6 +7681,7 @@ export const deleteChat = asyncHandler(async (req, res) => {
     if (!chat) return;
     await endReplies([chat.id], { wait: 5000 });
     await letSandboxGo(`${req.user.id}:${chat.id}`);
+    await forgetDocuments(req.user.id, chat, chat.attachments.filter((attachment) => attachment.indexed));
     chatPrograms.delete(programKey(req.user.id, chat));
     chatFigures.delete(programKey(req.user.id, chat));
     for (const [saveId, held] of pendingSaves) if (held.chatId === String(chat.id)) pendingSaves.delete(saveId);
@@ -7342,11 +7766,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 prompt = buildMessages(chat, facts.capabilities.includes('tools'), facts.capabilities.includes('vision'), capacityFor(chat, facts));
             }
         }
-        // Passages of the folded messages that bear on the request go with the memory, while they fit.
-        if ((await recallChat(chat, capacityFor(chat, facts))).length > 0) {
+        // Passages of the folded messages, and of the person's searchable files, that bear on the request go with it,
+        // while they fit.
+        live.roles = (await User.findById(userId).select('roles').lean())?.roles || [];
+        const recalled = (await recallChat(chat, capacityFor(chat, facts))).length + (await recallFiles(chat, userId, live.roles, capacityFor(chat, facts))).length + (await recallDocuments(chat, userId, capacityFor(chat, facts))).length;
+        if (recalled > 0) {
             prompt = buildMessages(chat, facts.capabilities.includes('tools'), facts.capabilities.includes('vision'), capacityFor(chat, facts));
             if (promptTokens(prompt) + REPLY_RESERVE > capacityFor(chat, facts)) {
                 chatRecall.delete(chat);
+                chatFileRecall.delete(chat);
+                chatDocumentRecall.delete(chat);
                 prompt = buildMessages(chat, facts.capabilities.includes('tools'), facts.capabilities.includes('vision'), capacityFor(chat, facts));
             }
         }
@@ -7445,7 +7874,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // A skill that is only on by default offers its files once the model has opened it.
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const light = facts.capabilities.includes('tools') && capacityFor(chat, facts) < LIGHT_ROOM;
-        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), askUserTool(), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), askUserTool(), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         const capacity = capacityFor(chat, facts);
         // What is offered now: everything, or with little room only what belongs to the skills opened so far. A
         // function that is not offered yet still runs if it is called.
@@ -8300,11 +8729,33 @@ export const addAttachment = asyncHandler(async (req, res) => {
 
         const tokens = estimateTokens(document.text);
         const facts = await factsOrNull(chat);
-        const held = chat.attachments.reduce((sum, attachment) => sum + attachment.chars, 0);
+        const held = chat.attachments.filter((attachment) => !attachment.indexed).reduce((sum, attachment) => sum + attachment.chars, 0);
+        const room = facts ? capacityFor(chat, facts) - REPLY_RESERVE - (contextUse(chat, facts)?.usedTokens || 0) : Infinity;
+        // Too long to send whole: indexed instead, free on one of the person's own computers, otherwise on this server for
+        // credit once they agree; with neither, refused as before.
+        if (held + document.text.length > MAX_CHAT_ATTACHMENT_CHARS || tokens > room) {
+            const device = await embedDevice(req.user.id);
+            const place = device ? 'device' : fileSearchOn(req.user.roles) ? 'server' : null;
+            if (place === 'server') {
+                const pieces = Math.min(FILE_SEARCH_RULES.most, Math.ceil(document.text.length / EARLIER_CHARS));
+                if (req.body?.index !== true && req.query?.index !== 'true') {
+                    const asking = new OllamaError('INDEX_NEEDS_AGREEMENT');
+                    return res.status(asking.status).json({ success: false, ...asking.toJSON(), message: `This document is too long to send whole, so it would be indexed and searched instead. Indexing it here costs credit: ${showCents(centsFor(pieces))}. With the Mollama desktop app open on one of your computers, it is indexed there for free.`, estimate: { pieces, cents: centsFor(pieces) } });
+                }
+                if (!(await fileCreditOk(req.user.id, await FileSearch.findOne({ service: SERVICE, owner: req.user.id }).lean()))) throw new OllamaError('FILE_SEARCH_NO_CREDIT');
+            }
+            if (place) {
+                const keep = place === 'device' && document.source === SERVICE && deviceGateway.canKeep(device.id);
+                chat.attachments.push({ name: document.name, source: document.source, path: document.path, text: '', chars: document.text.length, tokens: 60, indexed: true, indexedOn: place, keptOn: keep ? device.id : null });
+                const attachment = chat.attachments[chat.attachments.length - 1];
+                await chat.save();
+                if (keep) keepOnDevice(device.id, attachmentKey(chat.id, attachment._id), document.name, cutText(document.text, EARLIER_CHARS).slice(0, FILE_SEARCH_RULES.most));
+                else await indexAttachment(req.user.id, chat, attachment, document.text, place, device?.id);
+                return res.status(201).json({ success: true, indexed: place, kept: keep ? 'device' : 'server', chat: presentChat(chat, facts) });
+            }
+        }
         if (held + document.text.length > MAX_CHAT_ATTACHMENT_CHARS) throw new OllamaError('DOCUMENT_TOO_LONG');
         if (facts) {
-            const capacity = capacityFor(chat, facts);
-            const room = capacity - REPLY_RESERVE - (contextUse(chat, facts)?.usedTokens || 0);
             if (tokens > room) {
                 const error = new OllamaError('DOCUMENT_TOO_LONG');
                 return res.status(error.status).json({
@@ -8332,6 +8783,7 @@ export const removeAttachment = asyncHandler(async (req, res) => {
     if (!attachment || attachment.sent) {
         return res.status(404).json({ success: false, message: 'Attachment not found' });
     }
+    if (attachment.indexed) await forgetDocuments(req.user.id, chat, [attachment]);
     attachment.deleteOne();
     await chat.save();
     res.status(200).json({ success: true, chat: presentChat(chat, await factsOrNull(chat)) });
@@ -8450,6 +8902,69 @@ export const browseFiles = asyncHandler(async (req, res) => {
         sendOllamaError(res, error);
     }
 });
+
+// Searching FilesystemOne folders, from the page: what it holds and costs, an estimate before anything is set up, the
+// folders (chosen after the person agreed to the cost), turning it off, and checking for changed files now.
+const presentFileSearch = (search, roles) => ({
+    on: fileSearchOn(roles),
+    folders: search?.folders || [],
+    state: search?.state || null,
+    problem: search?.problem ? { code: search.problem, ...new OllamaError(search.problem).toJSON() } : null,
+    files: search?.files || 0,
+    pieces: search?.pieces || 0,
+    spent: search?.spent || 0,
+    checkedAt: search?.checkedAt || null,
+    rules: { perThousandPieces: FILE_SEARCH_RULES.perThousandPieces, least: FILE_SEARCH_RULES.least, most: FILE_SEARCH_RULES.most, folders: FILE_SEARCH_RULES.folders }
+});
+const fileSearchAllowed = (req, res) => {
+    if (fileSearchOn(req.user.roles)) return true;
+    sendOllamaError(res, new OllamaError('FILE_SEARCH_OFF'));
+    return false;
+};
+export const getFileSearch = asyncHandler(async (req, res) => {
+    const search = await FileSearch.findOne({ service: SERVICE, owner: req.user.id }).lean();
+    res.status(200).json({ success: true, search: presentFileSearch(search, req.user.roles) });
+});
+export const estimateFileSearch = asyncHandler(async (req, res) => {
+    if (!fileSearchAllowed(req, res)) return;
+    try {
+        const folders = [...new Set(req.body.folders.map((folder) => inHome(folder)))];
+        const estimate = await estimateFolders(filesFor(req), folders);
+        res.status(200).json({ success: true, folders, estimate, notice: costLine(estimate) });
+    } catch (error) {
+        sendOllamaError(res, error);
+    }
+});
+export const setFileSearch = asyncHandler(async (req, res) => {
+    if (!fileSearchAllowed(req, res)) return;
+    try {
+        const search = await FileSearch.findOne({ service: SERVICE, owner: req.user.id }).lean();
+        if (!(await fileCreditOk(req.user.id, search))) throw new OllamaError('FILE_SEARCH_NO_CREDIT');
+        const folders = [...new Set(req.body.folders.map((folder) => inHome(folder)))].slice(0, FILE_SEARCH_RULES.folders);
+        const saved = await grantFolders(req.user.id, folders, req.cookies?.accessToken);
+        res.status(200).json({ success: true, search: presentFileSearch(saved.toObject(), req.user.roles) });
+    } catch (error) {
+        sendOllamaError(res, error);
+    }
+});
+// Turning it off takes away Mollama's key on FilesystemOne and forgets every indexed piece; what was charged stays charged.
+export const removeFileSearch = asyncHandler(async (req, res) => {
+    const search = await FileSearch.findOne({ service: SERVICE, owner: req.user.id });
+    if (search?.integration) {
+        await createFileGrants({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken: req.cookies?.accessToken }).remove(search.integration)
+            .catch((error) => logger.warn('[Search] Mollama\'s integration on FilesystemOne could not be removed', { owner: req.user.id, reason: error.message }));
+    }
+    await IndexedFile.deleteMany({ service: SERVICE, owner: req.user.id });
+    await FileSearch.deleteOne({ service: SERVICE, owner: req.user.id });
+    res.status(200).json({ success: true, search: presentFileSearch(null, req.user.roles) });
+});
+export const checkFileSearch = asyncHandler(async (req, res) => {
+    if (!fileSearchAllowed(req, res)) return;
+    indexFiles(req.user.id);
+    const search = await FileSearch.findOne({ service: SERVICE, owner: req.user.id }).lean();
+    res.status(200).json({ success: true, search: presentFileSearch(search, req.user.roles) });
+});
+
 
 export const readFileText = asyncHandler(async (req, res) => {
     try {
@@ -8962,7 +9477,7 @@ const underLimit = (userId) => {
 
 // A tool that changes something waits here until the person allows or refuses it. With no answer in time it is not run.
 const permissions = new Map();
-const askPermission = (chat, tool, input, write) => new Promise((resolve) => {
+const askPermission = (chat, tool, input, write, asks = null) => new Promise((resolve) => {
     const id = crypto.randomBytes(8).toString('hex');
     const timer = setTimeout(() => settle('unanswered'), permissionWaitMs);
     timer.unref?.();
@@ -8972,7 +9487,7 @@ const askPermission = (chat, tool, input, write) => new Promise((resolve) => {
         resolve(answer);
     };
     permissions.set(id, { chatId: chat.id, settle });
-    write({ type: 'permission', id, tool: tool.label, input: clip(JSON.stringify(input), 500), asks: asksFor(tool, input), minutes: Math.round(permissionWaitMs / 60000) });
+    write({ type: 'permission', id, tool: tool.label, input: clip(JSON.stringify(input), 500), asks: asks || asksFor(tool, input), minutes: Math.round(permissionWaitMs / 60000) });
 });
 
 export const waitingPermissions = () => [...permissions.entries()].map(([id, waiting]) => ({ id, chatId: waiting.chatId }));
@@ -9007,7 +9522,8 @@ const runChatTool = async (tool, input, { chat, userId, write, stopped, show, ke
         if (!underLimit(userId)) return { content: 'The limit on tool use for this hour has been reached. Answer without tools and say so.', failed: 'limited' };
         const changes = typeof tool.changes === 'function' ? tool.changes(input) : tool.changes;
         if (changes && !(chat.allowedTools || []).includes(tool.fn)) {
-            const answer = await askPermission(chat, tool, input, write);
+            const asks = tool.asks ? await tool.asks(input).catch(() => null) : null;
+            const answer = await askPermission(chat, tool, input, write, asks);
             if (stopped()) return { content: 'The reply was stopped.', failed: 'stopped' };
             if (answer === 'no' || answer === 'unanswered') return notRun(tool, input, answer);
             if (answer === 'always') chat.allowedTools = [...(chat.allowedTools || []), tool.fn];

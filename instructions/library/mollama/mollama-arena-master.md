@@ -79,6 +79,7 @@ Then check:
 - Start from the role's usual skills, then use `find_skill` for what this work needs (a contract, a cold email, a codebase). At most eight a step; three or four is usually right.
 - Prefer skills marked *Works here* over *Guidance only*. A long skill (over about 4,000 tokens) crowds out a small model: give it to a model with room.
 - Give a step only the connected tools it uses. A tool that changes things (sends, writes, deletes, pays) is allowed on a step only when the person has said so.
+- A step can carry files: its `files` attribute lists FilesystemOne paths (`files="/name/Arena/Plan/brief.md,/name/data.csv"`) that its model reads. Give a step the files it needs, keep the ones the person attached to it, and never invent a path.
 
 ## 6. Each step's instructions
 

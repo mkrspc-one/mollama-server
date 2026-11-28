@@ -220,6 +220,31 @@ const ERROR_TABLE = {
         message: 'Your Mollama credit is used up, so Cloud models cannot answer.',
         action: 'Add credit on the Billing page, or pick a model on one of your computers.'
     },
+    FILE_SEARCH_NO_CREDIT: {
+        status: 402,
+        message: 'Your Mollama credit is too low to index or search your FilesystemOne folders.',
+        action: 'Add credit on the Billing page. Folders on your own computer can be searched free through the desktop app.'
+    },
+    FILE_SEARCH_OFF: {
+        status: 403,
+        message: 'Searching your FilesystemOne folders is not available on this account.',
+        action: 'Folders on your own computer can be searched free through the desktop app.'
+    },
+    INDEX_NEEDS_AGREEMENT: {
+        status: 409,
+        message: 'This document is too long to send whole, so it would be indexed and searched instead, which costs credit here.',
+        action: 'Agree to the cost, or open the Mollama desktop app on one of your computers and attach it again to index it there for free.'
+    },
+    FILE_SEARCH_FULL: {
+        status: 413,
+        message: 'Those folders hold more than Mollama searches for one person, so the rest were left out.',
+        action: 'Choose smaller folders, or fewer of them.'
+    },
+    FILE_SEARCH_SETUP: {
+        status: 502,
+        message: 'FilesystemOne did not let Mollama read those folders.',
+        action: 'Check that the folders are yours and that your FilesystemOne account can make personal integrations, then try again.'
+    },
     CLOUD_OFF: {
         status: 403,
         message: 'Cloud models are not available to you.',
@@ -436,7 +461,7 @@ export class DeviceGateway extends EventEmitter {
     }
 
     attach(deviceId, ws, hello = {}, publicAddress = null) {
-        const entry = { ws, pending: new Map(), publicAddress, resume: hello.resume === true, since: Date.now(), missed: 0 };
+        const entry = { ws, pending: new Map(), publicAddress, resume: hello.resume === true, since: Date.now(), missed: 0, abilities: Array.isArray(hello.abilities) ? hello.abilities.map(String) : [] };
         const earlier = this.devices.get(deviceId);
         this.devices.set(deviceId, entry);
         // What was being asked when the link dropped moves to the new one, from the last piece that arrived.
@@ -593,6 +618,58 @@ export class DeviceGateway extends EventEmitter {
             });
             if (!this.send(entry, { id, type: 'tools', ...request })) entry.pending.get(id)?.fail();
         });
+    }
+
+    // A desktop app that says it can ("embed" in its hello) turns text pieces into search numbers on its own computer, the
+    // same model and packing as this server's, so the server need not; each comes back as one signed byte a number.
+    canEmbed(deviceId) {
+        return Boolean(this.devices.get(String(deviceId))?.abilities.includes('embed'));
+    }
+
+    // One that can also "keep" holds a document's pieces itself and searches them there: a file from the person's own
+    // computer never stays on this server.
+    canKeep(deviceId) {
+        return Boolean(this.devices.get(String(deviceId))?.abilities.includes('keep'));
+    }
+
+    // One request to the app, answered with its data.
+    request(deviceId, message, ms = 180000) {
+        return new Promise((resolve, reject) => {
+            const entry = this.devices.get(String(deviceId));
+            if (!entry) return reject(new OllamaError('DEVICE_OFFLINE'));
+            const id = String(++this.counter);
+            const timer = setTimeout(() => finish(() => reject(new OllamaError('DEVICE_OFFLINE'))), ms);
+            timer.unref?.();
+            const finish = (settle) => { clearTimeout(timer); entry.pending.delete(id); settle(); };
+            entry.pending.set(id, {
+                answer: (reply) => finish(() => resolve(reply.data || {})),
+                error: () => finish(() => reject(new OllamaError('DEVICE_OFFLINE'))),
+                fail: () => finish(() => reject(new OllamaError('DEVICE_OFFLINE')))
+            });
+            if (!this.send(entry, { id, ...message })) entry.pending.get(id)?.fail();
+            return undefined;
+        });
+    }
+
+    async embed(deviceId, texts, ms = 180000) {
+        const data = await this.request(deviceId, { type: 'embed', texts }, ms);
+        return (data.numbers || []).map((one) => Buffer.from(String(one), 'base64'));
+    }
+
+    // A document's pieces kept on the app, sent 64 at a time.
+    async keep(deviceId, key, name, texts) {
+        const parts = Math.max(1, Math.ceil(texts.length / 64));
+        for (let part = 0; part < parts; part += 1) {
+            await this.request(deviceId, { type: 'embed', texts: texts.slice(part * 64, (part + 1) * 64), keep: { key, name, part, last: part === parts - 1 } });
+        }
+    }
+
+    async search(deviceId, keys, query, rules) {
+        return (await this.request(deviceId, { type: 'search', keys, query, rules }, 30000)).passages || [];
+    }
+
+    forget(deviceId, keys) {
+        return this.request(deviceId, { type: 'forget', keys }, 30000);
     }
 
     ask(deviceId, what) {
@@ -1529,32 +1606,82 @@ export const setFilesWakeMs = (ms, retryMs) => {
     filesWakeMs = ms ?? 90000;
     filesRetryMs = retryMs ?? 3000;
 };
-export const createFilesClient = ({ baseUrl, accessToken }) => {
-    const root = `${String(baseUrl || '').replace(/\/+$/, '')}/api/v1/files`;
-    const csrf = 'ai-base-server';
-    const headers = { Cookie: `accessToken=${accessToken}; csrfToken=${csrf}`, 'X-CSRF-Token': csrf, Accept: 'application/json' };
-
-    // A FilesystemOne that has gone to sleep answers 502 to 504, or not at all, while it starts, which can take over a
-    // minute; it is asked again for up to 90 seconds.
-    const call = async (url, options = {}, failure = 'FILE_NOT_FOUND') => {
-        const until = Date.now() + filesWakeMs;
-        let response;
-        for (;;) {
-            let problem = null;
-            try {
-                response = await filesFetch(url, { ...options, headers: { ...headers, ...options.headers }, signal: AbortSignal.timeout(20000) });
-                if ([502, 503, 504].includes(response.status)) problem = `status ${response.status}`;
-            } catch (error) {
-                problem = `${error.message}${error.cause ? `: ${error.cause.code || error.cause.message}` : ''}`;
-            }
-            if (!problem) break;
-            if (Date.now() + filesRetryMs >= until || options.body instanceof FormData) throw new OllamaError('FILES_DOWN', problem);
-            await new Promise((resolve) => setTimeout(resolve, filesRetryMs));
+// A FilesystemOne that has gone to sleep answers 502 to 504, or not at all, while it starts, which can take over a
+// minute; it is asked again for up to 90 seconds.
+const filesRequest = async (url, options = {}, failure = 'FILE_NOT_FOUND') => {
+    const until = Date.now() + filesWakeMs;
+    let response;
+    for (;;) {
+        let problem = null;
+        try {
+            response = await filesFetch(url, { ...options, signal: AbortSignal.timeout(20000) });
+            if ([502, 503, 504].includes(response.status)) problem = `status ${response.status}`;
+        } catch (error) {
+            problem = `${error.message}${error.cause ? `: ${error.cause.code || error.cause.message}` : ''}`;
         }
-        if (response.status >= 500 || response.status === 429) throw new OllamaError('FILES_DOWN', `status ${response.status}`);
-        if (!response.ok) throw new OllamaError(failure, `status ${response.status}`);
-        return response;
+        if (!problem) break;
+        if (Date.now() + filesRetryMs >= until || options.body instanceof FormData) throw new OllamaError('FILES_DOWN', problem);
+        await new Promise((resolve) => setTimeout(resolve, filesRetryMs));
+    }
+    if (response.status >= 500 || response.status === 429) throw new OllamaError('FILES_DOWN', `status ${response.status}`);
+    if (!response.ok) throw new OllamaError(failure, `status ${response.status}`);
+    return response;
+};
+const filesRoot = (baseUrl) => String(baseUrl || '').replace(/\/+$/, '');
+const sessionHeaders = (accessToken) => {
+    const csrf = 'ai-base-server';
+    return { Cookie: `accessToken=${accessToken}; csrfToken=${csrf}`, 'X-CSRF-Token': csrf, Accept: 'application/json' };
+};
+
+// The FilesystemOne folders a person makes searchable are read by Mollama with a key of its own, never with their
+// sign-in: a personal, inbound-only integration on FilesystemOne whose read grants are the chosen folders, set up with
+// their session once (createFileGrants), then listed and read with its key in the background (createGrantedFiles).
+export const createFileGrants = ({ baseUrl, accessToken }) => {
+    const root = `${filesRoot(baseUrl)}/api/v1/integrations`;
+    const headers = { ...sessionHeaders(accessToken), 'Content-Type': 'application/json' };
+    const call = (url, options = {}) => filesRequest(url, { ...options, headers }, 'FILE_SEARCH_SETUP');
+    return {
+        async create(name) {
+            const body = await (await call(root, { method: 'POST', body: JSON.stringify({ name, description: 'Mollama reads these folders to search them for you.', scope: 'user' }) })).json();
+            const id = body.integration?.id || body.integration?._id;
+            if (!id) throw new OllamaError('FILE_SEARCH_SETUP', 'no integration id');
+            return String(id);
+        },
+        async key(id) {
+            const body = await (await call(`${root}/${id}/inbound-key`, { method: 'POST' })).json();
+            if (!body.inboundKey) throw new OllamaError('FILE_SEARCH_SETUP', 'no key');
+            return body.inboundKey;
+        },
+        async grant(id, folders) {
+            await call(`${root}/${id}/grants`, { method: 'PUT', body: JSON.stringify({ grants: folders.map((folder) => ({ path: folder })) }) });
+        },
+        async remove(id) {
+            await call(`${root}/${id}`, { method: 'DELETE' });
+        }
     };
+};
+export const createGrantedFiles = ({ baseUrl, key }) => {
+    const root = `${filesRoot(baseUrl)}/api/v1/integrations/external`;
+    const headers = { 'X-FSOne-Key': key, Accept: 'application/json' };
+    return {
+        async list(folder) {
+            const body = await (await filesRequest(`${root}/list?path=${encodeURIComponent(folder)}`, { headers })).json();
+            return { files: body.files || [], truncated: Boolean(body.truncated) };
+        },
+        // A file's text: a text file as it is, a PDF or Word file read out of its bytes.
+        async text(filePath) {
+            const { file } = await (await filesRequest(`${root}/files?path=${encodeURIComponent(filePath)}&content=true`, { headers })).json();
+            if (!file) throw new OllamaError('FILE_NOT_FOUND');
+            if (file.contentEncoding !== 'base64') return String(file.content || '');
+            return extractText({ buffer: Buffer.from(String(file.content || ''), 'base64'), name: file.fileName || filePath.split('/').pop() });
+        }
+    };
+};
+
+export const createFilesClient = ({ baseUrl, accessToken }) => {
+    const root = `${filesRoot(baseUrl)}/api/v1/files`;
+    const headers = sessionHeaders(accessToken);
+    const call = (url, options = {}, failure = 'FILE_NOT_FOUND') => filesRequest(url, { ...options, headers: { ...headers, ...options.headers } }, failure);
     const address = (filePath, part) => `${root}/${encodeURIComponent(filePath)}/${part}`;
 
     return {
