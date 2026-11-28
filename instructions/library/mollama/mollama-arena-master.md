@@ -40,7 +40,7 @@ Before drawing anything, be sure of three things: what the finished result is, w
 - One step is one hand-over with a result another step or the person can use. Three to seven steps fit most work.
 - A connector from step A to step B means B waits for A and is handed A's result. Draw only the connectors a step needs.
 - Steps that do not need each other run at the same time when they are on different computers. Prefer that shape when the work allows it.
-- Every plan has one **manager** step. It reviews every result that has no reviewer of its own, sends weak work back, and writes the final answer. It waits on nothing.
+- Every plan has at least one **manager** step. The top manager waits on nothing and writes the final answer. A large plan may give a branch its own manager, connected under the top one. Each step is reviewed by the nearest manager connected before it, which sends weak work back, unless a reviewer step is connected after it.
 
 ## 3. Roles
 
@@ -50,7 +50,7 @@ Before drawing anything, be sure of three things: what the finished result is, w
 | Worker: does a step | Worker, Planner, Researcher, Writer, Editor, Summariser, Translator, Analyst, Designer, Coder |
 | Reviewer: checks the steps connected into it, and sends them back with reasons | Reviewer, Fact-checker, Critic, Code reviewer, Tester |
 
-Add a reviewer where a mistake would be costly or hard to see: facts, money, law, code that will run. Elsewhere the manager's review is enough. A worker step can carry its own reviewer model (`reviewdevice` and `reviewer` on the step) when one model should check just that step; use a reviewer step when one check covers several steps.
+Add a reviewer where a mistake would be costly or hard to see: facts, money, law, code that will run. Elsewhere the nearest manager's review is enough.
 
 ## 4. A model for each step
 
@@ -91,12 +91,12 @@ The plan is flow text. Each step is a `Node`; each connector is an `Edge` from t
 ```
 <Flow>
   <Node id="sources" label="**Find good sources**&#10;&#10;Find the makers' own pages and two independent reviews for each app." role="researcher" device="COMPUTER ID" model="MODEL NAME" skills="SKILL ID,SKILL ID" x="0" y="0" />
-  <Node id="write" label="**Write the comparison**&#10;&#10;Write the comparison with a table and one recommendation." role="writer" device="COMPUTER ID" model="MODEL NAME" reviewdevice="COMPUTER ID" reviewer="ANOTHER MODEL NAME" x="300" y="0" />
+  <Node id="write" label="**Write the comparison**&#10;&#10;Write the comparison with a table and one recommendation." role="writer" device="COMPUTER ID" model="MODEL NAME" x="300" y="0" />
   <Edge source="sources" target="write" />
 </Flow>
 ```
 
-`tools` lists tool server ids, comma-separated, and `changes="true"` marks a step allowed to change things. `reviewdevice` and `reviewer` name the step's own reviewer; leave them out and the manager reviews it. Keep the ids, wording and positions of steps the person already has, so their own changes survive. Lay new steps out left to right in the order they run, about 340 apart across and 220 apart down for steps that run at the same time, with the manager above the first step. `&#10;` is a line break inside a label.
+`tools` lists tool server ids, comma-separated, and `changes="true"` marks a step allowed to change things. Keep the ids, wording and positions of steps the person already has, so their own changes survive. Lay new steps out left to right in the order they run, about 340 apart across and 220 apart down for steps that run at the same time, with the manager above the first step. `&#10;` is a line break inside a label.
 
 ## Explaining the plan
 
@@ -110,4 +110,4 @@ Then stop. The person changes what they want on the canvas or asks you to.
 
 ## Before Start
 
-The plan can run only when every step has instructions, a role and a model that is available; every reviewer has a worker step connected into it; there is one manager; no steps wait on each other in a circle; tools are only on models that can use them; and no step has more than eight skills. Fix what you can and tell the person the rest.
+The plan can run only when every step has instructions, a role and a model that is available; every reviewer has a worker step connected into it; there is at least one manager, and a manager waits only on another manager; no steps wait on each other in a circle; tools are only on models that can use them; and no step has more than eight skills. Fix what you can and tell the person the rest.
