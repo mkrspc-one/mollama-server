@@ -10837,7 +10837,11 @@ const presentArenaProject = (project, running = null) => ({
 });
 
 // Saves a run's state and tells the person's open apps, at most every saveMs.
-const saveArena = (live) => {
+const saveArena = (live, now = false) => {
+    if (now && live.saveTimer) {
+        clearTimeout(live.saveTimer);
+        live.saveTimer = null;
+    }
     if (live.saveTimer) return;
     live.saveTimer = setTimeout(() => {
         live.saveTimer = null;
@@ -10845,7 +10849,7 @@ const saveArena = (live) => {
         live.saving = live.saving.then(() => ArenaRun.updateOne({ _id: run._id }, { $set: { status: run.status, steps: run.steps, notes: run.notes, trace: run.trace, final: run.final, message: run.message, master: run.master, endedAt: run.endedAt } }))
             .catch((error) => logger.warn('[Arena] A run could not be saved', { reason: error.message }))
             .then(() => getNotificationService().sendToUser(String(run.owner), { type: 'arena:run', data: { project: String(run.project), run: presentArenaRun(run) } }));
-    }, ARENA_RULES.saveMs);
+    }, now ? 0 : ARENA_RULES.saveMs);
 };
 const arenaLog = (step, kind, who, text) => { step.log = [...(step.log || []), { kind, who, text: clip(text, 60000), at: new Date() }]; };
 const arenaStep = (live, id) => live.run.steps.find((step) => step.id === id);
@@ -10905,7 +10909,7 @@ const arenaReviewPrompt = (live, steps) => {
 const arenaFinalPrompt = (live) => {
     const done = live.run.steps.filter((step) => step.acts === 'worker' && step.result);
     const share = Math.floor(ARENA_RULES.final / Math.max(1, done.length));
-    return `ALL STEPS ARE DONE. Write the final answer for the person from the results below: complete, in the form the task asks for, building on what the reviews accepted. Use only facts and rules from the task and the results: add nothing new. When one result is already the whole answer, give it as it is, changing only what the task still needs. Do not describe the process.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}`
+    return `ALL STEPS ARE DONE. Write the final answer for the person from the results below: complete, in the form the task asks for, building on what the reviews accepted. Use only facts and rules from the task and the results: add nothing new. When one result is already the whole answer, give it as it is, changing only what the task still needs. Write it for the person as they will read it, not as JSON, and do not describe the process.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}`
         + done.map((step) => `[${step.name}${step.accepted === false ? ', kept without being fully accepted' : ''}]\n${clip(step.result, share)}`).join('\n\n');
 };
 // The verdicts in a review: the last JSON block that holds a list of reviews.
@@ -10944,10 +10948,10 @@ const arenaTurn = async (live, key, spec, content) => {
     const last = after?.messages?.at(-1);
     const seconds = Math.round((Date.now() - started) / 1000);
     run.trace = [...(run.trace || []), { at: new Date(), key, model: spec.model, device: spec.device, seconds, tokens: last?.stats?.sentTokens || null, ok: Boolean(last && !last.errorCode) }].slice(-500);
-    if (!last || last.role !== 'assistant' || after.messages.length <= before) return { chatId: chat.id, error: `The model gave no answer (${after?.messages?.length - before || 0} new messages, the last from ${last?.role || 'nobody'}).` };
+    if (!last || last.role !== 'assistant' || after.messages.length <= before) return { chatId: chat.id, empty: true, error: 'The model wrote its answer only in its thinking, or nothing at all.' };
     if (last.stopped) return { chatId: chat.id, stopped: true, content: last.content };
     if (last.errorCode) return { chatId: chat.id, error: new OllamaError(last.errorCode, last.errorDetail).message, code: last.errorCode, content: last.content };
-    if (!String(last.content || '').trim()) return { chatId: chat.id, error: 'The model wrote nothing but its thinking or tool calls.' };
+    if (!String(last.content || '').trim()) return { chatId: chat.id, empty: true, error: 'The model wrote its answer only in its thinking, or nothing at all.' };
     return { chatId: chat.id, content: last.content };
 };
 
@@ -10969,7 +10973,8 @@ const arenaRunWork = async (live, step) => {
     live.lastModel.set(step.device, step.model);
     saveArena(live);
     const content = step.sentBack ? `Your result was sent back by ${step.sentBack.who}. Their reasons:\n${step.sentBack.reasons}\n\nWrite an improved result in full, answering every point.` : arenaWorkPrompt(live, step);
-    const outcome = await arenaTurn(live, `step:${step.id}`, arenaStepSpec(live, step, ARENA_STEP_RULES), content).catch((error) => ({ error: error.message }));
+    let outcome = await arenaTurn(live, `step:${step.id}`, arenaStepSpec(live, step, ARENA_STEP_RULES), content).catch((error) => ({ error: error.message }));
+    if (outcome.empty && !closing && live.run.status === 'running') outcome = await arenaTurn(live, `step:${step.id}`, arenaStepSpec(live, step, ARENA_STEP_RULES), 'Your reply was empty: the work stayed in your thinking. Write the whole result of your step now, in the reply itself.').catch((error) => ({ error: error.message }));
     live.active.delete(step.id);
     if (closing) return;
     step.chatId = outcome.chatId || step.chatId;
@@ -11035,10 +11040,11 @@ const arenaRunFinal = async (live) => {
     run.status = 'answering';
     live.active.set('final', { lane: run.master.device });
     saveArena(live);
-    const outcome = await arenaTurn(live, 'master', arenaMasterSpec(live), arenaFinalPrompt(live)).catch((error) => ({ error: error.message }));
+    let outcome = await arenaTurn(live, 'final', { ...arenaMasterSpec(live), title: 'Final answer' }, arenaFinalPrompt(live)).catch((error) => ({ error: error.message }));
+    if (outcome.empty && !closing) outcome = await arenaTurn(live, 'final', { ...arenaMasterSpec(live), title: 'Final answer' }, 'Your reply was empty. Write the final answer now, in the reply itself.').catch((error) => ({ error: error.message }));
     live.active.delete('final');
     if (closing) return;
-    run.master.chatId = outcome.chatId || run.master.chatId;
+    run.master.finalChatId = outcome.chatId || run.master.finalChatId;
     if (outcome.error || outcome.stopped) return finishArena(live, run.steps.some((step) => step.result) ? 'partial' : 'failed', outcome.error ? `The final answer could not be written: ${outcome.error}` : 'Stopped before the final answer.');
     run.final = outcome.content;
     const whole = run.steps.filter((step) => step.acts === 'worker').every((step) => step.state === 'done');
@@ -11052,7 +11058,7 @@ const finishArena = (live, status, message = '') => {
         if (step.acts !== 'worker' && !['failed', 'stopped'].includes(step.state)) step.state = status === 'stopped' ? 'stopped' : 'done';
         if (['waiting', 'working', 'review', 'reviewing'].includes(step.state)) arenaEndStep(step, status === 'stopped' ? 'stopped' : 'skipped', status === 'stopped' ? 'Stopped.' : 'Not reached.');
     }
-    saveArena(live);
+    saveArena(live, true);
     arenaRuns.delete(String(run._id));
     const path = `/arena?project=${run.project}`;
     if (status === 'done' || status === 'partial') getNotificationService().notify(String(run.owner), 'arena:finished', { level: status === 'done' ? 'success' : 'warning', title: 'Arena run finished', message: `Run ${run.number} of "${live.projectName}" ${status === 'done' ? 'is done' : 'finished with some steps missing'}.`, path });
@@ -11097,6 +11103,7 @@ const launchArena = (run, projectName) => {
     const live = { run, projectName, active: new Map(), lastModel: new Map(), chats: new Map(), saving: Promise.resolve(), saveTimer: null };
     for (const step of run.steps) if (step.chatId) live.chats.set(`step:${step.id}`, step.chatId);
     if (run.master?.chatId) live.chats.set('master', run.master.chatId);
+    if (run.master?.finalChatId) live.chats.set('final', run.master.finalChatId);
     arenaRuns.set(String(run._id), live);
     driveArena(live);
     return live;
