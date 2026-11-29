@@ -288,6 +288,7 @@ class Server {
             const {downloads, recoverReplies} = await import('./controllers/ai.controller.js');
             await downloads.recover();
             if (process.env.NODE_ENV !== 'test') setInterval(() => recoverReplies().catch(() => {}), 60000).unref();
+            if (process.env.NODE_ENV !== 'test') setTimeout(async () => (await import('./controllers/ai.controller.js')).resumeArenaRuns().catch(() => {}), 5000).unref();
             // Search before sending: the skill library is indexed in the background once the server is up.
             const {loadSkillIndex, skillSearchOn, readySkillSearch} = await import('./controllers/ai.controller.js');
             if (process.env.NODE_ENV !== 'test' && skillSearchOn()) {

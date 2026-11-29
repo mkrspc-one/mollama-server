@@ -4,7 +4,7 @@ import * as authMiddleware from '../middleware/auth.middleware.js';
 import { RIGHTS } from '../config/rights.js';
 import { noCacheResponse } from '../middleware/cache.middleware.js';
 import { validateRequest } from '../middleware/validation.middleware.js';
-import { deviceSchemas, modelSchemas, chatSchemas, promptSchemas, guideSchemas, toolSchemas, providerSchemas, skillSchemas, trainingSchemas, rentalSchemas, fileSearchSchemas } from '../models/ai.model.js';
+import { deviceSchemas, modelSchemas, chatSchemas, promptSchemas, guideSchemas, toolSchemas, providerSchemas, skillSchemas, trainingSchemas, rentalSchemas, fileSearchSchemas, arenaSchemas } from '../models/ai.model.js';
 
 const router = Router();
 
@@ -76,6 +76,12 @@ router.validRoutes = [
     '/api/v1/files/remote',
     '/api/v1/files/save-address',
     '/api/v1/file-search',
+    '/api/v1/arena/projects',
+    '/api/v1/arena/projects/:id',
+    '/api/v1/arena/projects/:id/runs',
+    '/api/v1/arena/runs/:id',
+    '/api/v1/arena/runs/:id/stop',
+    '/api/v1/arena/runs/:id/notes',
     '/api/v1/file-search/estimate',
     '/api/v1/file-search/check',
     '/api/v1/providers',
@@ -182,6 +188,17 @@ router.post('/files/save', ...signedIn, validateRequest(chatSchemas.fileSave), a
 router.post('/files/save-address', ...signedIn, validateRequest(chatSchemas.fileSaveAddress), aiController.saveFileFromAddress);
 
 router.get('/file-search', ...signedIn, aiController.getFileSearch);
+const withArenaId = validateRequest(arenaSchemas.id, 'params');
+router.get('/arena/projects', ...signedIn, aiController.listArenaProjects);
+router.post('/arena/projects', ...signedIn, validateRequest(arenaSchemas.create), aiController.createArenaProject);
+router.get('/arena/projects/:id', ...signedIn, withArenaId, aiController.getArenaProject);
+router.patch('/arena/projects/:id', ...signedIn, withArenaId, validateRequest(arenaSchemas.update), aiController.updateArenaProject);
+router.delete('/arena/projects/:id', ...signedIn, withArenaId, aiController.deleteArenaProject);
+router.get('/arena/projects/:id/runs', ...signedIn, withArenaId, aiController.listArenaRuns);
+router.post('/arena/projects/:id/runs', ...signedIn, withArenaId, validateRequest(arenaSchemas.start), aiController.startArenaRun);
+router.get('/arena/runs/:id', ...signedIn, withArenaId, aiController.getArenaRun);
+router.post('/arena/runs/:id/stop', ...signedIn, withArenaId, validateRequest(arenaSchemas.stop), aiController.stopArenaRun);
+router.post('/arena/runs/:id/notes', ...signedIn, withArenaId, validateRequest(arenaSchemas.note), aiController.addArenaNote);
 router.post('/file-search/estimate', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.estimateFileSearch);
 router.put('/file-search', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.setFileSearch);
 router.delete('/file-search', ...signedIn, aiController.removeFileSearch);

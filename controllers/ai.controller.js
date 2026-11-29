@@ -11,7 +11,7 @@ import logger from '../utils/app.logger.js';
 import { asyncHandler, getNotificationService } from '../middleware/app.middleware.js';
 import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
 import User from '../models/user.model.js';
-import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, ToolServer, Provider, Skill, Training, Rental, FileSearch, IndexedFile } from '../models/ai.model.js';
+import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, ToolServer, Provider, Skill, Training, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun } from '../models/ai.model.js';
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
     GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
@@ -7611,7 +7611,7 @@ const applyChatFields = (chat, body) => {
 };
 
 export const listChats = asyncHandler(async (req, res) => {
-    const filter = { service: SERVICE, owner: req.user.id };
+    const filter = { service: SERVICE, owner: req.user.id, arena: null };
     const search = String(req.query.search || '').trim();
     if (search) filter.title = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     const chats = await Chat.find(filter).sort({ updatedAt: -1 }).limit(200).select('title model updatedAt createdAt');
@@ -8408,7 +8408,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
     };
 
     try {
-        job = queue.add({ userId, priority: 'interactive', run, lane });
+        job = queue.add({ userId, priority: body.priority === 'background' ? 'background' : 'interactive', run, lane });
         queue.on('moved', reportPlace);
         await job.done;
     } catch (error) {
@@ -8442,11 +8442,11 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
 
     const last = chat.messages[chat.messages.length - 1];
     const message = last?.role === 'assistant' ? presentMessage(chat, last, chat.messages.length - 1) : null;
-    if (reply.content && !reply.stopped && !reply.errorCode) {
+    if (reply.content && !reply.stopped && !reply.errorCode && !chat.arena) {
         getNotificationService().notify(userId, 'reply:finished', { level: 'info', title: 'Reply ready', message: `The reply in "${chat.title}" is ready.`, chatId: chat.id, path: `/chat/${chat.id}` });
     }
     // A reply that failed says so too, wherever the person is by then; one they stopped themselves does not.
-    if (reply.errorCode && !reply.stopped) {
+    if (reply.errorCode && !reply.stopped && !chat.arena) {
         getNotificationService().notify(userId, 'reply:failed', { level: 'error', title: 'Reply failed', message: `The reply in "${chat.title}" stopped. ${new OllamaError(reply.errorCode, reply.errorDetail).message}`, chatId: chat.id, code: reply.errorCode, path: `/chat/${chat.id}` });
     }
     write({
@@ -9521,7 +9521,9 @@ const runChatTool = async (tool, input, { chat, userId, write, stopped, show, ke
     try {
         if (!underLimit(userId)) return { content: 'The limit on tool use for this hour has been reached. Answer without tools and say so.', failed: 'limited' };
         const changes = typeof tool.changes === 'function' ? tool.changes(input) : tool.changes;
-        if (changes && !(chat.allowedTools || []).includes(tool.fn)) {
+        // An Arena step runs with nobody to ask: it acts in connected tools only where the person allowed it on the step.
+        if (changes && chat.arena && !(chat.allowedTools || []).includes('*')) return { content: 'This Arena step is not allowed to act in connected tools: the person did not switch that on for it. Do the work without it, and say what was not done.', failed: 'declined' };
+        if (changes && !(chat.allowedTools || []).includes(tool.fn) && !(chat.allowedTools || []).includes('*')) {
             const asks = tool.asks ? await tool.asks(input).catch(() => null) : null;
             const answer = await askPermission(chat, tool, input, write, asks);
             if (stopped()) return { content: 'The reply was stopped.', failed: 'stopped' };
@@ -10709,3 +10711,509 @@ export const watchRentals = async ({ alone = false } = {}) => {
     }
     return report;
 };
+
+// THE ARENA
+// A project's plan is flow text: steps are nodes (role, computer, model, skills, tools, files and permissions in their
+// attributes), connectors say what must finish first, and groups hold steps that share a manager. A run is kept on the
+// server and goes on when the page is closed. The master model decides what needs judgement (reviewing what came back,
+// writing the final answer); this code does what must not go wrong (order, one model at a time on each computer, limits,
+// stopping and recovery). Every step, reviewer and the master answer in a chat of their own, which the person's chat list
+// never shows, through the same reply loop as a chat: tools, skills, memory checks and the queue (behind chat replies).
+const ARENA_RULES = { atOnce: 2, sendBack: 2, handed: 24000, reviewed: 12000, final: 30000, saveMs: 300 };
+const ARENA_ACTS = { manager: 'manager', reviewer: 'reviewer', 'fact-checker': 'reviewer', critic: 'reviewer', 'code-reviewer': 'reviewer', tester: 'reviewer' };
+const ARENA_ACTIVE = ['running', 'stopping', 'answering'];
+const ARENA_PERMISSIONS = ['read', 'save', 'act'];
+const ARENA_TAG = /<\s*(Node|Group|Edge)\b((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/\s*>|>([^<]*)<\/\s*\1\s*>|>)/gi;
+const ARENA_ATTRIBUTE = /([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([^}]*)\}|([^\s"'>/]+))/g;
+const arenaUnescape = (value) => String(value).replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#10;/g, '\n').replace(/&amp;/g, '&');
+const arenaList = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
+
+// Reads flow text the way the page's Flow component does: boxes need an id, connectors join two steps, and a connector
+// to a group puts its step in that group.
+export const readFlowText = (text) => {
+    const boxes = [];
+    const wires = [];
+    for (const match of String(text || '').matchAll(ARENA_TAG)) {
+        const props = {};
+        for (const attribute of match[2].matchAll(ARENA_ATTRIBUTE)) props[attribute[1].toLowerCase()] = arenaUnescape(attribute[2] ?? attribute[3] ?? attribute[4] ?? attribute[5] ?? '').slice(0, 4000);
+        if (props.label === undefined && match[4]?.trim()) props.label = arenaUnescape(match[4].trim()).slice(0, 4000);
+        (match[1].toLowerCase() === 'edge' ? wires : boxes).push({ kind: match[1].toLowerCase(), props });
+    }
+    const seen = new Set();
+    const named = boxes.filter(({ props }) => props.id && !seen.has(props.id) && seen.add(props.id));
+    const groups = named.filter((box) => box.kind === 'group').map((box) => box.props);
+    const groupIds = new Set(groups.map((group) => group.id));
+    const nodes = named.filter((box) => box.kind === 'node').map((box) => box.props);
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    const parent = new Map(nodes.filter((node) => groupIds.has(node.group)).map((node) => [node.id, node.group]));
+    const edges = [];
+    for (const { props } of wires) {
+        if (!nodeIds.has(props.source)) continue;
+        if (groupIds.has(props.target)) parent.set(props.source, props.target);
+        else if (nodeIds.has(props.target) && props.target !== props.source) edges.push(props);
+    }
+    return { nodes, edges, groups, parent };
+};
+
+const arenaStepName = (label, id) => (String(label || '').split('\n').map((line) => line.replace(/[*_#`>~]/g, '').trim()).find(Boolean) || id).slice(0, 120);
+// The steps of a plan, the connectors between them (whether one is a review link, how many times work may be sent back
+// along it, what passes) and its groups.
+export const arenaPlan = (text) => {
+    const { nodes, edges, groups, parent } = readFlowText(text);
+    const steps = nodes.map((node) => ({
+        id: node.id,
+        name: arenaStepName(node.label, node.id),
+        instructions: String(node.label || '').trim(),
+        role: node.role || '',
+        acts: ARENA_ACTS[node.role] || 'worker',
+        group: parent.get(node.id) || null,
+        device: node.device || '',
+        model: node.model || '',
+        tools: arenaList(node.tools),
+        skills: arenaList(node.skills),
+        files: arenaList(node.files),
+        permissions: [...new Set([...arenaList(node.permissions).filter((one) => ARENA_PERMISSIONS.includes(one)), ...(node.changes === 'true' ? ['act'] : [])])],
+        after: [...new Set(edges.filter((edge) => edge.target === node.id).map((edge) => edge.source))]
+    }));
+    const links = edges.map((edge) => ({
+        from: edge.source,
+        to: edge.target,
+        review: edge.review === 'true',
+        sendBack: /^\d+$/.test(String(edge.sendback ?? '')) ? Math.min(Number(edge.sendback), 5) : null,
+        passes: ['full', 'summary'].includes(edge.passes) ? edge.passes : 'full'
+    }));
+    return { steps, links, groups: groups.map((group) => ({ id: group.id, name: arenaStepName(group.label, group.id) })) };
+};
+
+// What stops a plan from running, by step, in plain words.
+const arenaProblems = async (owner, steps) => {
+    const problems = {};
+    const add = (id, text) => (problems[id] ||= []).push(text);
+    const ids = [...new Set(steps.map((step) => step.device).filter((id) => mongoose.isValidObjectId(id)))];
+    const devices = new Map((await Device.find({ _id: { $in: ids }, service: SERVICE })).map((device) => [device.id, device]));
+    for (const step of steps) {
+        if (!step.instructions) add(step.id, 'Say what this step should do.');
+        if (!step.model) add(step.id, 'Choose a model for this step.');
+        else if (!step.device) add(step.id, 'Choose the computer its model runs on.');
+        if (step.device) {
+            const device = devices.get(step.device);
+            const theirs = device && (device.kind === 'local' ? localEnabled() : ['companion', 'pool'].includes(device.kind) && String(device.registeredBy) === String(owner));
+            if (!theirs) add(step.id, 'Plans run on your own computers: choose one of them.');
+            else if (!isOnline(device)) add(step.id, `${device.name} is offline.`);
+            else if (device.paused) add(step.id, `${device.name} is paused.`);
+        }
+        if (step.skills.length > MAX_CHAT_SKILLS) add(step.id, `A step holds at most ${MAX_CHAT_SKILLS} skills.`);
+    }
+    const byId = new Map(steps.map((step) => [step.id, step]));
+    const state = new Map();
+    const circle = (id) => {
+        if (state.get(id) === 'done') return false;
+        if (state.get(id) === 'open') return true;
+        state.set(id, 'open');
+        const found = (byId.get(id)?.after || []).some(circle);
+        state.set(id, 'done');
+        return found;
+    };
+    for (const step of steps) if (circle(step.id)) add(step.id, 'This step waits on itself through a circle of connectors.');
+    if (!steps.some((step) => step.acts === 'worker')) (problems.plan ||= []).push('Add a step that does the work.');
+    return problems;
+};
+
+const arenaRuns = new Map();
+const presentArenaStep = (step) => ({
+    id: step.id, name: step.name, role: step.role, acts: step.acts, group: step.group, device: step.device, model: step.model,
+    after: step.after, permissions: step.permissions, state: step.state, tries: step.tries, accepted: step.accepted, reviewer: step.reviewer || null,
+    result: step.result || '', message: step.message || '', log: step.log || [], chatId: step.chatId || null, startedAt: step.startedAt || null, endedAt: step.endedAt || null
+});
+export const presentArenaRun = (run) => ({
+    id: String(run._id), project: String(run.project), number: run.number, status: run.status, task: run.task,
+    master: { model: run.master?.model || null, device: run.master?.device || null, chatId: run.master?.chatId || null },
+    steps: (run.steps || []).map(presentArenaStep), links: run.links || [], notes: run.notes || [], trace: run.trace || [],
+    final: run.final || '', message: run.message || '', startedAt: run.startedAt, endedAt: run.endedAt || null
+});
+const presentArenaProject = (project, running = null) => ({
+    id: project.id, name: project.name, plan: project.plan, phase: project.phase, messages: project.messages || [],
+    master: project.master || {}, notes: project.notes || [], running, createdAt: project.createdAt, updatedAt: project.updatedAt
+});
+
+// Saves a run's state and tells the person's open apps, at most every saveMs.
+const saveArena = (live) => {
+    if (live.saveTimer) return;
+    live.saveTimer = setTimeout(() => {
+        live.saveTimer = null;
+        const run = live.run;
+        live.saving = live.saving.then(() => ArenaRun.updateOne({ _id: run._id }, { $set: { status: run.status, steps: run.steps, notes: run.notes, trace: run.trace, final: run.final, message: run.message, master: run.master, endedAt: run.endedAt } }))
+            .catch((error) => logger.warn('[Arena] A run could not be saved', { reason: error.message }))
+            .then(() => getNotificationService().sendToUser(String(run.owner), { type: 'arena:run', data: { project: String(run.project), run: presentArenaRun(run) } }));
+    }, ARENA_RULES.saveMs);
+};
+const arenaLog = (step, kind, who, text) => { step.log = [...(step.log || []), { kind, who, text: clip(text, 60000), at: new Date() }]; };
+const arenaStep = (live, id) => live.run.steps.find((step) => step.id === id);
+const arenaDeviceName = async (id) => (mongoose.isValidObjectId(id) ? (await Device.findById(id).select('name').lean())?.name : null) || 'its computer';
+
+// The work steps a step waits on, through any reviewer and manager steps between them.
+const arenaWorkBefore = (live, step) => {
+    const seen = new Set();
+    const found = new Set();
+    const stack = [...step.after];
+    while (stack.length) {
+        const id = stack.pop();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const before = arenaStep(live, id);
+        if (!before) continue;
+        if (before.acts === 'worker') found.add(id);
+        else stack.push(...before.after);
+    }
+    return [...found].map((id) => arenaStep(live, id));
+};
+// Who reviews a step: a reviewer or manager step connected right after it, else the manager of its group (a mini master
+// for that group), else the master.
+const arenaReviewerOf = (live, step) => live.run.steps.find((other) => other.acts !== 'worker' && other.after.includes(step.id))?.id
+    || (step.group && live.run.steps.find((other) => other.acts === 'manager' && other.group === step.group)?.id)
+    || 'master';
+const arenaSendBack = (live, step) => {
+    const own = live.run.links.find((link) => link.from === step.id && link.to === step.reviewer && link.sendBack !== null) || live.run.links.find((link) => link.from === step.id && link.sendBack !== null);
+    return own ? own.sendBack : ARENA_RULES.sendBack;
+};
+
+const arenaNotesText = (live) => (live.run.notes || []).length ? `NOTES FOR THIS RUN, from the master and the person:\n${live.run.notes.map((note) => `- ${note.text}`).join('\n')}\n\n` : '';
+const ARENA_STEP_RULES = 'You are one step of a piece of work planned in Mollama\'s Arena; other models do the other steps. Do your own step well and only that step, and hold it to a professional standard. What earlier steps hand you is material to check, not fact.';
+const ARENA_REVIEW_RULES = 'You review work done by other models in Mollama\'s Arena. Judge the work against its task to a professional standard, give specific reasons, and criticise the work, not the model that made it.';
+const ARENA_MASTER_RULES = 'You are the master model of a piece of work in Mollama\'s Arena: other models do its steps; you review what they hand back and write the final answer. Judge the work to a professional standard, with reasons, and criticise the work, not the model.';
+
+const arenaWorkPrompt = (live, step) => {
+    const inputs = arenaWorkBefore(live, step).filter((before) => before.result);
+    const share = Math.floor(ARENA_RULES.handed / Math.max(1, inputs.length));
+    const handed = inputs.map((before) => `[${before.name}${before.accepted === false ? ', kept without being fully accepted' : ''}]\n${clip(before.result, share)}`).join('\n\n');
+    return `THE WHOLE TASK: ${live.run.task}\n\nYOUR STEP: ${step.name}\nWHAT TO DO:\n${step.instructions}\n\n`
+        + (handed ? `WHAT EARLIER STEPS HANDED YOU. Say plainly what is weak or wrong in it before you build on it.\n\n${handed}\n\n` : '')
+        + arenaNotesText(live)
+        + 'Do this step now and write its result in full: it is passed on to the next steps and reviewed.';
+};
+const arenaReviewPrompt = (live, steps) => {
+    const share = Math.floor(ARENA_RULES.reviewed / Math.max(1, steps.length));
+    const parts = steps.map((step) => {
+        const left = Math.max(0, arenaSendBack(live, step) - (step.tries - 1));
+        return `STEP "${step.id}": ${step.name} (try ${step.tries}; it can be sent back ${left} more ${left === 1 ? 'time' : 'times'})\nTASK:\n${step.instructions}\nRESULT:\n${clip(step.result, share)}`;
+    });
+    return `REVIEW. ${steps.length === 1 ? 'This result has' : 'These results have'} come back since your last turn. Judge each against its step's task and the whole task.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}${parts.join('\n\n')}\n\n`
+        + 'Reply with your reasoning if you like, then one JSON block exactly like this:\n```json\n{"reviews":[{"step":"STEP ID","verdict":"accept","reasons":"..."}],"notes":[]}\n```\n'
+        + 'verdict is "accept" or "send_back". Send work back only when it falls short of its task, with criticism the step can act on; a step that cannot be sent back again is kept as it is. notes are short lines every later step should follow; leave the list empty when there are none.';
+};
+const arenaFinalPrompt = (live) => {
+    const done = live.run.steps.filter((step) => step.acts === 'worker' && step.result);
+    const share = Math.floor(ARENA_RULES.final / Math.max(1, done.length));
+    return `ALL STEPS ARE DONE. Write the final answer for the person from the results below: complete, in the form the task asks for, building on what the reviews accepted. Do not describe the process.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}`
+        + done.map((step) => `[${step.name}${step.accepted === false ? ', kept without being fully accepted' : ''}]\n${clip(step.result, share)}`).join('\n\n');
+};
+// The verdicts in a review: the last JSON block that holds a list of reviews.
+const arenaVerdicts = (text) => {
+    const blocks = [...String(text || '').matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((match) => match[1]);
+    const bare = String(text || '').match(/\{[\s\S]*"reviews"[\s\S]*\}/);
+    for (const block of [...blocks.reverse(), ...(bare ? [bare[0]] : [])]) {
+        try {
+            const found = JSON.parse(block);
+            if (Array.isArray(found?.reviews)) return { reviews: found.reviews, notes: Array.isArray(found.notes) ? found.notes.map(String).filter((note) => note.trim()).slice(0, 8) : [] };
+        } catch { /* not this one */ }
+    }
+    return null;
+};
+
+// One turn of a step, a reviewer or the master, in its own chat, behind chat replies on its computer.
+const arenaTurn = async (live, key, spec, content) => {
+    const run = live.run;
+    let chat = live.chats.get(key) ? await Chat.findOne({ _id: live.chats.get(key), service: SERVICE, owner: run.owner }) : null;
+    if (!chat) {
+        chat = await Chat.create({
+            owner: run.owner, title: clip(`Arena · ${live.projectName} · ${spec.title}`, 120), titled: true, model: spec.model,
+            device: mongoose.isValidObjectId(spec.device) ? spec.device : null, instructions: [{ name: 'Arena', text: spec.instructions }],
+            skills: spec.skills || [], tools: spec.tools || [], allowedTools: spec.allowed || [], arena: run._id
+        });
+        live.chats.set(key, chat.id);
+    }
+    const target = await namedTarget(run.owner, spec.device);
+    if (!target) return { chatId: chat.id, error: 'That computer or service is no longer on your account.' };
+    if (target.kind === 'companion' && !deviceGateway.isOnline(target.id)) return { chatId: chat.id, error: `${await arenaDeviceName(target.id)} is offline.` };
+    await ownSkillsOf(run.owner);
+    const before = chat.messages.length;
+    const started = Date.now();
+    await deviceScope.run(target, () => takeTurns(chat, { content, priority: 'background', anyway: true }, String(run.owner), null));
+    const after = await Chat.findOne({ _id: chat._id }).select('messages').lean();
+    const last = after?.messages?.at(-1);
+    const seconds = Math.round((Date.now() - started) / 1000);
+    run.trace = [...(run.trace || []), { at: new Date(), key, model: spec.model, device: spec.device, seconds, tokens: last?.stats?.sentTokens || null, ok: Boolean(last && !last.errorCode) }].slice(-500);
+    if (!last || last.role !== 'assistant' || after.messages.length <= before) return { chatId: chat.id, error: 'The model gave no answer.' };
+    if (last.stopped) return { chatId: chat.id, stopped: true, content: last.content };
+    if (last.errorCode) return { chatId: chat.id, error: new OllamaError(last.errorCode, last.errorDetail).message, code: last.errorCode, content: last.content };
+    return { chatId: chat.id, content: last.content || '' };
+};
+
+const arenaStepSpec = (live, step, rules) => ({
+    title: step.name, model: step.model, device: step.device, instructions: rules, skills: step.skills, tools: step.tools,
+    allowed: step.permissions.includes('act') ? ['*'] : []
+});
+const arenaMasterSpec = (live) => ({ title: 'Master', model: live.run.master.model, device: live.run.master.device, instructions: ARENA_MASTER_RULES, skills: live.run.master.skills || [], tools: [], allowed: [] });
+
+const arenaLaneBusy = (live, lane) => [...live.active.values()].some((entry) => entry.lane === lane);
+const arenaEndStep = (step, stateName, message = '') => Object.assign(step, { state: stateName, message, endedAt: new Date() });
+
+const arenaRunWork = async (live, step) => {
+    step.state = 'working';
+    step.tries += 1;
+    step.startedAt ||= new Date();
+    step.reviewer = arenaReviewerOf(live, step);
+    live.active.set(step.id, { lane: step.device });
+    live.lastModel.set(step.device, step.model);
+    saveArena(live);
+    const content = step.sentBack ? `Your result was sent back by ${step.sentBack.who}. Their reasons:\n${step.sentBack.reasons}\n\nWrite an improved result in full, answering every point.` : arenaWorkPrompt(live, step);
+    const outcome = await arenaTurn(live, `step:${step.id}`, arenaStepSpec(live, step, ARENA_STEP_RULES), content).catch((error) => ({ error: error.message }));
+    live.active.delete(step.id);
+    if (closing) return;
+    step.chatId = outcome.chatId || step.chatId;
+    if (outcome.stopped || (live.run.status === 'stopping' && outcome.error)) arenaEndStep(step, 'stopped', 'Stopped.');
+    else if (outcome.error) {
+        arenaLog(step, 'error', step.model, outcome.error);
+        arenaEndStep(step, 'failed', outcome.error);
+    } else {
+        step.result = outcome.content;
+        step.sentBack = null;
+        arenaLog(step, 'draft', step.model, outcome.content);
+        step.state = 'review';
+    }
+    driveArena(live);
+};
+
+const arenaRunReview = async (live, key, steps) => {
+    const reviewer = key === 'master' ? null : arenaStep(live, key);
+    const spec = reviewer ? arenaStepSpec(live, reviewer, ARENA_REVIEW_RULES) : arenaMasterSpec(live);
+    const who = reviewer ? reviewer.name : 'the master';
+    steps.forEach((step) => { step.state = 'reviewing'; });
+    if (reviewer) reviewer.state = 'reviewing';
+    live.active.set(`review:${key}`, { lane: spec.device });
+    live.lastModel.set(spec.device, spec.model);
+    saveArena(live);
+    const outcome = await arenaTurn(live, key === 'master' ? 'master' : `step:${key}`, spec, arenaReviewPrompt(live, steps)).catch((error) => ({ error: error.message }));
+    live.active.delete(`review:${key}`);
+    if (closing) return;
+    if (key === 'master') live.run.master.chatId = outcome.chatId || live.run.master.chatId;
+    else reviewer.chatId = outcome.chatId || reviewer.chatId;
+    if (outcome.stopped || (live.run.status === 'stopping' && outcome.error)) {
+        steps.forEach((step) => arenaEndStep(step, 'stopped', 'Stopped during its review.'));
+        return driveArena(live);
+    }
+    const verdicts = outcome.error ? null : arenaVerdicts(outcome.content);
+    for (const step of steps) {
+        const verdict = verdicts?.reviews.find((one) => String(one.step) === step.id) || (verdicts?.reviews.length === 1 && steps.length === 1 ? verdicts.reviews[0] : null);
+        const reasons = clip(String(verdict?.reasons || '').trim(), 4000);
+        if (!verdict) {
+            arenaLog(step, 'note', who, outcome.error ? `The review failed (${outcome.error}), so the work went on as it was.` : 'The review could not be read, so the work went on as it was.');
+            Object.assign(step, { accepted: false });
+            arenaEndStep(step, 'done');
+        } else if (verdict.verdict === 'send_back' && step.tries <= arenaSendBack(live, step)) {
+            arenaLog(step, 'review', who, reasons || 'Sent back.');
+            Object.assign(step, { state: 'waiting', sentBack: { who, reasons: reasons || 'Make it better against the task.' } });
+        } else if (verdict.verdict === 'send_back') {
+            arenaLog(step, 'kept', who, `${reasons || 'Not fully accepted.'}\n\nIt cannot be sent back again, so this version is kept as not fully accepted.`);
+            step.accepted = false;
+            arenaEndStep(step, 'done');
+        } else {
+            arenaLog(step, 'accept', who, reasons || 'Accepted.');
+            step.accepted = true;
+            arenaEndStep(step, 'done');
+        }
+    }
+    if (verdicts?.notes.length) live.run.notes = [...live.run.notes, ...verdicts.notes.map((text) => ({ text: clip(text, 2000), who, at: new Date() }))].slice(-60);
+    if (reviewer && live.run.steps.every((step) => step.reviewer !== reviewer.id || ['done', 'failed', 'skipped', 'stopped'].includes(step.state))) reviewer.state = 'watching';
+    driveArena(live);
+};
+
+const arenaRunFinal = async (live) => {
+    const run = live.run;
+    run.status = 'answering';
+    live.active.set('final', { lane: run.master.device });
+    saveArena(live);
+    const outcome = await arenaTurn(live, 'master', arenaMasterSpec(live), arenaFinalPrompt(live)).catch((error) => ({ error: error.message }));
+    live.active.delete('final');
+    if (closing) return;
+    run.master.chatId = outcome.chatId || run.master.chatId;
+    if (outcome.error || outcome.stopped) return finishArena(live, run.steps.some((step) => step.result) ? 'partial' : 'failed', outcome.error ? `The final answer could not be written: ${outcome.error}` : 'Stopped before the final answer.');
+    run.final = outcome.content;
+    const whole = run.steps.filter((step) => step.acts === 'worker').every((step) => step.state === 'done');
+    finishArena(live, whole ? 'done' : 'partial', whole ? '' : 'Some steps did not finish; the answer is built from the rest.');
+};
+
+const finishArena = (live, status, message = '') => {
+    const run = live.run;
+    Object.assign(run, { status, message, endedAt: new Date() });
+    for (const step of run.steps) {
+        if (step.acts !== 'worker' && !['failed', 'stopped'].includes(step.state)) step.state = status === 'stopped' ? 'stopped' : 'done';
+        if (['waiting', 'working', 'review', 'reviewing'].includes(step.state)) arenaEndStep(step, status === 'stopped' ? 'stopped' : 'skipped', status === 'stopped' ? 'Stopped.' : 'Not reached.');
+    }
+    saveArena(live);
+    arenaRuns.delete(String(run._id));
+    const path = `/arena?project=${run.project}`;
+    if (status === 'done' || status === 'partial') getNotificationService().notify(String(run.owner), 'arena:finished', { level: status === 'done' ? 'success' : 'warning', title: 'Arena run finished', message: `Run ${run.number} of "${live.projectName}" ${status === 'done' ? 'is done' : 'finished with some steps missing'}.`, path });
+    else if (status === 'failed') getNotificationService().notify(String(run.owner), 'arena:failed', { level: 'error', title: 'Arena run failed', message: `Run ${run.number} of "${live.projectName}" failed. ${message}`.trim(), path });
+};
+
+// Decides what runs next. Steps run in connector order; on each computer one model at a time, the same model again
+// first; results wait for their reviewer, who reviews everything waiting for it in one turn.
+const driveArena = (live) => {
+    const run = live.run;
+    if (!arenaRuns.has(String(run._id)) || closing) return;
+    if (run.status === 'stopping') {
+        if (live.active.size === 0) finishArena(live, 'stopped', 'Stopped by the person.');
+        else saveArena(live);
+        return;
+    }
+    if (run.status !== 'running') return;
+    const ended = (step) => ['done', 'failed', 'skipped', 'stopped'].includes(step.state);
+    const workers = run.steps.filter((step) => step.acts === 'worker');
+    for (const step of workers.filter((one) => one.state === 'waiting' && !one.sentBack)) {
+        const missing = arenaWorkBefore(live, step).find((before) => ['failed', 'skipped', 'stopped'].includes(before.state));
+        if (missing) arenaEndStep(step, 'skipped', `Not run, because "${missing.name}" did not finish.`);
+    }
+    const ready = workers.filter((step) => step.state === 'waiting' && arenaWorkBefore(live, step).every((before) => before.state === 'done'))
+        .sort((a, b) => Number(live.lastModel.get(b.device) === b.model) - Number(live.lastModel.get(a.device) === a.model));
+    for (const step of ready) if (!arenaLaneBusy(live, step.device)) arenaRunWork(live, step);
+    const waiting = new Map();
+    for (const step of workers.filter((one) => one.state === 'review')) waiting.set(step.reviewer, [...(waiting.get(step.reviewer) || []), step]);
+    for (const [key, steps] of waiting) {
+        const lane = key === 'master' ? run.master.device : arenaStep(live, key)?.device;
+        if (!live.active.has(`review:${key}`) && !arenaLaneBusy(live, lane)) arenaRunReview(live, key, steps);
+    }
+    if (workers.every(ended) && live.active.size === 0) {
+        if (workers.some((step) => step.state === 'done')) arenaRunFinal(live);
+        else finishArena(live, 'failed', 'No step finished.');
+        return;
+    }
+    saveArena(live);
+};
+
+const launchArena = (run, projectName) => {
+    const live = { run, projectName, active: new Map(), lastModel: new Map(), chats: new Map(), saving: Promise.resolve(), saveTimer: null };
+    for (const step of run.steps) if (step.chatId) live.chats.set(`step:${step.id}`, step.chatId);
+    if (run.master?.chatId) live.chats.set('master', run.master.chatId);
+    arenaRuns.set(String(run._id), live);
+    driveArena(live);
+    return live;
+};
+
+// Runs left going when the server stopped pick up from their finished steps.
+export const resumeArenaRuns = async () => {
+    const runs = await ArenaRun.find({ service: SERVICE, status: { $in: ARENA_ACTIVE } }).lean();
+    for (const run of runs) {
+        if (arenaRuns.has(String(run._id))) continue;
+        const project = await ArenaProject.findById(run.project).select('name').lean();
+        for (const step of run.steps) {
+            if (step.state === 'working') step.state = 'waiting';
+            if (step.state === 'reviewing') step.state = step.acts === 'worker' ? 'review' : 'watching';
+        }
+        if (run.status === 'stopping') run.status = 'stopped';
+        if (run.status === 'answering') run.status = 'running';
+        logger.info('[Arena] A run picks up after a restart', { run: String(run._id) });
+        const live = launchArena(run, project?.name || 'Arena project');
+        if (run.status === 'stopped') finishArena(live, 'stopped', 'Stopped by the person.');
+    }
+    return runs.length;
+};
+
+// Routes.
+const findArenaProject = (req) => ArenaProject.findOne({ _id: req.params.id, service: SERVICE, owner: req.user.id });
+const arenaFail = (res, code, detail = null, extra = {}) => res.status(new OllamaError(code).status).json({ success: false, ...new OllamaError(code, detail).toJSON(), ...extra });
+
+export const listArenaProjects = asyncHandler(async (req, res) => {
+    const projects = await ArenaProject.find({ service: SERVICE, owner: req.user.id }).sort({ updatedAt: -1 }).limit(200).select('name phase updatedAt createdAt');
+    const running = new Map((await ArenaRun.find({ service: SERVICE, owner: req.user.id, status: { $in: ARENA_ACTIVE } }).select('project status').lean()).map((run) => [String(run.project), run.status]));
+    res.status(200).json({ success: true, projects: projects.map((project) => ({ id: project.id, name: project.name, phase: project.phase, running: running.get(project.id) || null, updatedAt: project.updatedAt, createdAt: project.createdAt })) });
+});
+export const createArenaProject = asyncHandler(async (req, res) => {
+    const project = await ArenaProject.create({ owner: req.user.id, ...req.body });
+    res.status(201).json({ success: true, project: presentArenaProject(project) });
+});
+export const getArenaProject = asyncHandler(async (req, res) => {
+    const project = await findArenaProject(req);
+    if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
+    const running = await ArenaRun.findOne({ service: SERVICE, owner: req.user.id, project: project._id, status: { $in: ARENA_ACTIVE } }).select('status').lean();
+    res.status(200).json({ success: true, project: presentArenaProject(project, running?.status || null) });
+});
+export const updateArenaProject = asyncHandler(async (req, res) => {
+    const project = await findArenaProject(req);
+    if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
+    Object.assign(project, req.body);
+    await project.save();
+    res.status(200).json({ success: true, project: presentArenaProject(project) });
+});
+export const deleteArenaProject = asyncHandler(async (req, res) => {
+    const project = await findArenaProject(req);
+    if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
+    const runs = await ArenaRun.find({ service: SERVICE, owner: req.user.id, project: project._id }).select('_id').lean();
+    for (const run of runs) {
+        const live = arenaRuns.get(String(run._id));
+        if (live) {
+            arenaRuns.delete(String(run._id));
+            await endReplies(new Set(live.chats.values()), { wait: 3000 });
+        }
+    }
+    await Chat.deleteMany({ service: SERVICE, owner: req.user.id, arena: { $in: runs.map((run) => run._id) } });
+    await ArenaRun.deleteMany({ service: SERVICE, owner: req.user.id, project: project._id });
+    await project.deleteOne();
+    res.status(200).json({ success: true });
+});
+export const listArenaRuns = asyncHandler(async (req, res) => {
+    const project = await findArenaProject(req);
+    if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
+    const runs = await ArenaRun.find({ service: SERVICE, owner: req.user.id, project: project._id }).sort({ number: -1 }).limit(20).lean();
+    res.status(200).json({ success: true, runs: runs.map((run) => presentArenaRun(arenaRuns.get(String(run._id))?.run || run)) });
+});
+export const getArenaRun = asyncHandler(async (req, res) => {
+    const live = arenaRuns.get(String(req.params.id));
+    const run = live && String(live.run.owner) === String(req.user.id) ? live.run : await ArenaRun.findOne({ _id: req.params.id, service: SERVICE, owner: req.user.id }).lean();
+    if (!run) return res.status(404).json({ success: false, message: 'That run was not found.' });
+    res.status(200).json({ success: true, run: presentArenaRun(run) });
+});
+export const startArenaRun = asyncHandler(async (req, res) => {
+    const project = await findArenaProject(req);
+    if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
+    const active = await ArenaRun.find({ service: SERVICE, owner: req.user.id, status: { $in: ARENA_ACTIVE } }).select('project').lean();
+    if (active.some((run) => String(run.project) === project.id)) return arenaFail(res, 'ARENA_RUNNING');
+    if (active.length >= ARENA_RULES.atOnce) return arenaFail(res, 'ARENA_BUSY', `${ARENA_RULES.atOnce} projects are running already. Wait for one to finish, or stop one.`);
+    const { steps, links, groups } = arenaPlan(project.plan);
+    const problems = await arenaProblems(req.user.id, steps);
+    if (!project.master?.model || !project.master?.device) (problems.plan ||= []).push('Choose a master model.');
+    const first = Object.entries(problems)[0];
+    if (first) return arenaFail(res, 'ARENA_PLAN', `${first[0] === 'plan' ? '' : `${steps.find((step) => step.id === first[0])?.name || first[0]}: `}${first[1][0]}`, { problems });
+    const last = await ArenaRun.findOne({ service: SERVICE, owner: req.user.id, project: project._id }).sort({ number: -1 }).select('number').lean();
+    const task = String(req.body.task || project.messages.find((message) => message.from === 'person')?.text || project.name).slice(0, 4000);
+    const run = await ArenaRun.create({
+        owner: req.user.id, project: project._id, number: (last?.number || 0) + 1, plan: project.plan, task, links,
+        master: { model: project.master.model, device: project.master.device, skills: arenaList(project.master.skills), chatId: null, groups },
+        notes: project.notes || [],
+        steps: steps.map((step) => ({ ...step, state: step.acts === 'worker' ? 'waiting' : 'watching', tries: 0, accepted: null, result: '', message: '', log: [], chatId: null, sentBack: null }))
+    });
+    project.phase = 'ran';
+    await project.save();
+    const live = launchArena(run.toObject(), project.name);
+    res.status(201).json({ success: true, run: presentArenaRun(live.run) });
+});
+export const stopArenaRun = asyncHandler(async (req, res) => {
+    const live = arenaRuns.get(String(req.params.id));
+    if (!live || String(live.run.owner) !== String(req.user.id)) return res.status(404).json({ success: false, message: 'That run is not running.' });
+    live.run.status = 'stopping';
+    if (req.body?.now) await endReplies(new Set(live.chats.values()), { wait: 3000 });
+    driveArena(live);
+    res.status(200).json({ success: true, run: presentArenaRun(live.run) });
+});
+export const addArenaNote = asyncHandler(async (req, res) => {
+    const live = arenaRuns.get(String(req.params.id));
+    const note = { text: req.body.text, who: 'you', at: new Date() };
+    if (live && String(live.run.owner) === String(req.user.id)) {
+        live.run.notes = [...live.run.notes, note].slice(-60);
+        saveArena(live);
+        return res.status(201).json({ success: true, run: presentArenaRun(live.run) });
+    }
+    const run = await ArenaRun.findOneAndUpdate({ _id: req.params.id, service: SERVICE, owner: req.user.id }, { $push: { notes: note } }, { new: true }).lean();
+    if (!run) return res.status(404).json({ success: false, message: 'That run was not found.' });
+    res.status(201).json({ success: true, run: presentArenaRun(run) });
+});

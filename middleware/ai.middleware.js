@@ -230,6 +230,21 @@ const ERROR_TABLE = {
         message: 'Searching your FilesystemOne folders is not available on this account.',
         action: 'Folders on your own computer can be searched free through the desktop app.'
     },
+    ARENA_PLAN: {
+        status: 400,
+        message: 'This plan cannot run yet.',
+        action: 'Fix what is marked on the steps, then press Start again.'
+    },
+    ARENA_BUSY: {
+        status: 409,
+        message: 'Too many projects are running.',
+        action: 'Wait for one to finish, or stop one.'
+    },
+    ARENA_RUNNING: {
+        status: 409,
+        message: 'This project is running already.',
+        action: 'Wait for the run to finish, or stop it.'
+    },
     INDEX_NEEDS_AGREEMENT: {
         status: 409,
         message: 'This document is too long to send whole, so it would be indexed and searched instead, which costs credit here.',
@@ -308,7 +323,7 @@ const RULES = [
 
 // Codes whose detail is written by Mollama itself, so the person is shown it: why a pool did not start, or how much
 // memory a model needs.
-const SHOWN_DETAIL = new Set(['POOL_FAILED', 'POOL_STOPPED', 'NOT_ENOUGH_MEMORY', 'RENTAL_ENDED']);
+const SHOWN_DETAIL = new Set(['POOL_FAILED', 'POOL_STOPPED', 'NOT_ENOUGH_MEMORY', 'RENTAL_ENDED', 'ARENA_PLAN', 'ARENA_BUSY']);
 export class OllamaError extends Error {
     constructor(code, detail = null) {
         const entry = ERROR_TABLE[code] || ERROR_TABLE.UNKNOWN;

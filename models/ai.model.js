@@ -379,7 +379,9 @@ const chatSchema = new mongoose.Schema({
     continuedFrom: { type: mongoose.Schema.Types.ObjectId, default: null },
     options: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     messages: { type: [chatMessageSchema], default: [] },
-    attachments: { type: [chatAttachmentSchema], default: [] }
+    attachments: { type: [chatAttachmentSchema], default: [] },
+    // A chat the Arena runs a step or its master in: never listed with the person's chats.
+    arena: { type: mongoose.Schema.Types.ObjectId, default: null }
 }, { timestamps: true, minimize: false });
 
 chatSchema.index({ service: 1, owner: 1, updatedAt: -1 });
@@ -700,4 +702,58 @@ export const rentalSchemas = {
     }),
     compare: Joi.object({ day: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/) }),
     extend: Joi.object({ hours: Joi.number().integer().min(1).max(12).required() })
+};
+
+// The Arena: a project holds a plan (flow text) and its conversation with the master model; every run of it is kept,
+// with each step's state, drafts, reviews and result. Mollama's own collections.
+const arenaNoteSchema = new mongoose.Schema({ text: { type: String, maxlength: 2000 }, who: String, at: { type: Date, default: Date.now } }, { _id: false });
+const arenaProjectSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, index: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    name: { type: String, default: 'New project', trim: true, maxlength: 120 },
+    plan: { type: String, default: '', maxlength: 400000 },
+    phase: { type: String, enum: ['planning', 'ran', 'finished'], default: 'planning' },
+    messages: { type: [new mongoose.Schema({ from: String, text: String, drew: Boolean, at: { type: Date, default: Date.now } }, { _id: false })], default: [] },
+    master: { type: new mongoose.Schema({ chatId: String, model: String, device: String, skills: String, seen: String, guided: String }, { _id: false }), default: () => ({}) },
+    notes: { type: [arenaNoteSchema], default: [] }
+}, { timestamps: true, minimize: false });
+arenaProjectSchema.index({ service: 1, owner: 1, updatedAt: -1 });
+export const ArenaProject = mongoose.models.ArenaProject || mongoose.model('ArenaProject', arenaProjectSchema);
+
+const arenaRunSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, index: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    project: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+    number: { type: Number, default: 1 },
+    status: { type: String, enum: ['running', 'stopping', 'answering', 'done', 'partial', 'stopped', 'failed'], default: 'running', index: true },
+    plan: { type: String, default: '' },
+    task: { type: String, default: '' },
+    master: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+    steps: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    links: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    notes: { type: [arenaNoteSchema], default: [] },
+    trace: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    final: { type: String, default: '' },
+    message: { type: String, default: '' },
+    startedAt: { type: Date, default: Date.now },
+    endedAt: { type: Date, default: null }
+}, { timestamps: true, minimize: false });
+arenaRunSchema.index({ service: 1, owner: 1, project: 1, number: -1 });
+export const ArenaRun = mongoose.models.ArenaRun || mongoose.model('ArenaRun', arenaRunSchema);
+
+const arenaFields = {
+    name: Joi.string().trim().max(120),
+    plan: Joi.string().allow('').max(400000),
+    phase: Joi.string().valid('planning', 'ran', 'finished'),
+    messages: Joi.array().items(Joi.object({ from: Joi.string().valid('person', 'master', 'edit', 'error').required(), text: Joi.string().allow('').max(60000).required(), drew: Joi.boolean() }).unknown(true)).max(400),
+    notes: Joi.array().items(Joi.object({ text: Joi.string().trim().min(1).max(2000).required(), who: Joi.string().max(60) }).unknown(true)).max(60),
+    master: Joi.object({ chatId: Joi.string().allow('', null).max(40), model: Joi.string().allow('', null).max(200), device: Joi.string().allow('', null).max(40), skills: Joi.string().allow('').max(2000), seen: Joi.string().allow('').max(400000), guided: Joi.string().allow('').max(4000) })
+};
+export const arenaSchemas = {
+    id: Joi.object({ id: Joi.objectId().required() }),
+    create: Joi.object(arenaFields),
+    update: Joi.object(arenaFields).min(1),
+    start: Joi.object({ task: Joi.string().allow('').max(4000) }),
+    stop: Joi.object({ now: Joi.boolean() }),
+    note: Joi.object({ text: Joi.string().trim().min(1).max(2000).required() })
 };
