@@ -77,6 +77,12 @@ router.validRoutes = [
     '/api/v1/files/save-address',
     '/api/v1/file-search',
     '/api/v1/arena/projects',
+    '/api/v1/arena/templates',
+    '/api/v1/arena/projects/:id/estimate',
+    '/api/v1/arena/runs/:id/files',
+    '/api/v1/arena/runs/:id/steps/:step/answer',
+    '/api/v1/arena/runs/:id/steps/:step/replay',
+    '/api/v1/arena/runs/:id/changes/:n/undo',
     '/api/v1/arena/projects/:id',
     '/api/v1/arena/projects/:id/runs',
     '/api/v1/arena/runs/:id',
@@ -199,6 +205,12 @@ router.post('/arena/projects/:id/runs', ...signedIn, withArenaId, validateReques
 router.get('/arena/runs/:id', ...signedIn, withArenaId, aiController.getArenaRun);
 router.post('/arena/runs/:id/stop', ...signedIn, withArenaId, validateRequest(arenaSchemas.stop), aiController.stopArenaRun);
 router.post('/arena/runs/:id/notes', ...signedIn, withArenaId, validateRequest(arenaSchemas.note), aiController.addArenaNote);
+router.get('/arena/templates', ...signedIn, aiController.listArenaTemplates);
+router.get('/arena/projects/:id/estimate', ...signedIn, withArenaId, aiController.estimateArenaRun);
+router.get('/arena/runs/:id/files', ...signedIn, withArenaId, validateRequest(arenaSchemas.file, 'query'), aiController.getArenaFile);
+router.post('/arena/runs/:id/steps/:step/answer', ...signedIn, validateRequest(arenaSchemas.step, 'params'), validateRequest(arenaSchemas.answer), aiController.answerArenaStep);
+router.post('/arena/runs/:id/steps/:step/replay', ...signedIn, validateRequest(arenaSchemas.step, 'params'), validateRequest(arenaSchemas.replay), aiController.replayArenaStep);
+router.post('/arena/runs/:id/changes/:n/undo', ...signedIn, validateRequest(arenaSchemas.change, 'params'), aiController.undoArenaChange);
 router.post('/file-search/estimate', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.estimateFileSearch);
 router.put('/file-search', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.setFileSearch);
 router.delete('/file-search', ...signedIn, aiController.removeFileSearch);

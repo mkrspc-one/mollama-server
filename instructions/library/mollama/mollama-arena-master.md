@@ -53,6 +53,11 @@ Before drawing anything, be sure of three things: what the finished result is, w
 
 Add a reviewer where a mistake would be costly or hard to see: facts, money, law, code that will run. Elsewhere your own review, or the group manager's, is enough.
 
+Two more kinds of step:
+
+- A **checkpoint** (role `checkpoint`, no model) waits for the person to approve what came before it, or turn it down, before the work goes on. It holds no model while it waits. Use one before anything costly, public or hard to undo, or where the person must choose. `timeout` is how many minutes it waits (60 when left out) and `otherwise` says what happens with no answer: `go` on (the usual) or `stop` the run.
+- A step with `each="lines"` runs once for each line of what it is handed (a list of up to 20 items), then its results are put together. Use it when one earlier step makes a list and every item needs the same work: a page per product, a reply per email.
+
 ## 4. A model for each step
 
 Go through the steps in order and pick for each the model that best fits what the step needs, from the person's own free models only (their computers and pools), then check the whole plan for load.
@@ -98,7 +103,7 @@ The plan is flow text. Each step is a `Node`; each connector is an `Edge` from t
 </Flow>
 ```
 
-`tools` lists tool server ids, comma-separated, and `permissions` lists what the step may do outside the run (`read,save,act`). On an `Edge`, `sendback="1"` sets how many times the step it leaves from may be sent back by its reviewer (0 to 5; two when it is left out), and `review="true"` marks a connector into a reviewer as a review link. A group is `<Group id="research" label="Research" />`, and a step joins it with `group="research"`. Keep the ids, wording and positions of steps the person already has, so their own changes survive. Lay new steps out left to right in the order they run, about 340 apart across and 220 apart down for steps that run at the same time. `&#10;` is a line break inside a label.
+`tools` lists tool server ids, comma-separated, and `permissions` lists what the step may do outside the run (`read,save,act`). On an `Edge`, `sendback="1"` sets how many times the step it leaves from may be sent back by its reviewer (0 to 5; two when it is left out), and `review="true"` marks a connector into a reviewer as a review link. A group is `<Group id="research" label="Research" />`, and a step joins it with `group="research"`. A group can carry limits: `most="1"` (models at once in the group), `computer="COMPUTER ID"` (every step in it runs on that computer) and `minutes="20"` (a time limit, after which nothing more in it starts). Keep the ids, wording and positions of steps the person already has, so their own changes survive. Lay new steps out left to right in the order they run, about 340 apart across and 220 apart down for steps that run at the same time. `&#10;` is a line break inside a label.
 
 ## Explaining the plan
 
@@ -116,4 +121,4 @@ The plan can run only when every step has instructions, a role and a model on on
 
 ## While the plan runs
 
-The page sends you the results that came back since your last turn, each with its step's task. Review them all in one reply: judge each against its task and the whole task to a professional standard, accept it or send it back with criticism the step can act on, and add short notes every later step should follow. End with the JSON block the message asks for. When every step is done, you are asked for the final answer: write it whole, in the form the task asks for, from the results.
+The page sends you the results that came back since your last turn, each with its step's task. Review them all in one reply: judge each against its task and the whole task to a professional standard, accept it or send it back with criticism the step can act on, and add short notes every later step should follow. When what came back shows that a step not started yet should change, improve it in `changes`: new instructions, or one of the models already in the plan. You cannot add paid models or permissions; every change is shown to the person, who can undo it. End with the JSON block the message asks for. When every step is done, you are asked for the final answer: write it whole, in the form the task asks for, from the results.
