@@ -11406,8 +11406,8 @@ export const estimateArenaRun = asyncHandler(async (req, res) => {
     const { steps } = arenaPlan(project.plan);
     const earlier = await ArenaRun.find({ service: SERVICE, owner: req.user.id }).sort({ startedAt: -1 }).limit(30).select('trace').lean();
     const taken = new Map();
-    for (const entry of earlier.flatMap((run) => run.trace || [])) if (entry.model && entry.seconds) taken.set(entry.model, [...(taken.get(entry.model) || []), entry.seconds]);
-    const usual = (model) => (taken.get(model)?.length ? Math.round(taken.get(model).reduce((sum, one) => sum + one, 0) / taken.get(model).length) : null);
+    for (const entry of earlier.flatMap((run) => run.trace || [])) if (entry.model && Number.isFinite(entry.seconds)) taken.set(entry.model, [...(taken.get(entry.model) || []), entry.seconds]);
+    const usual = (model) => (taken.get(model)?.length ? Math.max(1, Math.round(taken.get(model).reduce((sum, one) => sum + one, 0) / taken.get(model).length)) : null);
     const computers = new Map();
     for (const step of steps.filter((one) => one.acts === 'worker' && one.device)) {
         const entry = computers.get(step.device) || { device: step.device, models: new Set(), seconds: 0, guessed: false };
