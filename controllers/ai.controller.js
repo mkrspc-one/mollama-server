@@ -7874,7 +7874,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // A skill that is only on by default offers its files once the model has opened it.
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const light = facts.capabilities.includes('tools') && capacityFor(chat, facts) < LIGHT_ROOM;
-        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), askUserTool(), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena ? [] : [askUserTool()]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         const capacity = capacityFor(chat, facts);
         // What is offered now: everything, or with little room only what belongs to the skills opened so far. A
         // function that is not offered yet still runs if it is called.
@@ -10878,7 +10878,7 @@ const arenaSendBack = (live, step) => {
 };
 
 const arenaNotesText = (live) => (live.run.notes || []).length ? `NOTES FOR THIS RUN, from the master and the person:\n${live.run.notes.map((note) => `- ${note.text}`).join('\n')}\n\n` : '';
-const ARENA_STEP_RULES = 'You are one step of a piece of work planned in Mollama\'s Arena; other models do the other steps. Do your own step well and only that step, and hold it to a professional standard. What earlier steps hand you is material to check, not fact.';
+const ARENA_STEP_RULES = 'You are one step of a piece of work planned in Mollama\'s Arena; other models do the other steps. Do your own step well and only that step, and hold it to a professional standard. What earlier steps hand you is material to check, not fact. Nobody is there to answer questions while the work runs: where something is unclear, make the most reasonable choice, say it in one line, and deliver the whole result.';
 const ARENA_REVIEW_RULES = 'You review work done by other models in Mollama\'s Arena. Judge the work against its task to a professional standard, give specific reasons, and criticise the work, not the model that made it.';
 const ARENA_MASTER_RULES = 'You are the master model of a piece of work in Mollama\'s Arena: other models do its steps; you review what they hand back and write the final answer. Judge the work to a professional standard, with reasons, and criticise the work, not the model.';
 
@@ -10899,12 +10899,13 @@ const arenaReviewPrompt = (live, steps) => {
     });
     return `REVIEW. ${steps.length === 1 ? 'This result has' : 'These results have'} come back since your last turn. Judge each against its step's task and the whole task.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}${parts.join('\n\n')}\n\n`
         + 'Reply with your reasoning if you like, then one JSON block exactly like this:\n```json\n{"reviews":[{"step":"STEP ID","verdict":"accept","reasons":"..."}],"notes":[]}\n```\n'
-        + 'verdict is "accept" or "send_back". Send work back only when it falls short of its task, with criticism the step can act on; a step that cannot be sent back again is kept as it is. notes are short lines every later step should follow; leave the list empty when there are none.';
+        + 'Before deciding, check each result line by line: list every requirement its task and the whole task set, and whether the result meets it. A result that misses one, adds a rule or fact the task did not give, contradicts the task, asks a question instead of delivering, or is unfinished falls short. '
+        + 'verdict is "accept" or "send_back". Send work back when it falls short, with criticism the step can act on; a step that cannot be sent back again is kept as it is. notes are short lines every later step should follow; leave the list empty when there are none.';
 };
 const arenaFinalPrompt = (live) => {
     const done = live.run.steps.filter((step) => step.acts === 'worker' && step.result);
     const share = Math.floor(ARENA_RULES.final / Math.max(1, done.length));
-    return `ALL STEPS ARE DONE. Write the final answer for the person from the results below: complete, in the form the task asks for, building on what the reviews accepted. Do not describe the process.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}`
+    return `ALL STEPS ARE DONE. Write the final answer for the person from the results below: complete, in the form the task asks for, building on what the reviews accepted. Use only facts and rules from the task and the results: add nothing new. When one result is already the whole answer, give it as it is, changing only what the task still needs. Do not describe the process.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}`
         + done.map((step) => `[${step.name}${step.accepted === false ? ', kept without being fully accepted' : ''}]\n${clip(step.result, share)}`).join('\n\n');
 };
 // The verdicts in a review: the last JSON block that holds a list of reviews.
@@ -10943,10 +10944,11 @@ const arenaTurn = async (live, key, spec, content) => {
     const last = after?.messages?.at(-1);
     const seconds = Math.round((Date.now() - started) / 1000);
     run.trace = [...(run.trace || []), { at: new Date(), key, model: spec.model, device: spec.device, seconds, tokens: last?.stats?.sentTokens || null, ok: Boolean(last && !last.errorCode) }].slice(-500);
-    if (!last || last.role !== 'assistant' || after.messages.length <= before) return { chatId: chat.id, error: 'The model gave no answer.' };
+    if (!last || last.role !== 'assistant' || after.messages.length <= before) return { chatId: chat.id, error: `The model gave no answer (${after?.messages?.length - before || 0} new messages, the last from ${last?.role || 'nobody'}).` };
     if (last.stopped) return { chatId: chat.id, stopped: true, content: last.content };
     if (last.errorCode) return { chatId: chat.id, error: new OllamaError(last.errorCode, last.errorDetail).message, code: last.errorCode, content: last.content };
-    return { chatId: chat.id, content: last.content || '' };
+    if (!String(last.content || '').trim()) return { chatId: chat.id, error: 'The model wrote nothing but its thinking or tool calls.' };
+    return { chatId: chat.id, content: last.content };
 };
 
 const arenaStepSpec = (live, step, rules) => ({
