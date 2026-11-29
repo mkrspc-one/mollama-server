@@ -714,7 +714,7 @@ const arenaProjectSchema = new mongoose.Schema({
     plan: { type: String, default: '', maxlength: 400000 },
     phase: { type: String, enum: ['planning', 'ran', 'finished'], default: 'planning' },
     messages: { type: [new mongoose.Schema({ from: String, text: String, drew: Boolean, at: { type: Date, default: Date.now } }, { _id: false })], default: [] },
-    master: { type: new mongoose.Schema({ chatId: String, model: String, device: String, skills: String, seen: String, guided: String }, { _id: false }), default: () => ({}) },
+    master: { type: new mongoose.Schema({ chatId: String, model: String, device: String, skills: String, seen: String, guided: Boolean }, { _id: false }), default: () => ({}) },
     notes: { type: [arenaNoteSchema], default: [] },
     template: { type: Boolean, default: false }
 }, { timestamps: true, minimize: false });
@@ -752,7 +752,7 @@ const arenaFields = {
     template: Joi.boolean(),
     messages: Joi.array().items(Joi.object({ from: Joi.string().valid('person', 'master', 'edit', 'error').required(), text: Joi.string().allow('').max(60000).required(), drew: Joi.boolean() }).unknown(true)).max(400),
     notes: Joi.array().items(Joi.object({ text: Joi.string().trim().min(1).max(2000).required(), who: Joi.string().max(60) }).unknown(true)).max(60),
-    master: Joi.object({ chatId: Joi.string().allow('', null).max(40), model: Joi.string().allow('', null).max(200), device: Joi.string().allow('', null).max(40), skills: Joi.string().allow('').max(2000), seen: Joi.string().allow('').max(400000), guided: Joi.string().allow('').max(4000) })
+    master: Joi.object({ chatId: Joi.string().allow('', null).max(40), model: Joi.string().allow('', null).max(200), device: Joi.string().allow('', null).max(40), skills: Joi.string().allow('').max(2000), seen: Joi.string().allow('').max(400000), guided: Joi.boolean() })
 };
 export const arenaSchemas = {
     id: Joi.object({ id: Joi.objectId().required() }),

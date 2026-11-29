@@ -10918,7 +10918,7 @@ const arenaMark = (step) => [
 ].join(', ');
 
 const arenaNotesText = (live) => (live.run.notes || []).length ? `NOTES FOR THIS RUN, from the master and the person:\n${live.run.notes.map((note) => `- ${note.text}`).join('\n')}\n\n` : '';
-const ARENA_STEP_RULES = 'You are one step of a piece of work planned in Mollama\'s Arena; other models do the other steps. Do your own step well and only that step, and hold it to a professional standard. What earlier steps hand you is material to check, not fact. Nobody is there to answer questions while the work runs: where something is unclear, make the most reasonable choice, say it in one line, and deliver the whole result.';
+const ARENA_STEP_RULES = 'You are one step of a piece of work planned in Mollama\'s Arena; other models do the other steps. Do your own step well and only that step, and hold it to a professional standard. What earlier steps hand you is material to check, not fact. Nobody is there to answer questions while the work runs: where something is unclear, make the most reasonable choice, say it in one line, and deliver the whole result. Write the result itself as text in your reply, never as a function call or JSON, unless the step asks for JSON.';
 const ARENA_REVIEW_RULES = 'You review work done by other models in Mollama\'s Arena. Judge the work against its task to a professional standard, give specific reasons, and criticise the work, not the model that made it.';
 const ARENA_MASTER_RULES = 'You are the master model of a piece of work in Mollama\'s Arena: other models do its steps; you review what they hand back, improve steps that have not started, and write the final answer. Judge the work to a professional standard, with reasons, and criticise the work, not the model.';
 
