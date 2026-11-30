@@ -80,10 +80,10 @@ Images, HTML tags and maths are not drawn in a label.
 
 - One idea per diagram, said in one line under it. Past about 12 boxes, split it in two, or fold a part into a collapsible Group.
 - Draw how it works, not only what it is called: each box a thing that acts, each connector what it does, as a verb with its amount or timing ("sends the order", "checks every 30 s", "3 tries").
-- The path that matters most gets color="primary" and width="3"; the rest stay neutral.
-- Steps in order: arrange="lr" (tb for a long chain) and labels that start 1., 2., 3. A choice: a diamond with two labelled connectors ("yes", "no").
-- Something that moves (data, power, money, water): animated connectors, pointing the way it goes.
-- A state such as failed or waiting is said in the label as well as by colour.
+- Let shape say what a box is: a rectangle for a thing that acts, a diamond for a choice (two labelled connectors, "yes" and "no"), a cylinder for where data or stock is kept, a circle for a start or an end. A diagram where every box is the same rectangle hides this.
+- Let colour say which kind each box is, not decorate it: primary for the main actors, secondary for the ones that support them, tertiary for what is outside (a user, another service), surface for notes and inputs. Keep success, warning and error for states (done, waiting, failed), each also said in the label.
+- Let the connector say how things pass: the default smoothstep for a hand-off, type="default" (a curve) for a loop that goes back, dashed for something optional or occasional, animated for something that moves (data, power, money, water), width="3" for the path that matters most. Use type="straight" only between boxes that line up.
+- Steps in order: arrange="lr" (tb for a long chain) and labels that start 1., 2., 3. Things that happen at the same time go side by side, in a Group when they belong together.
 
 ### What the user can do
 

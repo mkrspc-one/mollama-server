@@ -48,23 +48,23 @@ The figure shows the bike from the drive side. The battery sits on the down tube
 
 ```component
 <Flow height="420px" arrange="lr">
-  <Group id="power" label="Power" color="warning" />
+  <Group id="power" label="Power" color="secondary" />
   <Group id="sense" label="Sensors" color="tertiary" />
-  <Node id="battery" label="**Battery**&#10;36 V or 48 V lithium-ion" color="warning" group="power" />
+  <Node id="battery" label="**Battery**&#10;36 V or 48 V lithium-ion" color="secondary" shape="cylinder" group="power" />
   <Node id="bms" label="**BMS**&#10;guards each cell" color="surface" group="power" />
   <Node id="controller" label="**Controller**&#10;sets the motor current" color="primary" />
-  <Node id="motor" label="**Hub motor**&#10;250 to 750 W" color="success" />
+  <Node id="motor" label="**Hub motor**&#10;250 to 750 W" color="primary" shape="circle" />
   <Node id="pas" label="Pedal sensor" color="surface" group="sense" />
   <Node id="throttle" label="Throttle" color="surface" group="sense" />
   <Node id="brake" label="Brake cut-off" color="surface" group="sense" />
-  <Node id="display" label="**Display**&#10;speed, level, assist" color="secondary" />
+  <Node id="display" label="**Display**&#10;speed, level, assist" color="tertiary" />
   <Edge source="battery" target="bms" label="DC" />
-  <Edge source="bms" target="controller" label="DC power" color="warning" width="3" />
-  <Edge source="controller" target="motor" label="three-phase" color="success" width="3" animated="true" />
+  <Edge source="bms" target="controller" label="DC power" color="secondary" width="3" />
+  <Edge source="controller" target="motor" label="three-phase" width="3" animated="true" />
   <Edge source="pas" target="controller" label="pedalling" dashed="true" />
   <Edge source="throttle" target="controller" label="demand" dashed="true" />
-  <Edge source="brake" target="controller" label="cut" dashed="true" color="error" />
-  <Edge source="display" target="controller" label="assist level" start="filled" />
+  <Edge source="brake" target="controller" label="cuts power" dashed="true" />
+  <Edge source="display" target="controller" label="assist level" start="filled" type="default" />
 </Flow>
 ```
 

@@ -1292,9 +1292,15 @@ export class GenerationQueue extends EventEmitter {
         return this.order().filter((other) => other.lane === job.lane).indexOf(job) + this.runningIn(job.lane);
     }
 
-    add({ userId, priority = 'interactive', run, lane = 'local' }) {
+    // A job marked beside (an Arena run in fast mode, which has measured the memory) starts next to what runs on its
+    // computer, unless a chat reply is running or waiting there.
+    chatIn(lane) {
+        return [...this.running, ...this.waiting].some((job) => job.lane === String(lane) && job.priority === 'interactive');
+    }
+
+    add({ userId, priority = 'interactive', run, lane = 'local', beside = false }) {
         if (this.waitingFor(userId) >= this.perUserLimit) throw new OllamaError('QUEUE_FULL');
-        const job = { userId: String(userId), priority, run, lane: String(lane), state: 'waiting', sequence: ++this.sequenceNumber };
+        const job = { userId: String(userId), priority, run, lane: String(lane), beside, state: 'waiting', sequence: ++this.sequenceNumber };
         job.done = new Promise((resolve, reject) => {
             job.resolve = resolve;
             job.reject = reject;
@@ -1317,7 +1323,7 @@ export class GenerationQueue extends EventEmitter {
 
     pump() {
         for (;;) {
-            const job = this.order().find((next) => this.runningIn(next.lane) < this.maxConcurrent);
+            const job = this.order().find((next) => this.runningIn(next.lane) < this.maxConcurrent || (next.beside && !this.chatIn(next.lane)));
             if (!job) break;
             this.waiting = this.waiting.filter((other) => other !== job);
             this.lastServed.set(job.userId, ++this.tick);

@@ -19,24 +19,24 @@ A bill is a proposed law. It goes through the same stages in the House of Common
 
 ```component
 <Flow height="440px" arrange="lr">
-  <Group id="commons" label="House of Commons" color="success" />
-  <Group id="lords" label="House of Lords" color="error" />
+  <Group id="commons" label="House of Commons" color="primary" />
+  <Group id="lords" label="House of Lords" color="secondary" />
   <Node id="c1" label="First and second reading" group="commons" color="surface" />
   <Node id="c2" label="Committee and report" group="commons" color="surface" />
   <Node id="c3" label="Third reading" group="commons" color="surface" />
   <Node id="l1" label="First and second reading" group="lords" color="surface" />
   <Node id="l2" label="Committee and report" group="lords" color="surface" />
   <Node id="l3" label="Third reading" group="lords" color="surface" />
-  <Node id="pingpong" label="**Agree every word?**" shape="diamond" color="warning" />
-  <Node id="assent" label="**Royal Assent**&#10;it becomes an Act" color="primary" />
+  <Node id="pingpong" label="**Agree every word?**" shape="diamond" color="tertiary" />
+  <Node id="assent" label="**Royal Assent**&#10;it becomes an Act" color="primary" shape="circle" />
   <Edge source="c1" target="c2" />
   <Edge source="c2" target="c3" />
   <Edge source="c3" target="l1" />
   <Edge source="l1" target="l2" />
   <Edge source="l2" target="l3" />
   <Edge source="l3" target="pingpong" />
-  <Edge source="pingpong" target="assent" label="yes" color="success" />
-  <Edge source="pingpong" target="c3" label="amendments go back" color="warning" dashed="true" />
+  <Edge source="pingpong" target="assent" label="yes" width="3" />
+  <Edge source="pingpong" target="c3" label="no: amendments go back" type="default" dashed="true" />
 </Flow>
 ```
 

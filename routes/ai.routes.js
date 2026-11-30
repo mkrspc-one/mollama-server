@@ -89,6 +89,7 @@ router.validRoutes = [
     '/api/v1/arena/templates',
     '/api/v1/arena/projects/:id/estimate',
     '/api/v1/arena/runs/:id/files',
+    '/api/v1/arena/runs/:id/files/save',
     '/api/v1/arena/runs/:id/steps/:step/answer',
     '/api/v1/arena/runs/:id/steps/:step/replay',
     '/api/v1/arena/runs/:id/changes/:n/undo',
@@ -217,6 +218,7 @@ router.post('/arena/runs/:id/notes', ...signedIn, withArenaId, validateRequest(a
 router.get('/arena/templates', ...signedIn, aiController.listArenaTemplates);
 router.get('/arena/projects/:id/estimate', ...signedIn, withArenaId, aiController.estimateArenaRun);
 router.get('/arena/runs/:id/files', ...signedIn, withArenaId, validateRequest(arenaSchemas.file, 'query'), aiController.getArenaFile);
+router.post('/arena/runs/:id/files/save', ...signedIn, withArenaId, validateRequest(arenaSchemas.fileSave), aiController.saveArenaFile);
 router.post('/arena/runs/:id/steps/:step/answer', ...signedIn, validateRequest(arenaSchemas.step, 'params'), validateRequest(arenaSchemas.answer), aiController.answerArenaStep);
 router.post('/arena/runs/:id/steps/:step/replay', ...signedIn, validateRequest(arenaSchemas.step, 'params'), validateRequest(arenaSchemas.replay), aiController.replayArenaStep);
 router.post('/arena/runs/:id/changes/:n/undo', ...signedIn, validateRequest(arenaSchemas.change, 'params'), aiController.undoArenaChange);

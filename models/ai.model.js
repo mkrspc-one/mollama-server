@@ -739,6 +739,7 @@ const arenaRunSchema = new mongoose.Schema({
     trace: { type: [mongoose.Schema.Types.Mixed], default: [] },
     changes: { type: [mongoose.Schema.Types.Mixed], default: [] },
     minutes: { type: Number, default: null },
+    mode: { type: String, enum: ['gentle', 'fast'], default: 'gentle' },
     from: { type: mongoose.Schema.Types.Mixed, default: null },
     final: { type: String, default: '' },
     message: { type: String, default: '' },
@@ -761,12 +762,13 @@ export const arenaSchemas = {
     id: Joi.object({ id: Joi.objectId().required() }),
     create: Joi.object({ ...arenaFields, from: Joi.string().trim().max(60).pattern(/^[a-z0-9-]+$/i) }),
     update: Joi.object(arenaFields).min(1),
-    start: Joi.object({ task: Joi.string().allow('').max(4000), minutes: Joi.number().integer().min(1).max(1440), from: Joi.objectId(), at: Joi.string().max(200) }),
+    start: Joi.object({ task: Joi.string().allow('').max(4000), minutes: Joi.number().integer().min(1).max(1440), mode: Joi.string().valid('gentle', 'fast'), from: Joi.objectId(), at: Joi.string().max(200) }),
     step: Joi.object({ id: Joi.objectId().required(), step: Joi.string().max(200).required() }),
     change: Joi.object({ id: Joi.objectId().required(), n: Joi.number().integer().min(1).required() }),
     answer: Joi.object({ approve: Joi.boolean().required(), text: Joi.string().allow('').max(4000) }),
     replay: Joi.object({ model: Joi.string().trim().min(1).max(200).required(), device: Joi.objectId().required() }),
     file: Joi.object({ name: Joi.string().trim().min(1).max(300).required() }),
+    fileSave: Joi.object({ name: Joi.string().trim().min(1).max(300).required() }),
     stop: Joi.object({ now: Joi.boolean() }),
     note: Joi.object({ text: Joi.string().trim().min(1).max(2000).required() })
 };

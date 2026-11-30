@@ -25,15 +25,17 @@ When you visit a site over HTTPS, three things are protected: nobody on the way 
 
 ```component
 <Flow height="400px" arrange="tb">
-  <Node id="hello" label="**1. Hello**&#10;Your browser lists the ciphers it knows and sends a random number" color="primary" />
-  <Node id="cert" label="**2. Certificate**&#10;The server picks a cipher and sends its certificate and key share" color="secondary" />
-  <Node id="check" label="**3. Check**&#10;Your browser checks the certificate against the authorities it trusts" color="warning" shape="diamond" />
-  <Node id="keys" label="**4. Shared key**&#10;Both sides combine their key shares into the same secret, never sent" color="success" />
-  <Node id="data" label="**5. Private traffic**&#10;Everything after is encrypted with that key" color="tertiary" />
-  <Edge source="hello" target="cert" />
-  <Edge source="cert" target="check" />
-  <Edge source="check" target="keys" label="trusted" color="success" />
-  <Edge source="keys" target="data" animated="true" />
+  <Node id="hello" label="**1. Hello**&#10;Your browser lists the ciphers it knows and sends a random number" color="tertiary" shape="circle" />
+  <Node id="cert" label="**2. Certificate**&#10;The server picks a cipher and sends its certificate and key share" color="primary" />
+  <Node id="check" label="**3. Trusted?**&#10;checked against the authorities your browser knows" color="secondary" shape="diamond" />
+  <Node id="stop" label="**Stopped**&#10;the browser shows a warning" color="error" shape="circle" />
+  <Node id="keys" label="**4. Shared key**&#10;Both sides combine their key shares into the same secret, never sent" color="primary" />
+  <Node id="data" label="**5. Private traffic**&#10;Everything after is encrypted with that key" color="surface" shape="circle" />
+  <Edge source="hello" target="cert" label="offers ciphers" />
+  <Edge source="cert" target="check" label="sends certificate" />
+  <Edge source="check" target="keys" label="yes" width="3" />
+  <Edge source="check" target="stop" label="no" dashed="true" color="error" />
+  <Edge source="keys" target="data" label="encrypts" animated="true" width="3" />
 </Flow>
 ```
 
@@ -49,7 +51,7 @@ The clever part is step 4: each side sends half of a puzzle, and both can work o
 
 ```component
 <Flow height="320px" arrange="lr">
-  <Node id="root" label="**Root authority**&#10;built into your browser" color="success" shape="cylinder" />
+  <Node id="root" label="**Root authority**&#10;built into your browser" color="tertiary" shape="cylinder" />
   <Node id="mid" label="**Intermediate**&#10;signed by the root" color="secondary" />
   <Node id="site" label="**example.com**&#10;signed by the intermediate" color="primary" />
   <Edge source="root" target="mid" label="signs" />
