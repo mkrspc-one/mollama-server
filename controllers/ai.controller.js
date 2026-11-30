@@ -7546,9 +7546,13 @@ const buildMessages = (chat, listing = false, seeing = false, capacity = Infinit
     const through = memoryStart(chat);
     const system = [...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : skill.text)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
     if (system) out.push({ role: 'system', content: system });
-    for (const message of chat.messages.slice(through)) {
+    // An Arena master is sent the page (<arena>) with every message: only the newest copy is sent again, so the plan is
+    // not read many times over.
+    const lastAsked = chat.skillsOnly ? chat.messages.map((message) => message.role).lastIndexOf('user') : -1;
+    for (const [at, message] of chat.messages.slice(through).entries()) {
         if (!message.content) continue;
         let content = message.role === 'assistant' ? shortenPages(message.content) : message.content;
+        if (chat.skillsOnly && message.role === 'user' && through + at !== lastAsked) content = content.replace(/<arena>[\s\S]*?<\/arena>/g, '(The page as it was then; the newest is in the last message.)');
         let images = [];
         if (message.role === 'user' && message.attachmentIds.length > 0) {
             const attached = message.attachmentIds.map((id) => chat.attachments.id(id)).filter(Boolean);
@@ -7720,7 +7724,8 @@ const applyChatFields = (chat, body) => {
 };
 
 export const listChats = asyncHandler(async (req, res) => {
-    const filter = { service: SERVICE, owner: req.user.id, arena: null };
+    // An Arena master's chat (skillsOnly) lives on the Arena page, not in the chat list.
+    const filter = { service: SERVICE, owner: req.user.id, arena: null, skillsOnly: { $ne: true } };
     const search = String(req.query.search || '').trim();
     if (search) filter.title = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     const chats = await Chat.find(filter).sort({ updatedAt: -1 }).limit(200).select('title model updatedAt createdAt');
@@ -8624,12 +8629,17 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
 
     const last = chat.messages[chat.messages.length - 1];
     const message = last?.role === 'assistant' ? presentMessage(chat, last, chat.messages.length - 1) : null;
+    // An Arena master's reply is opened on its project's page, never as a chat.
+    const ownProject = chat.skillsOnly && (reply.content || reply.errorCode) && !reply.stopped
+        ? await ArenaProject.findOne({ service: SERVICE, owner: chat.owner, 'master.chatId': chat.id }).select('_id').lean().catch(() => null)
+        : null;
+    const replyPath = ownProject ? `/arena?project=${ownProject._id}` : `/chat/${chat.id}`;
     if (reply.content && !reply.stopped && !reply.errorCode && !chat.arena) {
-        getNotificationService().notify(userId, 'reply:finished', { level: 'info', title: 'Reply ready', message: `The reply in "${chat.title}" is ready.`, chatId: chat.id, path: `/chat/${chat.id}` });
+        getNotificationService().notify(userId, 'reply:finished', { level: 'info', title: 'Reply ready', message: `The reply in "${chat.title}" is ready.`, chatId: chat.id, path: replyPath });
     }
     // A reply that failed says so too, wherever the person is by then; one they stopped themselves does not.
     if (reply.errorCode && !reply.stopped && !chat.arena) {
-        getNotificationService().notify(userId, 'reply:failed', { level: 'error', title: 'Reply failed', message: `The reply in "${chat.title}" stopped. ${new OllamaError(reply.errorCode, reply.errorDetail).message}`, chatId: chat.id, code: reply.errorCode, path: `/chat/${chat.id}` });
+        getNotificationService().notify(userId, 'reply:failed', { level: 'error', title: 'Reply failed', message: `The reply in "${chat.title}" stopped. ${new OllamaError(reply.errorCode, reply.errorDetail).message}`, chatId: chat.id, code: reply.errorCode, path: replyPath });
     }
     write({
         type: reply.errorCode ? 'error' : 'done',
@@ -8789,13 +8799,27 @@ const replyProgress = (live) => {
 export const getActivity = asyncHandler(async (req, res) => {
     const ids = [...liveReplies.keys()];
     const chats = ids.length > 0
-        ? await Chat.find({ _id: { $in: ids }, service: SERVICE, owner: req.user.id }).select('title model')
+        ? await Chat.find({ _id: { $in: ids }, service: SERVICE, owner: req.user.id }).select('title model arena skillsOnly')
         : [];
+    // The Arena's own chats (a master's, a step's) open on the Arena page, a Lab's on the Models page, never as a chat.
+    const masters = chats.some((chat) => chat.skillsOnly)
+        ? await ArenaProject.find({ service: SERVICE, owner: req.user.id, 'master.chatId': { $in: chats.filter((chat) => chat.skillsOnly).map((chat) => chat.id) } }).select('master.chatId').lean()
+        : [];
+    const runs = chats.some((chat) => chat.arena)
+        ? await ArenaRun.find({ _id: { $in: chats.filter((chat) => chat.arena).map((chat) => chat.arena) }, service: SERVICE, owner: req.user.id }).select('project').lean()
+        : [];
+    const pathOf = (chat) => {
+        const master = masters.find((project) => project.master?.chatId === chat.id);
+        if (master) return `/arena?project=${master._id}`;
+        if (!chat.arena) return `/chat/${chat.id}`;
+        const run = runs.find((one) => String(one._id) === String(chat.arena));
+        return run ? `/arena?project=${run.project}` : '/models';
+    };
     const jobs = (await downloads.list()).filter((job) => ['queued', 'downloading'].includes(job.status)
         || (['completed', 'failed'].includes(job.status) && job.finishedAt && Date.now() - new Date(job.finishedAt).getTime() < RECENT_DOWNLOAD_MS));
     res.status(200).json({
         success: true,
-        replies: chats.map((chat) => ({ chatId: chat.id, title: chat.title, model: chat.model, waiting: (queuedTurns.get(chat.id) || []).length, ...replyProgress(liveReplies.get(chat.id)) })),
+        replies: chats.map((chat) => ({ chatId: chat.id, title: chat.title, model: chat.model, path: pathOf(chat), waiting: (queuedTurns.get(chat.id) || []).length, ...replyProgress(liveReplies.get(chat.id)) })),
         downloads: jobs.map((job) => ({ id: job.id, model: job.model, status: job.status, percent: job.percent })),
         permissions: { manage: canManage(req) }
     });
@@ -11028,6 +11052,7 @@ const arenaProblems = async (owner, steps, groups = []) => {
     const theirs = (device) => device && (device.kind === 'local' ? localEnabled() : ['companion', 'pool'].includes(device.kind) && String(device.registeredBy) === String(owner));
     for (const step of steps) {
         if (!step.instructions) add(step.id, 'Say what this step should do.');
+        if (step.role === 'group') add(step.id, 'This box is marked as a group, but a group is a frame around steps: draw a group, put its steps inside it, and give this box a step\'s role or remove it.');
         if (step.acts === 'checkpoint') continue;
         if (step.acts === 'program') {
             if (!sandboxReady()) add(step.id, 'Programs cannot run here: sandboxes are not set up.');
@@ -11056,6 +11081,9 @@ const arenaProblems = async (owner, steps, groups = []) => {
         return found;
     };
     for (const step of steps) if (circle(step.id)) add(step.id, 'This step waits on itself through a circle of connectors.');
+    // In a plan with connectors, a step with none and no group is almost always one the drawing left behind.
+    const linked = new Set(steps.flatMap((step) => (step.after.length ? [step.id, ...step.after] : [])));
+    if (linked.size > 0) for (const step of steps) if (!linked.has(step.id) && !step.group) add(step.id, 'Nothing leads into or out of this step: connect it, or put it in the group whose work it is.');
     if (!steps.some((step) => ARENA_MAKERS.has(step.acts))) (problems.plan ||= []).push('Add a step that does the work.');
     return problems;
 };

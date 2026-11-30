@@ -754,7 +754,7 @@ const arenaFields = {
     plan: Joi.string().allow('').max(400000),
     phase: Joi.string().valid('planning', 'ran', 'finished'),
     template: Joi.boolean(),
-    messages: Joi.array().items(Joi.object({ from: Joi.string().valid('person', 'master', 'edit', 'error').required(), text: Joi.string().allow('').max(60000).required(), drew: Joi.boolean() }).unknown(true)).max(400),
+    messages: Joi.array().items(Joi.object({ from: Joi.string().valid('person', 'master', 'edit', 'error', 'note').required(), text: Joi.string().allow('').max(60000).required(), drew: Joi.boolean() }).unknown(true)).max(400),
     notes: Joi.array().items(Joi.object({ text: Joi.string().trim().min(1).max(2000).required(), who: Joi.string().max(60) }).unknown(true)).max(60),
     master: Joi.object({ chatId: Joi.string().allow('', null).max(40), model: Joi.string().allow('', null).max(200), device: Joi.string().allow('', null).max(40), skills: Joi.string().allow('').max(2000), seen: Joi.string().allow('').max(400000), guided: Joi.boolean() })
 };

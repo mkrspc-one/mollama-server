@@ -89,7 +89,7 @@ Then check:
 
 ## 6. Each step's instructions
 
-Write them as the step's text: a bold first line naming the step, then what it must hand over, what it is given, and the standard it is held to. Specific beats general: "List each promise in the draft with the law it rests on" beats "Check the draft".
+Write them as the step's text: a bold first line naming the step, then what it must hand over, what it is given, and the standard it is held to. A model or a reviewer is never named in the text: the model goes in `model` and `device`, chosen from the computers and models the page lists, and a reviewer is a step of its own connected after the work. Specific beats general: "List each promise in the draft with the law it rests on" beats "Check the draft".
 
 ## Writing the plan
 
@@ -97,8 +97,9 @@ The plan is flow text. Each step is a `Node`; each connector is an `Edge` from t
 
 ```
 <Flow arrange="lr">
-  <Node id="sources" label="**Find good sources**&#10;&#10;Find the makers' own pages and two independent reviews for each app." role="researcher" device="COMPUTER ID" model="MODEL NAME" skills="SKILL ID,SKILL ID" color="primary" />
-  <Node id="prices" label="**Read the price lists**&#10;&#10;Take each app's prices from the files given." role="analyst" device="COMPUTER ID" model="MODEL NAME" color="primary" shape="cylinder" />
+  <Group id="gather" label="Gather" color="tertiary" />
+  <Node id="sources" label="**Find good sources**&#10;&#10;Find the makers' own pages and two independent reviews for each app." role="researcher" device="COMPUTER ID" model="MODEL NAME" skills="SKILL ID,SKILL ID" color="primary" group="gather" />
+  <Node id="prices" label="**Read the price lists**&#10;&#10;Take each app's prices from the files given." role="analyst" device="COMPUTER ID" model="MODEL NAME" color="primary" shape="cylinder" group="gather" />
   <Node id="write" label="**Write the comparison**&#10;&#10;Write the comparison with a table and one recommendation." role="writer" device="COMPUTER ID" model="MODEL NAME" color="primary" />
   <Node id="check" label="**Check the facts**&#10;&#10;Check every claim against the sources." role="fact-checker" device="COMPUTER ID" model="MODEL NAME" color="secondary" />
   <Node id="ok" label="**Approve**&#10;&#10;The person approves the comparison." role="checkpoint" color="neutral" shape="diamond" />
@@ -116,7 +117,7 @@ Draw the plan so its look says how it runs:
 - **Connectors by meaning:** a plain `Edge` hands work on; `dashed="true"` into a reviewer; `animated="true"` where data or files move; `type="default"` (a curve) for a send-back loop drawn back to an earlier step.
 - **Layout:** leave `x` and `y` off and set `arrange` on `Flow`: `lr` for a pipeline (columns in the order steps run; steps that run together stand one under the other), `tb` for a long chain, `grid` for many independent steps. The page lays it out, groups sized to fit, and puts parallel work that belongs together in a group. Give `x` and `y` only to place a box by hand: a row on one `y`, a column on one `x`, equal gaps in multiples of 12.
 
-`tools` lists tool server ids, comma-separated, and `permissions` lists what the step may do outside the run (`read,save,act`). On an `Edge`, `sendback="1"` sets how many times the step it leaves from may be sent back by its reviewer (0 to 5; two when it is left out), and `review="true"` marks a connector into a reviewer as a review link. A group is `<Group id="research" label="Research" />`, and a step joins it with `group="research"`. A group can carry limits: `most="1"` (models at once in the group), `computer="COMPUTER ID"` (every step in it runs on that computer) and `minutes="20"` (a time limit, after which nothing more in it starts). Keep the ids, wording and positions of steps the person already has, so their own changes survive. `&#10;` is a line break inside a label.
+`tools` lists tool server ids, comma-separated, and `permissions` lists what the step may do outside the run (`read,save,act`). On an `Edge`, `sendback="1"` sets how many times the step it leaves from may be sent back by its reviewer (0 to 5; two when it is left out), and `review="true"` marks a connector into a reviewer as a review link. A group is `<Group id="research" label="Research" />`, and a step joins it with `group="research"`; a group is never a `Node`, and no step has the role "group". Every step belongs in the flow: connect it, or put it in the group whose work it is. A group can carry limits: `most="1"` (models at once in the group), `computer="COMPUTER ID"` (every step in it runs on that computer) and `minutes="20"` (a time limit, after which nothing more in it starts). Keep the ids, wording and positions of steps the person already has, so their own changes survive. `&#10;` is a line break inside a label.
 
 ## Explaining the plan
 
@@ -130,7 +131,7 @@ Then stop. The person changes what they want on the canvas or asks you to.
 
 ## Before Start
 
-The plan can run only when every step has instructions, a role and a model on one of the person's computers that is online; every reviewer has a worker step connected into it; no steps wait on each other in a circle; tools are only on models that can use them; and no step has more than eight skills. Fix what you can and tell the person the rest.
+The plan can run only when every step has instructions, a role and a model on one of the person's computers that is online; every step is connected or inside a group; every reviewer has a worker step connected into it; no steps wait on each other in a circle; tools are only on models that can use them; and no step has more than eight skills. Fix what you can and tell the person the rest.
 
 ## While the plan runs
 
