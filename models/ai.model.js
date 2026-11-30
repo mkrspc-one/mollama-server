@@ -366,6 +366,8 @@ const chatSchema = new mongoose.Schema({
     skills: { type: [String], default: undefined },
     tools: { type: [String], default: undefined },
     allowedTools: { type: [String], default: undefined },
+    // A chat that plans with skills alone (the Arena's master model): no built-in or connected tools, no web search.
+    skillsOnly: { type: Boolean, default: false },
     webSearch: { type: Boolean, default: true },
     summary: { type: String, default: '' },
     // A long chat's earlier messages folded into a memory: the model is sent the memory and the messages after it.
@@ -609,6 +611,7 @@ const chatFields = {
     skills: Joi.array().max(30).items(Joi.string().pattern(/^[a-z0-9-]{1,60}$/)).allow(null),
     tools: Joi.array().max(40).items(Joi.string().pattern(/^[a-z0-9_]{1,40}$/)).allow(null),
     webSearch: Joi.boolean(),
+    skillsOnly: Joi.boolean(),
     options: generationOptions
 };
 

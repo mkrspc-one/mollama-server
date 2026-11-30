@@ -2999,6 +2999,8 @@ const CARRY_ON = 'You ran out of room in the middle of your reply. Go on from ex
 // and stops there, having done none of it. Such a reply is sent back once.
 // A reply with nothing in it, or nothing but a call written as text, is asked for once more (round 1 of Stage 6B: empty
 // replies from six models; call text shown to the person from seven).
+export const DRAW_ASKED = /\b(?:diagram|flow ?chart|mind ?map|org(?:ani[sz]ation(?:al)?)? chart|tree view|as a tree|(?:folder|directory|file) (?:tree|structure))/i;
+const DRAW_IT = 'The user asked for a drawing, and your reply did not draw one. Write your answer again with the drawing in it as a component block (a Flow for steps or a process, a TreeView for a tree, Data for a table), read its page with open_component if you need to, and keep your words short around it. Not text art, Mermaid or a file to save.';
 const EMPTY_REPLY = 'Your reply was empty: nothing reached the user. Write your answer now, in the reply itself.';
 const CALL_AS_TEXT = 'Your reply was a function call written as text, which could not be run, so the user saw nothing. Answer the user now in plain words. To use a function, call it; never write it out.';
 const DO_IT_NOW = 'Your reply ended by saying what you will do, without doing it. Do it now: call the function that does it (open_skill opens a skill), and do not describe the plan again.';
@@ -3193,7 +3195,7 @@ export const readTextCalls = (text, tools) => {
         const name = one && (one.name ?? one.tool ?? one.tool_name ?? one.function_name ?? (typeof one.function === 'string' ? one.function : undefined));
         if (one && typeof name === 'string') {
             const before = source.slice(Math.max(0, read.start - 40), read.start);
-            add(read.start, read.end, name, one.arguments ?? one.parameters ?? one.args ?? one.input ?? one.tool_input, /<tool_calls?>\s*\[?\s*$|\[TOOL_CALLS\]\s*\[?\s*$|<\|(?:python_tag|tool_call)\|>\s*\[?\s*$/i.test(before));
+            add(read.start, read.end, name, one.arguments ?? one.parameters ?? one.args ?? one.input ?? one.tool_input ?? one.properties,/<tool_calls?>\s*\[?\s*$|\[TOOL_CALLS\]\s*\[?\s*$|<\|(?:python_tag|tool_call)\|>\s*\[?\s*$/i.test(before));
         }
         at = read.end - 1;
     }
@@ -3243,9 +3245,12 @@ export const callResidue = (text) => {
             const read = jsonAt(out, at);
             const value = read?.value;
             const named = value && typeof value === 'object' && (value.function?.name ?? value.name ?? value.tool_name);
-            if (typeof named === 'string' && /^[\w.-]{2,64}$/.test(named) && ['arguments', 'parameters', 'args', 'input', 'function'].some((key) => key in value)) out = out.slice(0, read.start) + out.slice(read.end);
+            // A call whose JSON does not parse (a small model's stray escapes) is known by how it begins.
+            const broken = read && value === undefined && /^\{\s*"(?:name|function)"\s*:\s*"[\w .-]{2,64}"\s*,\s*"(?:arguments|parameters|properties|args|input)"\s*:/.test(out.slice(read.start, read.start + 120));
+            if (broken || (typeof named === 'string' && /^[\w.-]{2,64}$/.test(named) && ['arguments', 'parameters', 'properties', 'args', 'input', 'function'].some((key) => key in value))) out = out.slice(0, read.start) + out.slice(read.end);
         }
-        return out;
+        // The list that held the calls goes with them.
+        return out === part ? out : out.replace(/^[ \t]*[[\],]+[ \t]*$/gm, '');
     }).join('');
     if (cleaned === source) return { text: source, removed: false };
     return { text: cleaned.replace(/\n{3,}/g, '\n\n').trim(), removed: true };
@@ -3302,6 +3307,7 @@ const MODEL_HABITS = [
     { family: /^mistral-nemo\b/, few: true },
     { family: /^gemma3\b/, noAsking: true }
 ];
+const SKILL_ONLY_TOOLS = new Set(['open_component', 'open_skill_file', 'open_skill', 'find_skill']);
 const FEW_HIDDEN = new Set(['list_my_files', 'read_my_file', 'compress_context', 'find_in_my_files', 'index_my_folder', 'find_earlier']);
 export const habitsOf = (model) => {
     const base = String(model ?? '').toLowerCase().replace(/^.*\//, '');
@@ -7636,6 +7642,7 @@ const presentChat = (chat, facts = null) => ({
     instructions: instructionsOf(chat),
     skills: skillsOf(chat).map((skill) => skill.id),
     tools: chat.tools || [],
+    skillsOnly: Boolean(chat.skillsOnly),
     summary: chat.summary,
     memoryThrough: memoryStart(chat),
     memory: memoryStart(chat) > 0 ? chat.memory : '',
@@ -7693,7 +7700,7 @@ const chooseModel = async (ollama, userId) => {
 };
 
 const applyChatFields = (chat, body) => {
-    for (const key of ['title', 'model', 'system', 'options']) {
+    for (const key of ['title', 'model', 'system', 'options', 'skillsOnly']) {
         if (key in body) chat[key] = body[key];
     }
     if ('skills' in body) chat.skills = body.skills ? skillsFor(chat.owner).filter((skill) => body.skills.includes(skill.id)).map((skill) => skill.id).slice(0, MAX_CHAT_SKILLS) : undefined;
@@ -7966,7 +7973,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const loaded = await ollama.running().then((list) => list.models.some((entry) => entry.name === chat.model)).catch(() => true);
         write({ type: 'start', sharing: queue.runningIn(lane) - 1, loaded });
         // Web search is two tools, always handed to a model that can use tools. The model decides when to use them; nothing of Mollama's own is added to tell it how.
-        const searching = webSearchReady() && facts.capabilities.includes('tools');
+        const searching = webSearchReady() && facts.capabilities.includes('tools') && !chat.skillsOnly;
         const messages = [...prompt];
         // With web search on, its own page reader does the built-in one's job, so only one of the two is offered.
         const { listed } = sortSkills(chat, facts.capabilities.includes('tools'), capacityFor(chat, facts));
@@ -7977,7 +7984,10 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const habits = habitsOf(chat.model);
         const light = facts.capabilities.includes('tools') && (capacityFor(chat, facts) < LIGHT_ROOM || habits.few);
-        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool()]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool()]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        // A chat that plans with skills alone is offered only what opens and works its skills.
+        const ownFunctions = new Set(skillFunctionsFor(chat).map((tool) => tool.fn));
+        const chatTools = chat.skillsOnly ? everyTool.filter((tool) => SKILL_ONLY_TOOLS.has(tool.fn) || ownFunctions.has(tool.fn)) : everyTool;
         const capacity = capacityFor(chat, facts);
         // What is offered now: everything, or with little room only what belongs to the skills opened so far. A
         // function that is not offered yet still runs if it is called.
@@ -8417,6 +8427,21 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         messages.push({ role: 'assistant', content: said }, { role: 'user', content: correctionFor(check) });
                         continue;
                     }
+                }
+                // A person who asked for a diagram or a tree and got text art, a list or an offer to save a file is given the
+                // drawing: the reply is sent back once (round 1 of Stage 6B: no model drew one unasked).
+                if (calls.length === 0 && !gone && !corrected && draws && said.trim() && !/```component\b/.test(reply.content) && shown.size === 0
+                    && !reply.steps.some((step) => step.tool === SKILL_STEP || step.tool === SKILL_FILE_STEP) && DRAW_ASKED.test(String(prompt.filter((message) => message.role === 'user').at(-1)?.content ?? ''))) {
+                    corrected = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: CHECK_STEP, input: 'A drawing was asked for and none was drawn', failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: CHECK_STEP, input: 'A drawing was asked for and none was drawn' });
+                    write({ type: 'note', text: 'Asking it to draw that in the chat…' });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: DRAW_IT });
+                    continue;
                 }
                 // A second attempt that says nothing is no improvement: the first is put back, faults and all.
                 if (calls.length === 0 && !gone && firstTry !== null && !said.trim()) {
@@ -9524,12 +9549,16 @@ export const BUILTIN_TOOLS = [
     {
         id: 'date_time',
         name: 'Date and time',
-        description: 'Get the current date and time, optionally in a named time zone.',
-        parameters: { type: 'object', properties: { timezone: { type: 'string', description: 'A time zone name such as Europe/London. Leave out for UTC.' } } },
-        run: async ({ timezone }) => {
+        description: 'Get the current date and time, optionally in a named time zone, or the date and weekday a number of days from today. Use days for any "in N days" or "N days ago", instead of counting.',
+        parameters: { type: 'object', properties: { timezone: { type: 'string', description: 'A time zone name such as Europe/London. Leave out for UTC.' }, days: { type: 'integer', description: 'Days from today, negative for the past: gives that date and its weekday' } } },
+        run: async ({ timezone, days }) => {
             const now = new Date();
+            const shift = Math.round(Number(days));
             try {
-                return new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'long', timeZone: timezone || 'UTC' }).format(now);
+                const today = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'long', timeZone: timezone || 'UTC' }).format(now);
+                if (!Number.isFinite(shift) || shift === 0 || Math.abs(shift) > 1e6) return today;
+                const then = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: timezone || 'UTC' }).format(new Date(now.getTime() + shift * 86400000));
+                return `Now: ${today}. ${Math.abs(shift).toLocaleString('en-GB')} days ${shift > 0 ? 'from today' : 'ago'}: ${then}.`;
             } catch {
                 return `${new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'long', timeZone: 'UTC' }).format(now)} (the time zone "${clip(timezone, 60)}" is not one I know, so this is UTC)`;
             }
