@@ -76,6 +76,15 @@ A label is Markdown. Inside the quotes write a new line as `&#10;`, a double quo
 
 Images, HTML tags and maths are not drawn in a label.
 
+### Explaining with it
+
+- One idea per diagram, said in one line under it. Past about 12 boxes, split it in two, or fold a part into a collapsible Group.
+- Draw how it works, not only what it is called: each box a thing that acts, each connector what it does, as a verb with its amount or timing ("sends the order", "checks every 30 s", "3 tries").
+- The path that matters most gets color="primary" and width="3"; the rest stay neutral.
+- Steps in order: arrange="lr" (tb for a long chain) and labels that start 1., 2., 3. A choice: a diamond with two labelled connectors ("yes", "no").
+- Something that moves (data, power, money, water): animated connectors, pointing the way it goes.
+- A state such as failed or waiting is said in the label as well as by colour.
+
 ### What the user can do
 
 Drag the canvas to move around, scroll or pinch to zoom, and use the small toolbar at the left: zoom in, zoom out, fit everything, show or hide the overview map. While the pointer is over the diagram the scroll wheel zooms it instead of scrolling the chat. The diagram opens fitted to the window. The user cannot move, edit or add anything.

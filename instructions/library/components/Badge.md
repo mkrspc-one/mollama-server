@@ -12,3 +12,7 @@ Written as `<Badge>text</Badge>`.
 ```component
 <Badge color="warning">Pending</Badge>
 ```
+
+### Explaining with it
+
+- A state in a word or two ("Done", "Late", "3 left"): the word carries the meaning and the colour repeats it, so it reads without colour too.

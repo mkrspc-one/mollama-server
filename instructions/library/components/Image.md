@@ -17,3 +17,9 @@ The file is fetched for the user by Mollama: it must be a public https address, 
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="crimson" /></svg>
 </Image>
 ```
+
+### Explaining with it
+
+- Draw your own SVG only for what no other component can show: a precise shape, a layout, a measurement, a cross-section.
+- Lay it on a plain grid in the viewBox; put each label on the drawing next to what it names, never in a legend to look up; give a span a dimension line with its number.
+- The subject large and drawn in currentColor; everything else lighter (opacity 0.4); at most one accent, and a state said in words beside it.

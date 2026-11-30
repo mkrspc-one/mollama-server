@@ -18,3 +18,7 @@ Written as `<ProgressBar value="60" />`. It holds nothing.
 ```component
 <ProgressBar value="3" max="8" label="Steps done" showPercentage color="success" />
 ```
+
+### Explaining with it
+
+- Every number worth saying can get a bar: one ProgressBar per line, each with its label, all on the same max so the lengths compare. Keep the number in view with showPercentage or in the label.

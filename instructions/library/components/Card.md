@@ -39,3 +39,9 @@ Written as `<Card> ... </Card>`.
 </Card>
 ```
 A panel with a bold title and a badge on one line, and a labelled bar filled to 72% under them.
+
+### Explaining with it
+
+- Options or cases compared: one Card each, side by side in a Container with layout="grid" and columns as many as there are; the same parts in the same order in every card, so the eye compares across.
+- One claim per card: a bold Typography title, a line or two, and a Badge or ProgressBar for its figure.
+- The one to choose is marked in words (a Badge saying "Best for …") as well as by borderColor="primary". No card inside a card.

@@ -29,3 +29,10 @@ What the user can do: type in "Search all columns…"; open Filters for one cont
 A table headed Task, Status and Done: the status as a green or red label, done as a bar.
 
 With no Row and no src nothing is drawn. If a file cannot be read as a table the user sees "This file does not hold a table that can be shown. Use a CSV file or a JSON list."
+
+### Explaining with it
+
+- Sort the rows by the value that matters, largest first, unless their order is the point.
+- A number to compare gets a picture: a ProgressBar column scaled as a share of the largest (0 to 100), beside a column with the number itself.
+- A status gets a Badge column with colors, and the word in the cell says it too.
+- Only the columns the point needs, about six at most; one line under the table says what it shows.

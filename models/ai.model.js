@@ -767,3 +767,53 @@ export const arenaSchemas = {
     stop: Joi.object({ now: Joi.boolean() }),
     note: Joi.object({ text: Joi.string().trim().min(1).max(2000).required() })
 };
+
+// The Training Lab: one project from materials to a trained model. The helper model writes the lessons here, where the
+// person reads and changes them, so unlike a plain training this record holds them. Mollama's own collection.
+const labLessonSchema = new mongoose.Schema({
+    question: { type: String, required: true, maxlength: 4000 },
+    answer: { type: String, required: true, maxlength: 8000 },
+    from: { type: String, default: 'book', maxlength: 40 },
+    // Kept out of the training and asked in the exam instead.
+    held: { type: Boolean, default: false },
+    edited: { type: Boolean, default: false }
+});
+const labSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, index: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    name: { type: String, required: true },
+    device: { type: mongoose.Schema.Types.ObjectId, ref: 'Device', required: true },
+    model: { type: String, required: true },
+    base: { type: String, required: true },
+    kind: { type: String, enum: ['habits', 'facts'], default: 'facts' },
+    helper: { type: new mongoose.Schema({ device: String, model: String }, { _id: false }), default: () => ({}) },
+    book: { type: new mongoose.Schema({ name: { type: String, maxlength: 200 }, bytes: Number, text: { type: String, maxlength: 400000 } }, { _id: false }), default: () => ({}) },
+    lessons: { type: [labLessonSchema], default: [] },
+    writing: { type: new mongoose.Schema({ status: { type: String, enum: ['idle', 'writing', 'done', 'failed', 'stopped'], default: 'idle' }, from: String, done: Number, of: Number, detail: String }, { _id: false }), default: () => ({}) },
+    training: { type: mongoose.Schema.Types.ObjectId, ref: 'Training', default: null },
+    exam: { type: new mongoose.Schema({ status: { type: String, enum: ['idle', 'running', 'done', 'failed'], default: 'idle' }, stage: String, percent: Number, detail: String, tests: { type: [mongoose.Schema.Types.Mixed], default: [] } }, { _id: false }), default: () => ({}) },
+    result: { type: String, enum: ['none', 'kept', 'thrown'], default: 'none' }
+}, { timestamps: true, minimize: false });
+labSchema.index({ service: 1, owner: 1, updatedAt: -1 });
+export const Lab = mongoose.models.Lab || mongoose.model('Lab', labSchema);
+export const labSchemas = {
+    id: Joi.object({ id: Joi.objectId().required() }),
+    lesson: Joi.object({ id: Joi.objectId().required(), lesson: Joi.objectId().required() }),
+    create: Joi.object({
+        device: Joi.objectId().required(),
+        model: Joi.string().trim().max(200).required(),
+        name: Joi.string().trim().lowercase().pattern(/^[a-z0-9][a-z0-9-]{1,38}$/).required().messages({ 'string.pattern.base': 'Name the model with 2 to 39 small letters, digits and hyphens.' }),
+        kind: Joi.string().valid('habits', 'facts').default('facts'),
+        helper: Joi.object({ device: Joi.objectId().required(), model: Joi.string().trim().min(1).max(200).required() }).required()
+    }),
+    update: Joi.object({
+        name: Joi.string().trim().lowercase().pattern(/^[a-z0-9][a-z0-9-]{1,38}$/).messages({ 'string.pattern.base': 'Name the model with 2 to 39 small letters, digits and hyphens.' }),
+        kind: Joi.string().valid('habits', 'facts'),
+        helper: Joi.object({ device: Joi.objectId().required(), model: Joi.string().trim().min(1).max(200).required() }),
+        book: Joi.object({ name: Joi.string().trim().allow('').max(200).default(''), bytes: Joi.number().integer().min(0).default(0), text: Joi.string().allow('').max(400000).required() })
+    }).min(1),
+    book: Joi.object({ name: Joi.string().trim().min(1).max(200).required() }),
+    write: Joi.object({ from: Joi.string().trim().max(40).pattern(/^[a-z]+$/).required() }),
+    editLesson: Joi.object({ question: Joi.string().trim().min(1).max(4000).required(), answer: Joi.string().trim().min(1).max(8000).required() }),
+    result: Joi.object({ keep: Joi.boolean().required() })
+};

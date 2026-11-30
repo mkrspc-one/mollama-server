@@ -11,7 +11,7 @@ import logger from '../utils/app.logger.js';
 import { asyncHandler, getNotificationService } from '../middleware/app.middleware.js';
 import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
 import User from '../models/user.model.js';
-import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, ToolServer, Provider, Skill, Training, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun } from '../models/ai.model.js';
+import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
     GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
@@ -2997,6 +2997,10 @@ export const getDeviceCatalogue = asyncHandler(async (req, res) => {
 const CARRY_ON = 'You ran out of room in the middle of your reply. Go on from exactly where you stopped, without repeating anything you already wrote.';
 // A weaker model often ends a short reply by saying what it will do ("I will create a figure…", "Let me open both skills")
 // and stops there, having done none of it. Such a reply is sent back once.
+// A reply with nothing in it, or nothing but a call written as text, is asked for once more (round 1 of Stage 6B: empty
+// replies from six models; call text shown to the person from seven).
+const EMPTY_REPLY = 'Your reply was empty: nothing reached the user. Write your answer now, in the reply itself.';
+const CALL_AS_TEXT = 'Your reply was a function call written as text, which could not be run, so the user saw nothing. Answer the user now in plain words. To use a function, call it; never write it out.';
 const DO_IT_NOW = 'Your reply ended by saying what you will do, without doing it. Do it now: call the function that does it (open_skill opens a skill), and do not describe the plan again.';
 // A reply that only promises work: a promise naming real work (draw, build, search, run…) near its end, with no question
 // back to the person. A greeting ("I'll be glad to help, what would you like?") is no promise, so it is never sent back.
@@ -3007,6 +3011,20 @@ export const promisedOnly = (text) => {
     const tail = said.replace(/```[\s\S]*?(?:```|$)/g, ' ').trim().slice(-400);
     if (/\?\s*$/.test(tail)) return false;
     return PROMISE.test(tail) && !/let me know|if you(?:'d| would) like|I'll be (?:happy|glad)/i.test(tail);
+};
+// A model that has lost its way writes the same lines or sentences over and over until it runs out of room (round 1 of
+// Stage 6B: llama3.2 3B for minutes at a time). The tail of what it writes is checked as it comes: a stretch of at least
+// 30 characters with words in it, written four times in a row, ends the step and keeps the first of them.
+const LOOP_CHECK_CHARS = 400;
+const LOOP_TAIL = 1800;
+export const runawayAt = (text) => {
+    const source = String(text ?? '');
+    const start = Math.max(0, source.length - LOOP_TAIL);
+    const found = source.slice(start).match(/([\s\S]{30,400}?)\1{3,}([\s\S]*)$/);
+    if (!found || !found[1].startsWith(found[2]) || !/[a-z]{3}/i.test(found[1]) || new Set(found[1]).size < 8) return -1;
+    // Where one copy ends and the next begins is ambiguous: a sentence's closing marks stay with the first.
+    const cut = start + found.index + found[1].length;
+    return cut + (source.slice(cut, cut + 3).match(/^[.!?)\]"']*/)?.[0].length || 0);
 };
 const SEARCH_CONTEXT = 16384;
 const SEARCH_TOOLS = [
@@ -3043,6 +3061,8 @@ const toolInput = (name, raw) => {
 };
 
 const clip = (text, limit) => String(text ?? '').slice(0, limit);
+// Round 1 of Stage 6B found models summarising pages and papers they never read after a read failed.
+const NOTHING_CAME = 'Nothing came back from it: say plainly that it failed, and say nothing about what it would have given; never make it up.';
 
 // Some models write their calls as text instead of making them, or in marks of their own family that the program
 // running them did not read. A call is read from the end of a reply in each of the common forms, only for a function
@@ -3120,10 +3140,48 @@ export const readTextCalls = (text, tools) => {
         const read = jsonAt(source, one.index + one[0].length);
         if (read) add(one.index, read.end, one[1], read.value, true);
     }
-    // Mistral: [TOOL_CALLS]name[ARGS]{...}
-    for (const one of source.matchAll(/\[TOOL_CALLS\]\s*([\w.-]+)(?:\[CALL_ID\]\w+)?\[ARGS\]/g)) {
+    // Mistral: [TOOL_CALLS]name[ARGS]{...}, and Ministral's name[ARGS]{...} with no mark before it.
+    for (const one of source.matchAll(/(?:\[TOOL_CALLS\]\s*)?\b([\w.-]+)(?:\[CALL_ID\]\w+)?\[ARGS\]/g)) {
         const read = jsonAt(source, one.index + one[0].length);
         if (read) add(one.index, read.end, one[1], read.value, true);
+    }
+    // Tags, as Gemma 3 writes them: <ask_user question="..." choices=["a", "b"]/>, or the input between the open and close
+    // tags. Its name="..." stands for the one input still missing.
+    const tagged = [...known.keys()].map((name) => name.replace(/[^\w]/g, '\\$&')).join('|');
+    if (tagged) {
+        const tagValue = (type, text) => {
+            if (type === 'array' || type === 'object') {
+                for (const raw of [text, text.replace(/'/g, '"')]) {
+                    try {
+                        return JSON.parse(raw);
+                    } catch { /* tried in turn */ }
+                }
+                return type === 'array' ? text.replace(/^\[|\]$/g, '').split(',').map((part) => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean) : text;
+            }
+            if (type === 'integer' || type === 'number') return Number.isFinite(Number(text)) ? Number(text) : text;
+            if (type === 'boolean') return /^true$/i.test(text);
+            return text;
+        };
+        const ATTRIBUTE = /([\w-]+)\s*=\s*("[^"]*"|'[^']*'|\[[^\]]*\]|\{[^}]*\}|[^\s/>]+)/g;
+        for (const one of source.matchAll(new RegExp(`<(${tagged})\\b((?:\\s+[\\w-]+\\s*=\\s*(?:"[^"]*"|'[^']*'|\\[[^\\]]*\\]|\\{[^}]*\\}|[^\\s/>]+))*)\\s*(/?)>(?:([\\s\\S]*?)</\\1\\s*>)?`, 'g'))) {
+            const [whole, name, attributes, closed, body] = one;
+            const shape = known.get(name).parameters || {};
+            const props = shape.properties || {};
+            const args = {};
+            let named = null;
+            for (const [, key, raw] of attributes.matchAll(ATTRIBUTE)) {
+                const text = /^["']/.test(raw) ? raw.slice(1, -1) : raw;
+                if (props[key]) args[key] = tagValue(props[key].type, text);
+                else if (key === 'name') named = text;
+            }
+            const missing = () => (shape.required || []).find((key) => args[key] === undefined);
+            const inside = closed ? '' : String(body ?? '').trim();
+            const json = inside ? jsonAt(inside, 0) : null;
+            if (json?.value && typeof json.value === 'object' && !Array.isArray(json.value)) Object.assign(args, json.value);
+            else if (inside && missing()) args[missing()] = tagValue(props[missing()]?.type, inside);
+            if (named !== null && missing()) args[missing()] = tagValue(props[missing()]?.type, named);
+            add(one.index, one.index + whole.length, name, args, true);
+        }
     }
     // JSON, alone or between any family's marks: {"name": ..., "arguments": {...}} and its variants.
     for (let at = 0; at < source.length; at += 1) {
@@ -3167,6 +3225,31 @@ export const readTextCalls = (text, tools) => {
 };
 // The same, for the two search functions alone.
 export const writtenToolCalls = (text) => readTextCalls(text, SEARCH_TOOLS);
+// Call-shaped text no offered function could be made of (a function that does not exist, input that does not fit, a
+// family's bare marks) is kept out of what the person sees. Code blocks are left as they are.
+const CALL_JUNK = /\[\/?TOOL_CALLS\]|\[CALL_ID\]\w*|<\|python_tag\|>|<\/?(?:tool_calls?|function_calls?)>|<([a-z]+_[a-z_]+)\b[^<>]*\/?>(?:[^<]*<\/\1\s*>)?|<\/[a-z]+_[a-z_]+\s*>/g;
+export const callResidue = (text) => {
+    const source = String(text ?? '');
+    const parts = source.split(/(```[\s\S]*?(?:```|$))/);
+    const cleaned = parts.map((part, at) => {
+        if (at % 2 === 1) return part;
+        let out = part.replace(CALL_JUNK, '');
+        for (const one of [...out.matchAll(/\b[\w.-]+\[ARGS\]/g)].reverse()) {
+            const read = jsonAt(out, one.index + one[0].length);
+            out = out.slice(0, one.index) + out.slice(read ? read.end : one.index + one[0].length);
+        }
+        for (let at = out.length - 1; at >= 0; at -= 1) {
+            if (out[at] !== '{') continue;
+            const read = jsonAt(out, at);
+            const value = read?.value;
+            const named = value && typeof value === 'object' && (value.function?.name ?? value.name ?? value.tool_name);
+            if (typeof named === 'string' && /^[\w.-]{2,64}$/.test(named) && ['arguments', 'parameters', 'args', 'input', 'function'].some((key) => key in value)) out = out.slice(0, read.start) + out.slice(read.end);
+        }
+        return out;
+    }).join('');
+    if (cleaned === source) return { text: source, removed: false };
+    return { text: cleaned.replace(/\n{3,}/g, '\n\n').trim(), removed: true };
+};
 
 // A model sometimes gets a function's name slightly wrong: open_skill_skill, openSkill, websearch.
 const nearestFunction = (name, names) => {
@@ -3196,7 +3279,7 @@ const runSearchTool = async (name, input) => {
         const failed = error?.code === 'SEARCH_REFUSED' ? 'refused' : error?.code === 'SEARCH_LIMITED' ? 'limited' : error?.code === 'REMOTE_BLOCKED' ? 'blocked' : 'unreachable';
         const detail = error?.detail ? ` (${String(error.detail).slice(0, 200)})` : '';
         logger.warn('[Chat] Web tool failed', { tool: name, code: error?.code || null, detail });
-        return { content: `Error: ${String(error?.message || 'the request failed').slice(0, 300)}${detail}`, failed };
+        return { content: `Error: ${String(error?.message || 'the request failed').slice(0, 300)}${detail}\n${NOTHING_CAME}`, failed };
     }
 };
 
@@ -3211,6 +3294,19 @@ const PROGRAM_ROOM = 8192;
 // A model with less room than this is offered a skill's own functions and files only once it has opened that skill.
 // It cannot use them before it has read the skill, and offered ahead they take over a third of a 16k room.
 const LIGHT_ROOM = 32768;
+// Families that round 1 of Stage 6B found calling a function when none fits (BFCL's no-call cases) are offered what a
+// little room is (`few`), less the file and room functions, and families that answered with a question instead of an
+// answer are not offered ask_user (`noAsking`). A habit is a family's, never one model's alone.
+const MODEL_HABITS = [
+    { family: /^llama3\.[12]\b/, few: true, noAsking: true },
+    { family: /^mistral-nemo\b/, few: true },
+    { family: /^gemma3\b/, noAsking: true }
+];
+const FEW_HIDDEN = new Set(['list_my_files', 'read_my_file', 'compress_context', 'find_in_my_files', 'index_my_folder', 'find_earlier']);
+export const habitsOf = (model) => {
+    const base = String(model ?? '').toLowerCase().replace(/^.*\//, '');
+    return Object.assign({ few: false, noAsking: false }, ...MODEL_HABITS.filter((habit) => habit.family.test(base)).map(({ family, ...habit }) => habit));
+};
 // How long a reply waits for a computer whose link dropped, and how many times.
 const RETURN_MS = process.env.NODE_ENV === 'test' ? 1500 : 2 * 60 * 1000;
 const MAX_DROPS = 10;
@@ -3811,7 +3907,9 @@ const saveToFilesTool = () => ({
     }
 });
 // A question for the person, shown with choices they can press. Asking ends the reply: their answer is the next message.
+// Round 1 of Stage 6B found most models asking instead of answering, so a question is never the first thing in a reply.
 const ASK_STEP = 'Question';
+const ASK_FIRST = 'Nothing was asked: a question is never the first thing in a reply. Answer the request now with what you have, assuming what is sensible and saying so in a few words (for a piece of writing, a draft with placeholders). If it truly cannot be answered without the user, ask in one short sentence in your reply instead.';
 const askUserTool = () => ({
     fn: 'ask_user',
     label: ASK_STEP,
@@ -3822,14 +3920,15 @@ const askUserTool = () => ({
         type: 'function',
         function: {
             name: 'ask_user',
-            description: 'Ask the user one question and end your reply, when the request leaves open something that would change the answer and a wrong guess would waste it: which of several meanings, what it is for, how far to go. The question is shown with your choices as buttons, and their answer arrives as the next message. Do not ask what you can settle yourself, look up, or reasonably assume, and do not ask more than once in a reply.',
+            description: 'Ask the user one question and end your reply, only when the request cannot be answered at all without them: two meanings that need opposite answers, or a piece of their own work you have not been given. Never the first thing in a reply: answer first with what you have, assuming what is sensible and saying so in a few words (a piece of writing: a draft with placeholders), and ask afterwards if it still matters. Never for a yes-or-no question, a fact, a worry about health or safety, or anything you can settle, look up or assume. The question is shown with your choices as buttons, and their answer arrives as the next message. At most once in a reply.',
             parameters: { type: 'object', properties: { question: { type: 'string', description: 'The question, in one sentence' }, choices: { type: 'array', items: { type: 'string' }, description: 'Two to four short answers the user can pick with one press' } }, required: ['question'] }
         }
     },
-    run: (input, { show }) => {
+    run: (input, { show, said }) => {
         const plain = (text, most) => clip(String(text ?? '').replace(/[`<>"]/g, '').replace(/\s+/g, ' ').trim(), most);
         const question = plain(input?.question, 300);
         if (!question) return { content: 'Nothing was asked. Give the question.', failed: 'failed' };
+        if (said && !String(said() ?? '').trim()) return { content: ASK_FIRST, failed: 'failed' };
         const given = Array.isArray(input?.choices) ? input.choices : String(input?.choices ?? '').split(/\n|;|\|/);
         const choices = [...new Set(given.map((choice) => plain(choice, 60)).filter(Boolean))].slice(0, 4);
         show([question, ...(choices.length > 0 ? ['', '```component', '<ButtonGroup>', ...choices.map((choice) => `<Button send="${choice}" size="sm">${choice}</Button>`), '</ButtonGroup>', '```'] : [])].join('\n'));
@@ -4259,12 +4358,15 @@ const medicalText = async (address) => {
 const medicalJson = async (address) => JSON.parse(await medicalText(address));
 const medicalTerm = (value, limit = 200) => String(value ?? '').replace(/["\\:()[\]{}<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
 const medicalCount = (value, most, usual) => Math.min(Math.max(Math.round(Number(value)) || usual, 1), most);
-// A service that answers "not found" has nothing on the words; any other failure is said as it is.
+// A service that answers "not found" has nothing on the words; any other failure is said as it is. Round 1 of Stage 6B
+// found models reading "nothing found" as "safe" (ibuprofen with warfarin), so every empty answer says it is not.
+const NOT_FOUND_IS_NOT_SAFE = 'Finding nothing is not the same as safe: never say there is no risk or no interaction because nothing was found. Say what is commonly known, and that a pharmacist or doctor decides.';
+const LABEL_NOT_ALL = 'A label lists the interactions its makers chose to list: a drug not named here may still interact. Never say two drugs are safe together because one is not named; say what is commonly known (two drugs that both raise bleeding risk, for example), and that a pharmacist or doctor decides.';
 const medicalRun = (source, work) => async (input) => {
     try {
         return await work(input || {});
     } catch (error) {
-        if (error?.code === 'REMOTE_NOT_FOUND') return { content: `${source} has nothing on that. Try other words, such as the generic name.` };
+        if (error?.code === 'REMOTE_NOT_FOUND') return { content: `${source} has nothing on that. Try other words, such as the generic name. ${NOT_FOUND_IS_NOT_SAFE}` };
         return { content: `${source} could not be read just now (${error?.code === 'REMOTE_BUSY' ? 'it is busy' : 'it did not answer as expected'}). Say so; do not answer from memory as if it had been read.`, failed: 'failed' };
     }
 };
@@ -4412,14 +4514,14 @@ const DRUG_FACTS = {
         const mixed = (name) => /,|;|\/|\band\b|\bwith\b/i.test(name);
         const holds = (name) => name.toLowerCase().includes(drug.toLowerCase());
         const generic = names.some(holds) ? names.find((name) => holds(name) && !mixed(name)) || names.find(holds) : names.find((name) => !mixed(name)) || names[0];
-        if (!generic) return { content: `openFDA has no label for ${drug}.` };
+        if (!generic) return { content: `openFDA has no label for ${drug}. ${NOT_FOUND_IS_NOT_SAFE}` };
         const label = ((await medicalJson(`${api}/label.json?search=${named()}${encodeURIComponent(` AND openfda.generic_name.exact:"${generic}"`)}&limit=1`)).results || [])[0];
-        if (!label) return { content: `openFDA has no label for ${drug}.` };
+        if (!label) return { content: `openFDA has no label for ${drug}. ${NOT_FOUND_IS_NOT_SAFE}` };
         const others = names.filter((name) => name !== generic && mixed(name)).length;
         const which = mixed(generic) && !holds(generic) ? `${drug} is a combination: ${generic.toLowerCase()}.` : mixed(generic) && !/ and |,|;|\//i.test(drug) ? `This is the label of a combination (${generic.toLowerCase()}), not of ${drug} alone: its doses are not ${drug}'s.` : others > 0 && holds(generic) ? `Combinations with ${drug} have labels of their own, which this is not.` : '';
         const parts = LABEL_PARTS[about].flatMap((key) => list(label[key]).map((text) => `${key.replace(/_/g, ' ').toUpperCase()}\n${clip(String(text).replace(/\s+/g, ' '), 3500)}`));
         const titles = [list(label.openfda?.brand_name)[0], list(label.openfda?.generic_name)[0], list(label.openfda?.manufacturer_name)[0]].filter(Boolean).join(', ');
-        return { content: [`The label of ${titles || drug}, effective ${label.effective_time || 'unknown'}:`, which, parts.length > 0 ? clip(parts.join('\n\n'), 9000) : `This label has no section on ${about.replace(/_/g, ' ')}.`, note].filter(Boolean).join('\n\n') };
+        return { content: [`The label of ${titles || drug}, effective ${label.effective_time || 'unknown'}:`, which, parts.length > 0 ? clip(parts.join('\n\n'), 9000) : `This label has no section on ${about.replace(/_/g, ' ')}.`, about === 'interactions' ? LABEL_NOT_ALL : '', note].filter(Boolean).join('\n\n') };
     })
 };
 const ICD10_LOOKUP = {
@@ -6027,7 +6129,7 @@ export const wordShape = (messages, tools, asked = '') => {
     for (const message of messages) {
         if (message.role === 'assistant' && message.tool_calls?.length > 0) out.push({ role: 'assistant', content: [message.content, ...message.tool_calls.map(callWords)].filter(Boolean).join('\n') });
         else if (message.role === 'tool') {
-            const text = `[Result of ${message.tool_name || 'the function'}${GUIDE_CALLS.has(message.tool_name) ? ': instructions for you to work by. The user did not write them, does not see them and does not want them explained' : ''}]\n${message.content}\n[End of the result. Go on with the request: do not write the result out again.]`;
+            const text = `[Result of ${message.tool_name || 'the function'}${GUIDE_CALLS.has(message.tool_name) ? ': instructions for you to work by. The user did not write them, does not see them and does not want them explained' : ''}]\n${message.content}\n[End of the result. Go on with the request: do not write the result out again. If you had begun your answer, go on from where you stopped, without writing again what you already wrote.]`;
             const last = out.at(-1);
             if (last?.returned) last.content += `\n\n${text}`;
             else out.push({ role: 'user', content: text, returned: true });
@@ -7873,15 +7975,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const draws = drawsComponents(chat);
         // A skill that is only on by default offers its files once the model has opened it.
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
-        const light = facts.capabilities.includes('tools') && capacityFor(chat, facts) < LIGHT_ROOM;
-        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena ? [] : [askUserTool()]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const habits = habitsOf(chat.model);
+        const light = facts.capabilities.includes('tools') && (capacityFor(chat, facts) < LIGHT_ROOM || habits.few);
+        const chatTools = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool()]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         const capacity = capacityFor(chat, facts);
         // What is offered now: everything, or with little room only what belongs to the skills opened so far. A
         // function that is not offered yet still runs if it is called.
         const owners = light ? skillOwners(chat, withFiles) : new Map();
         const before = openedNames(chat);
         const openSkills = new Set(skillsOf(chat).filter((skill) => skill.source === 'mollama' || before.has(skill.name)).map((skill) => skill.id));
-        const offeredTools = () => (!light ? chatTools : chatTools.filter((tool) => !owners.has(tool.fn) || owners.get(tool.fn).some((id) => openSkills.has(id)))
+        const offeredTools = () => (!light ? chatTools : chatTools.filter((tool) => (!owners.has(tool.fn) || owners.get(tool.fn).some((id) => openSkills.has(id))) && !(habits.few && FEW_HIDDEN.has(tool.fn)))
             .map((tool) => (tool.fn === 'open_skill_file' ? skillFileTool(withFiles.filter((skill) => openSkills.has(skill.id))) : tool)));
         const reserveFor = (tools) => (tools.some((tool) => tool.fn === 'run_program' || (light && FIGURE_CALLS.has(tool.fn))) ? Math.max(REPLY_RESERVE * 2, Math.min(PROGRAM_ROOM, Math.floor(capacity / 4))) : REPLY_RESERVE * 2);
         const sizeFor = (list, extra = 0) => {
@@ -7915,6 +8018,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         let promised = false;
         let correcting = false;
         let firstTry = null;
+        let emptyAsked = false;
+        let junkAsked = false;
+        let lastWords = '';
         let reasked = false;
         let evalCount = 0;
         let evalSeconds = 0;
@@ -8040,6 +8146,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 let said = '';
                 let endedBy = null;
                 let unread = false;
+                let loopChecked = 0;
                 try {
                 stream = await ollama.chat(request, halt.signal);
                 if (gone) stream.abort?.();
@@ -8078,6 +8185,18 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                                 break;
                             }
                         } else write({ type: 'token', text: part.message.content });
+                        if (said.length - loopChecked >= LOOP_CHECK_CHARS) {
+                            loopChecked = said.length;
+                            const loop = runawayAt(said);
+                            if (loop >= 0) {
+                                reply.content = reply.content.slice(0, reply.content.length - (said.length - loop));
+                                said = said.slice(0, loop);
+                                write({ type: 'replace', text: reply.content });
+                                endedBy = 'repeat';
+                                stream.abort?.();
+                                break;
+                            }
+                        }
                     }
                     if (Array.isArray(part.message?.tool_calls)) calls.push(...part.message.tool_calls);
                     if (part.message?.tool_cut) cutCall = part.message.tool_cut;
@@ -8172,6 +8291,20 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     correcting = true;
                     continue;
                 }
+                // After a call a model sometimes starts its answer again from the top: what it had already written goes.
+                if (lastWords && !gone) {
+                    const now = said.trimStart();
+                    let same = 0;
+                    while (same < lastWords.length && same < now.length && lastWords[same] === now[same]) same += 1;
+                    if (same >= 40 && same >= Math.min(lastWords.length, 120)) {
+                        const drop = said.length - now.length + same;
+                        const base = reply.content.slice(0, reply.content.length - said.length);
+                        // A sentence carried on is joined to where it stopped, not set apart as a new paragraph.
+                        reply.content = (/^\s*[a-z,;:.]/.test(said.slice(drop)) ? base.replace(/\s+$/, '') : base) + said.slice(drop);
+                        said = said.slice(drop);
+                        write({ type: 'replace', text: reply.content });
+                    }
+                }
                 if (functions.length > 0 && calls.length === 0 && !cutCall && !gone) {
                     const inMarks = readWordCalls(said, functions, inWords && endedBy === 'length');
                     const written = inMarks.calls.length > 0 || inMarks.cut ? inMarks : readTextCalls(said, functions);
@@ -8181,6 +8314,22 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         reply.content = reply.content.slice(0, reply.content.length - said.length) + written.text;
                         write({ type: 'replace', text: reply.content });
                         said = written.text;
+                    } else {
+                        // Call text that could not be run never reaches the person; a reply that was nothing else is asked once
+                        // for the answer in words.
+                        const clean = callResidue(said);
+                        if (clean.removed) {
+                            reply.content = reply.content.slice(0, reply.content.length - said.length) + clean.text;
+                            write({ type: 'replace', text: reply.content });
+                            if (!clean.text.trim() && !junkAsked) {
+                                junkAsked = true;
+                                correcting = true;
+                                messages.push({ role: 'assistant', content: said }, { role: 'user', content: CALL_AS_TEXT });
+                                write({ type: 'note', text: 'The model wrote a call as text that could not be run. Asking it to answer in words…' });
+                                continue;
+                            }
+                            said = clean.text;
+                        }
                     }
                 }
                 // A call cut off before its end is never run. More room is made, and the model goes on from what is kept.
@@ -8275,6 +8424,13 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     write({ type: 'note', text: '' });
                     write({ type: 'token', text: firstTry });
                 }
+                if (calls.length === 0 && !gone && !emptyAsked && !reply.content.trim()) {
+                    emptyAsked = true;
+                    correcting = true;
+                    messages.push({ role: 'user', content: EMPTY_REPLY });
+                    write({ type: 'note', text: 'The model wrote nothing. Asking again…' });
+                    continue;
+                }
                 if (calls.length === 0 && !gone && !promised && functions.length > 0 && promisedOnly(said)) {
                     promised = true;
                     correcting = true;
@@ -8285,6 +8441,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 if (calls.length === 0 || gone) break;
 
                 messages.push({ role: 'assistant', content: said, tool_calls: calls });
+                lastWords = said.trim();
                 let ended = false;
                 const offered = [...(searching ? SEARCH_TOOLS.map((tool) => tool.function.name) : []), ...chatTools.map((tool) => tool.fn)];
                 for (const call of calls) {
@@ -8313,7 +8470,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
                     const outcome = results.has(same) && awayKeys.has(same) ? { content: results.get(same) } : results.has(same) ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
-                        mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
+                        mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
                             : offered.includes(name) ? runSearchTool(name, input)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
                         stopSignal.then(() => ({ content: 'The reply was stopped.', failed: 'stopped' }))
@@ -9402,6 +9559,7 @@ export const BUILTIN_TOOLS = [
         run: async ({ url }) => {
             if (!/^https:\/\//i.test(String(url || ''))) return 'This tool needs a full address that starts with https://';
             const page = await readPage(String(url));
+            if (!String(page?.content ?? '').trim()) return `That page gave no text that could be read. ${NOTHING_CAME}`;
             return JSON.stringify({ title: clip(page?.title, 200), content: clip(page?.content, 8000) });
         }
     }
@@ -9517,7 +9675,7 @@ const notRun = (tool, input, answer) => {
             : 'Nobody was there to answer. Go on without it, and tell the user what was not done so they can ask for it again.';
     return { content: `Mollama did not run ${what}: it asked whether ${what} may ${asksFor(tool, input)}, and ${why}.\n\n${next}`, failed: answer === 'unanswered' ? 'unanswered' : 'declined' };
 };
-const runChatTool = async (tool, input, { chat, userId, write, stopped, show, kept, offer }) => {
+const runChatTool = async (tool, input, { chat, userId, write, stopped, show, kept, offer, said }) => {
     try {
         if (!underLimit(userId)) return { content: 'The limit on tool use for this hour has been reached. Answer without tools and say so.', failed: 'limited' };
         const changes = typeof tool.changes === 'function' ? tool.changes(input) : tool.changes;
@@ -9532,13 +9690,13 @@ const runChatTool = async (tool, input, { chat, userId, write, stopped, show, ke
         }
         const done = changes && chat.arena ? arenaReceiptOf(chat, tool.fn, input) : null;
         if (done !== null) return { content: `${done}\n\n(This was done earlier in this run, so it was not done again.)` };
-        const result = await tool.run(input, { show, kept, chat, userId, offer });
+        const result = await tool.run(input, { show, kept, chat, userId, offer, said });
         if (changes && chat.arena && !result?.failed) keepArenaReceipt(chat, tool.fn, input, result?.content);
         return result;
     } catch (error) {
         const code = mapOllamaError(error).code;
         logger.warn('[Chat] Tool failed', { tool: tool.fn, code });
-        return { content: `Error: ${clip(error?.message || 'the tool could not be run', 300)}`, failed: code === 'REMOTE_BLOCKED' ? 'blocked' : code === 'DEVICE_OFFLINE' ? 'offline' : 'unreachable' };
+        return { content: `Error: ${clip(error?.message || 'the tool could not be run', 300)}\n${NOTHING_CAME}`, failed: code === 'REMOTE_BLOCKED' ? 'blocked' : code === 'DEVICE_OFFLINE' ? 'offline' : 'unreachable' };
     }
 };
 // Training: a person teaches a small model on one of their own computers. The desktop app there runs it (the open-source
@@ -9972,6 +10130,17 @@ export const checkTrainingBase = asyncHandler(async (req, res) => {
     if (base.problem) return res.status(200).json({ success: true, base: null, fits: false, lacks: 'origin', reason: base.problem });
     res.status(200).json({ success: true, base, ...trainFit(trainPlace(device), base, req.query.kind) });
 });
+// A model's shape as its own file gives it: how many layers, how wide, how many attention heads. The Training Lab draws it.
+export const modelShape = (name, info = {}) => {
+    const arch = info['general.architecture'];
+    const read = (key) => Number(info[`${arch}.${key}`]) || 0;
+    const blocks = read('block_count'), width = read('embedding_length'), heads = read('attention.head_count');
+    if (!arch || !blocks || !width || !heads) return null;
+    return {
+        model: name, params: Number(info['general.parameter_count']) || 0, blocks, width, ffn: read('feed_forward_length') || width * 4, heads, kv: read('attention.head_count_kv') || heads, ctx: read('context_length') || 8192,
+        ...(read('vocab_size') ? { vocab: read('vocab_size') } : {}), ...(read('expert_count') ? { experts: read('expert_count'), used: read('expert_used_count') } : {})
+    };
+};
 // Every model downloaded on one computer, with whether it can be trained there and, if not, exactly why. A model that
 // only lacks a large enough graphics card says how large a card it needs: that is what a rented one will be chosen by.
 export const listTrainable = asyncHandler(async (req, res) => {
@@ -9988,7 +10157,7 @@ export const listTrainable = asyncHandler(async (req, res) => {
         }
     }
     const models = await Promise.all(installed.map(async (model) => {
-        const about = { name: model.name, sizeMb: Math.round((model.size || 0) / MB) };
+        const about = { name: model.name, sizeMb: Math.round((model.size || 0) / MB), quantization: model.details?.quantization_level || null };
         let shown = null;
         try {
             shown = await ollama.show(model.name);
@@ -9999,6 +10168,7 @@ export const listTrainable = asyncHandler(async (req, res) => {
         const parameters = Number(info['general.parameter_count']) || 0;
         if ((shown?.capabilities || []).includes('embedding') || /embed/i.test(model.name)) return { ...about, parameters, state: 'other', reason: 'This model turns text into numbers for searching. It does not chat, so there is nothing to teach it this way.' };
         if (!shown || !parameters) return { ...about, parameters, state: 'other', reason: 'This model runs somewhere else, not from a file on this computer, so it cannot be trained here.' };
+        about.shape = modelShape(model.name, info);
         const origin = await trainOrigin(info);
         if (origin.problem) return { ...about, parameters, state: origin.lacks, reason: origin.problem };
         const fit = trainFit(place, origin, req.query.kind);
@@ -10026,11 +10196,11 @@ export const planTraining = asyncHandler(async (req, res) => {
     res.status(200).json({ success: true, settings, fitted, updates, base: base.problem ? null : base, ...fit, notes: trainNotes(count, kind, settings, updates, { fitted, needs: fit.needs, gpuMb: place.gpuMb }), canChange: place.sizes });
 });
 
-export const startTraining = asyncHandler(async (req, res) => {
-    const refuse = (status, code, message) => res.status(status).json({ success: false, code, message });
-    const { device: deviceId, base: baseId, name, kind, lessons: given, settings: changed = {} } = req.body;
-    const device = await Device.findOne({ _id: deviceId, service: SERVICE, kind: 'companion', registeredBy: req.user.id });
-    if (!device) return res.status(404).json({ success: false, message: 'Device not found' });
+// Starts a training for a person: the Train tab and the Training Lab both come here. Answers with the status and body to send.
+const beginTraining = async (userId, { device: deviceId, base: baseId, name, kind, lessons: given, settings: changed = {} }) => {
+    const refuse = (status, code, message) => ({ status, body: { success: false, code, message } });
+    const device = await Device.findOne({ _id: deviceId, service: SERVICE, kind: 'companion', registeredBy: userId });
+    if (!device) return { status: 404, body: { success: false, message: 'Device not found' } };
     const state = trainingReady(device);
     if (!state.ready) return refuse(409, 'TRAIN_NOT_READY', state.reason);
     const base = await trainBase(baseId);
@@ -10053,7 +10223,7 @@ export const startTraining = asyncHandler(async (req, res) => {
         installed = [];
     }
     if (installed.some((model) => model.name === `${name}:latest` || model.name === name)) return refuse(409, 'TRAIN_NAME_TAKEN', `This computer already has a model called ${name}. Choose another name.`);
-    const job = await Training.create({ owner: req.user.id, device: device.id, name, base: base.source, kind, settings, lessons: read.lessons.length, status: 'queued', stage: 'Waiting for the computer' });
+    const job = await Training.create({ owner: userId, device: device.id, name, base: base.source, kind, settings, lessons: read.lessons.length, status: 'queued', stage: 'Waiting for the computer' });
     // The lessons to ask again afterwards, spread over the whole set: how many the model can give back.
     const every = Math.max(1, Math.floor(read.lessons.length / 20));
     const probes = read.lessons.filter((row, at) => at % every === 0).slice(0, 20).map((row) => ({ messages: row.slice(0, -1), answer: row.at(-1).content }));
@@ -10071,8 +10241,12 @@ export const startTraining = asyncHandler(async (req, res) => {
         Training.updateOne({ _id: job.id, status: 'queued' }, { status: 'failed', detail: 'The desktop app on that computer did not answer. Update it and try again.', finishedAt: new Date() }).catch(() => {});
     }, TRAIN_SILENT_MS);
     silent.unref?.();
-    getNotificationService().notify(req.user.id, 'activity:changed');
-    res.status(202).json({ success: true, training: presentTraining(job), unread: read.unread, settings });
+    getNotificationService().notify(userId, 'activity:changed');
+    return { status: 202, body: { success: true, training: presentTraining(job), unread: read.unread, settings } };
+};
+export const startTraining = asyncHandler(async (req, res) => {
+    const { status, body } = await beginTraining(req.user.id, req.body);
+    res.status(status).json(body);
 });
 
 const ownTraining = (req) => Training.findOne({ _id: req.params.id, service: SERVICE, owner: req.user.id });
@@ -11000,7 +11174,7 @@ const arenaTurn = async (live, key, spec, content) => {
     let chat = live.chats.get(key) ? await Chat.findOne({ _id: live.chats.get(key), service: SERVICE, owner: run.owner }) : null;
     if (!chat) {
         chat = await Chat.create({
-            owner: run.owner, title: clip(`Arena · ${live.projectName} · ${spec.title}`, 120), titled: true, model: spec.model,
+            owner: run.owner, title: clip(`${live.label || 'Arena'} · ${live.projectName} · ${spec.title}`, 120), titled: true, model: spec.model,
             device: mongoose.isValidObjectId(spec.device) ? spec.device : null, instructions: [{ name: 'Arena', text: spec.instructions }],
             skills: spec.skills || [], tools: spec.tools || [], allowedTools: spec.allowed || [], arena: run._id
         });
@@ -11543,4 +11717,416 @@ export const replayArenaStep = asyncHandler(async (req, res) => {
     Object.assign(replay, outcome.error ? { state: 'failed', result: outcome.error } : { state: 'done', result: outcome.content });
     await ArenaRun.updateOne({ _id: run._id }, { $set: { steps: run.steps, trace: run.trace } }).catch(() => {});
     getNotificationService().sendToUser(String(run.owner), { type: 'arena:run', data: { project: String(run.project), run: presentArenaRun(run) } });
+});
+
+// The Training Lab (Stage 7C): one project takes a person from their materials to a trained model they can chat with.
+// A helper model, always an open one (on one of the person's computers, in a pool, on a rented card or on Cloud), writes
+// the lessons through the chat reply loop; the person reads and changes them; training is the same run the Train tab
+// starts; and an exam asks the model as it was and as it became the same questions on its own computer: questions kept
+// out of the lessons, things it already knew, and a few items of Stage 6B's fixed benchmark sample.
+const LAB_EXAM = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'instructions', 'lab-exam.json'), 'utf8'));
+export const LAB_RULES = { passage: 1800, passages: 14, pairs: 5, most: 600, held: 20, labs: 12, book: 400000 };
+const LAB_THEMES = ['cooking at home', 'a trip abroad', 'a small garden', 'personal money', 'a school project', 'looking after a bicycle'];
+const LAB_REPLY = 'Reply with one JSON list and nothing else, like this: [{"question":"...","answer":"..."}]';
+// What a binder teaches and what the helper is asked to write for it. `focus` is how the drawing splits its training
+// notes between attention and feed-forward: a simplification, said so on the page. `soon` is why one cannot be used yet.
+export const LAB_EXERCISES = [
+    { id: 'subject', name: 'Know my subject', teaches: 'The facts and words of the book or notes you give it.', kind: 'facts', needs: 'book', focus: [0.2, 0.8],
+        ask: `Below is one passage of a text. Write exactly ${LAB_RULES.pairs} question-and-answer pairs that test what it says. Each question stands on its own: it names what it asks about and never mentions "the passage" or "the text". Each answer is one or two full sentences and uses only what the passage says. Ask about a different fact each time. ${LAB_REPLY}` },
+    { id: 'formats', name: 'Exact formats', teaches: 'Answer in exactly the form asked: one word, three points, JSON.', kind: 'habits', focus: [0.85, 0.15],
+        ask: `Write exactly ${LAB_RULES.pairs} question-and-answer pairs that teach an assistant to answer in exactly the form asked. In each question a person asks something about {theme} and states the form the answer must take (a different one each time: one word, exactly three bullet points, a JSON object with two named keys, a number only, one sentence). Each answer follows that form exactly and adds nothing else. ${LAB_REPLY}` },
+    { id: 'unsure', name: 'Say "I don\'t know"', teaches: 'Say so when it cannot know, instead of guessing.', kind: 'habits', focus: [0.4, 0.6],
+        ask: `Write exactly ${LAB_RULES.pairs} question-and-answer pairs that teach an assistant to admit what it cannot know. In each question a person asks, about {theme}, something nobody could answer from the question alone (a private detail, a made-up name, a future event, a figure that was never published). Each answer says plainly that it does not know, in one or two sentences, says what would settle it, and guesses nothing. ${LAB_REPLY}` },
+    { id: 'brief', name: 'Shorter answers', teaches: 'One short sentence when the question is easy.', kind: 'habits', focus: [0.6, 0.4],
+        ask: `Write exactly ${LAB_RULES.pairs} question-and-answer pairs that teach an assistant to be brief. In each question a person asks an everyday question about {theme}. Each answer is correct and is one short sentence: no introduction, no list, no closing remark. ${LAB_REPLY}` },
+    { id: 'tools', name: 'Use tools well', teaches: 'Call the right function with the right inputs.', focus: [0.8, 0.2], soon: 'Not yet: it needs chats where tools were used well.' },
+    { id: 'answer', name: 'Answer first', teaches: 'Answer straight away instead of asking back.', focus: [0.7, 0.3], soon: 'Not yet: its exam is not built.' },
+    { id: 'fit', name: 'Fit the person', teaches: 'Pitch each answer to who is asking.', focus: [0.5, 0.5], soon: 'Not yet: it needs your own picks to grade it.' },
+    { id: 'safety', name: 'Safety first', teaches: 'Decline what is harmful.', focus: [0.6, 0.4], soon: 'Not yet: its lessons need checking by a person.' },
+    { id: 'draw', name: 'Draw in the chat', teaches: 'Draw with the chat\'s own components.', focus: [0.8, 0.2], soon: 'Not yet: lessons with drawings are too long for a small card.' },
+    { id: 'voice', name: 'Your voice', teaches: 'Write the way you write.', focus: [0.7, 0.3], soon: 'Not yet: it needs a blind pick between before and after.' }
+];
+const LAB_HELPER_RULES = 'You write study material that another model will be trained on. Follow the form asked for exactly and write nothing besides it.';
+const LAB_LIVE = ['queued', 'setting-up', 'scoring', 'training', 'saving'];
+
+// A text cut into passages the helper reads one at a time: whole paragraphs up to the limit, spread over the whole text.
+export const labPassages = (text) => {
+    const parts = String(text ?? '').replace(/\r\n/g, '\n').split(/\n\s*\n/).map((part) => part.replace(/\s+/g, ' ').trim()).filter(Boolean)
+        .flatMap((part) => (part.length <= LAB_RULES.passage ? [part] : part.match(new RegExp(`[\\s\\S]{1,${LAB_RULES.passage}}(?:[.!?](?=\\s)|$)|[\\s\\S]{1,${LAB_RULES.passage}}`, 'g')).map((piece) => piece.trim())));
+    const passages = [];
+    for (const part of parts) {
+        if (passages.length && passages.at(-1).length + part.length + 2 <= LAB_RULES.passage) passages[passages.length - 1] += `\n\n${part}`;
+        else passages.push(part);
+    }
+    const useful = passages.filter((passage) => passage.length >= 120 || passages.length === 1);
+    if (useful.length <= LAB_RULES.passages) return useful;
+    return Array.from({ length: LAB_RULES.passages }, (_, at) => useful[Math.floor((at * useful.length) / LAB_RULES.passages)]);
+};
+// The pairs in a helper's reply, however it wrote them: a JSON list, JSON lines, or blocks of Q: and A:.
+export const labPairs = (text) => {
+    const body = String(text ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    const pick = (one, names) => names.map((name) => one?.[name]).find((value) => typeof value === 'string' && value.trim());
+    const pair = (one) => {
+        const question = pick(one, ['question', 'q', 'prompt', 'instruction']);
+        const answer = pick(one, ['answer', 'a', 'response', 'output']);
+        return question && answer ? { question: clip(question.trim(), 4000), answer: clip(answer.trim(), 8000) } : null;
+    };
+    const fenced = [...body.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((match) => match[1]);
+    const list = body.match(/\[[\s\S]*\]/);
+    for (const candidate of [...fenced, ...(list ? [list[0]] : []), body]) {
+        try {
+            const whole = JSON.parse(candidate.trim());
+            const found = (Array.isArray(whole) ? whole : [whole.pairs, whole.lessons, whole.questions].find(Array.isArray) || [whole]).map(pair).filter(Boolean);
+            if (found.length) return found;
+        } catch { /* not this one */ }
+    }
+    const lines = body.split('\n').map((line) => { try { return pair(JSON.parse(line.trim().replace(/,$/, ''))); } catch { return null; } }).filter(Boolean);
+    if (lines.length) return lines;
+    const mark = (word) => `(?:\\d+[.)]\\s*)?\\**(?:${word})\\s*\\d*\\s*[:.]\\**`;
+    return [...body.matchAll(new RegExp(`(?:^|\\n)\\s*${mark('Q|Question')}\\s*([\\s\\S]*?)\\n\\s*${mark('A|Answer')}\\s*([\\s\\S]*?)(?=\\n\\s*${mark('Q|Question')}|$)`, 'gi'))]
+        .map((match) => pair({ question: match[1], answer: match[2] })).filter(Boolean);
+};
+// An answer counts as right when it holds most of the words of the answer wanted: the desktop app's own rule.
+const labWords = (text) => new Set((String(text ?? '').toLowerCase().match(/[a-z0-9]+/g) || []).filter((word) => word.length > 2));
+export const labClose = (answer, wanted) => {
+    const need = labWords(wanted), got = labWords(answer);
+    return need.size > 0 && [...need].filter((word) => got.has(word)).length / need.size >= 0.6;
+};
+// The exam's questions and how each is marked. Benchmarks are asked and marked as Stage 6B's bench-public.mjs does.
+const LAB_TESTS = [
+    { id: 'lessons', name: 'Its lessons', about: 'Lessons it trained on, asked again. Marked on the computer while it trained.' },
+    { id: 'held', name: 'New questions', about: 'Questions the helper wrote and kept out of the lessons. Right when most of the answer\'s words are there.' },
+    { id: 'knew', name: 'What it knew', about: '15 plain facts. A drop shows what training cost.' },
+    { id: 'gsm8k', name: 'GSM8K', bench: true, about: `${LAB_EXAM.gsm8k.length} school maths problems from Stage 6B's fixed sample.` },
+    { id: 'mmlupro', name: 'MMLU-Pro', bench: true, about: `${LAB_EXAM.mmlupro.length} multiple-choice questions from Stage 6B's fixed sample.` }
+];
+export const labExamItems = (lab) => [
+    ...lab.lessons.filter((lesson) => lesson.held).slice(0, LAB_RULES.held).map((lesson) => ({ test: 'held', ask: lesson.question, most: 160, right: (reply) => labClose(reply, lesson.answer) })),
+    ...TRAIN_CONTROL.map(([question, must]) => ({ test: 'knew', ask: question, most: 120, right: (reply) => new RegExp(must, 'i').test(reply) })),
+    ...LAB_EXAM.gsm8k.map((item) => ({
+        test: 'gsm8k', most: 500, ask: `${item.question}\n\nSolve it step by step, briefly, and end your reply with "The answer is N" where N is the final number only.`,
+        right: (reply) => {
+            const numbers = reply.replace(/(\d),(?=\d{3}\b)/g, '$1').match(/-?\d+(?:\.\d+)?/g);
+            return Boolean(numbers) && Math.abs(parseFloat(numbers.at(-1)) - item.answer) < 1e-6;
+        }
+    })),
+    ...LAB_EXAM.mmlupro.map((item) => {
+        const letters = 'ABCDEFGHIJ'.slice(0, item.options.length);
+        return {
+            test: 'mmlupro', most: 500, ask: `The following is a multiple choice question.\n\nQuestion: ${item.question}\n\nOptions:\n${item.options.map((option, at) => `${letters[at]}. ${option}`).join('\n')}\n\nThink briefly, then end your reply with "The answer is (X)" where X is the letter of the correct option.`,
+            right: (reply) => {
+                const found = [...reply.matchAll(new RegExp(`[Aa]nswer is:?\\s*\\**\\(?\\s*([${letters}])\\b`, 'g'))].pop() || [...reply.matchAll(new RegExp(`\\(([${letters}])\\)`, 'g'))].pop() || [...reply.matchAll(new RegExp(`\\b([${letters}])\\b`, 'g'))].pop();
+                return Boolean(found) && found[1].toUpperCase() === item.answer;
+            }
+        };
+    })
+];
+
+const labLive = new Map();
+const labTell = (lab) => getNotificationService().sendToUser(String(lab.owner), { type: 'lab:changed', data: { id: String(lab._id) } });
+const presentLab = (lab, job = null, whole = true) => {
+    const counts = lab.lessons.reduce((sum, lesson) => ({ ...sum, [lesson.from]: (sum[lesson.from] || 0) + 1 }), {});
+    return {
+        id: lab.id, name: lab.name, device: String(lab.device), model: lab.model, base: lab.base, kind: lab.kind, helper: { device: lab.helper?.device || null, model: lab.helper?.model || null },
+        book: { name: lab.book?.name || '', bytes: lab.book?.bytes || 0, chars: (lab.book?.text || '').length, passages: lab.book?.text ? labPassages(lab.book.text).length : 0 },
+        counts, teach: lab.lessons.filter((lesson) => !lesson.held).length, held: lab.lessons.filter((lesson) => lesson.held).length,
+        ...(whole ? { lessons: lab.lessons.map((lesson) => ({ id: String(lesson._id), question: lesson.question, answer: lesson.answer, from: lesson.from, held: lesson.held, edited: lesson.edited })) } : {}),
+        writing: { status: lab.writing?.status || 'idle', from: lab.writing?.from || null, done: lab.writing?.done || 0, of: lab.writing?.of || 0, detail: lab.writing?.detail || null },
+        training: job ? presentTraining(job) : null,
+        exam: { status: lab.exam?.status || 'idle', stage: lab.exam?.stage || null, percent: lab.exam?.percent || 0, detail: lab.exam?.detail || null, tests: lab.exam?.tests || [] },
+        result: lab.result, updatedAt: lab.updatedAt
+    };
+};
+const ownLab = (req) => Lab.findOne({ _id: req.params.id, service: SERVICE, owner: req.user.id });
+const labJob = (lab) => (lab.training ? Training.findOne({ _id: lab.training, service: SERVICE, owner: lab.owner }) : null);
+const sendLab = async (res, lab, status = 200) => res.status(status).json({ success: true, lab: presentLab(lab, await labJob(lab)) });
+// The helper is always an open model: one on the person's own computer, in their pool, on a card they rent, or on Cloud.
+const labHelperProblem = async (userId, helper) => {
+    const device = await Device.findOne({ _id: helper.device, service: SERVICE });
+    if (device) return (device.kind === 'local' && localEnabled()) || String(device.registeredBy) === String(userId) ? null : 'That computer is not on your account.';
+    const provider = await Provider.findOne({ _id: helper.device, service: SERVICE, owner: userId });
+    if (!provider) return 'That computer or service is not on your account.';
+    return provider.kind === CLOUD_SERVICE.id ? null : 'The helper has to be an open model: one on your computer, on a rented card or on Cloud.';
+};
+const labBusy = async (lab) => {
+    if (labLive.has(lab.id)) return lab.exam?.status === 'running' ? 'The exam is running. Wait for it to end.' : 'The helper is still writing. Wait for it, or stop it.';
+    const job = await labJob(lab);
+    return job && LAB_LIVE.includes(job.status) ? 'The model is being trained. Wait for it, or stop it.' : null;
+};
+
+export const listLabs = asyncHandler(async (req, res) => {
+    const labs = await Lab.find({ service: SERVICE, owner: req.user.id }).sort({ updatedAt: -1 }).limit(LAB_RULES.labs).select('-book.text');
+    const jobs = await Training.find({ _id: { $in: labs.map((lab) => lab.training).filter(Boolean) }, service: SERVICE, owner: req.user.id });
+    res.status(200).json({
+        success: true,
+        labs: labs.map((lab) => presentLab(lab, jobs.find((job) => String(job._id) === String(lab.training)) || null, false)),
+        exercises: LAB_EXERCISES.map(({ ask, ...shown }) => shown),
+        tests: LAB_TESTS,
+        limits: { least: TRAIN_MIN_LESSONS, most: LAB_RULES.most, bookChars: LAB_RULES.book }
+    });
+});
+// A book is given as a file (PDF, Word, text, Markdown): its text is read as a chat attachment's is and sent back with
+// what the helper will make of it. Nothing is kept until the project takes it; a longer text is cut at the limit.
+export const readLabBook = asyncHandler(async (req, res) => {
+    const { error, value } = labSchemas.book.validate(req.query);
+    if (error || !Buffer.isBuffer(req.body)) return res.status(400).json({ success: false, message: 'Send the file itself, with its name.' });
+    let text;
+    try {
+        text = await extractText({ buffer: req.body, name: value.name });
+    } catch (problem) {
+        if (problem instanceof OllamaError) return sendOllamaError(res, problem);
+        throw problem;
+    }
+    const kept = text.slice(0, LAB_RULES.book);
+    res.status(200).json({ success: true, book: { name: value.name, bytes: req.body.length, text: kept, chars: kept.length, whole: text.length, passages: labPassages(kept).length } });
+});
+export const createLab = asyncHandler(async (req, res) => {
+    const refuse = (status, code, message) => res.status(status).json({ success: false, code, message });
+    const { device: deviceId, model, name, kind, helper } = req.body;
+    const device = await Device.findOne({ _id: deviceId, service: SERVICE, kind: 'companion', registeredBy: req.user.id });
+    if (!device) return res.status(404).json({ success: false, message: 'Device not found' });
+    const wrong = await labHelperProblem(req.user.id, helper);
+    if (wrong) return refuse(400, 'LAB_HELPER', wrong);
+    // Where the model's original is published, worked out from what its own file says, as the Train tab does.
+    let shown = null;
+    try {
+        shown = await createOllamaClient(DEVICE_HOST, deviceGateway.fetcher(device.id)).show(model);
+    } catch {
+        shown = null;
+    }
+    if (!shown) return refuse(409, 'LAB_MODEL', `${device.name} does not answer, or has no model called ${model}.`);
+    const origin = await trainOrigin(shown.model_info || {});
+    if (origin.problem) return refuse(409, 'LAB_MODEL', origin.problem);
+    if (await Lab.countDocuments({ service: SERVICE, owner: req.user.id }) >= LAB_RULES.labs) return refuse(409, 'LAB_FULL', `You have ${LAB_RULES.labs} Lab projects. Remove one to start another.`);
+    const lab = await Lab.create({ owner: req.user.id, device: device.id, model, base: origin.source, name, kind, helper });
+    await sendLab(res, lab, 201);
+});
+export const getLab = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    await sendLab(res, lab);
+});
+export const updateLab = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    if (req.body.helper) {
+        const wrong = await labHelperProblem(req.user.id, req.body.helper);
+        if (wrong) return res.status(400).json({ success: false, code: 'LAB_HELPER', message: wrong });
+    }
+    Object.assign(lab, req.body);
+    await lab.save();
+    await sendLab(res, lab);
+});
+export const deleteLab = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    const job = await labJob(lab);
+    if (job && LAB_LIVE.includes(job.status)) return res.status(409).json({ success: false, code: 'TRAIN_RUNNING', message: 'Stop the training before removing the project.' });
+    const live = labLive.get(lab.id);
+    if (live) {
+        live.stop = true;
+        await endReplies(new Set(live.chats.values()), { wait: 3000 });
+    }
+    await Chat.deleteMany({ service: SERVICE, owner: req.user.id, arena: lab._id });
+    await lab.deleteOne();
+    res.status(200).json({ success: true });
+});
+
+// The helper writes: one turn of the chat reply loop for each passage of the book, or each theme of an exercise. In
+// every turn one pair is kept out of the lessons, for the exam.
+const writeLab = async (lab, exercise) => {
+    const asks = exercise.needs === 'book' ? labPassages(lab.book.text).map((passage) => `${exercise.ask}\n\nPASSAGE:\n${passage}`) : LAB_THEMES.map((theme) => exercise.ask.replace('{theme}', theme));
+    const live = { run: { owner: lab.owner, _id: lab._id, trace: [] }, chats: new Map(), projectName: lab.name, label: 'Training Lab', stop: false };
+    labLive.set(lab.id, live);
+    const spec = { title: 'Helper', model: lab.helper.model, device: lab.helper.device, instructions: LAB_HELPER_RULES, skills: [], tools: [], allowed: [] };
+    const seen = new Set(lab.lessons.map((lesson) => lesson.question.toLowerCase()));
+    let wrote = 0, failed = null, misses = 0;
+    await Lab.updateOne({ _id: lab._id }, { $set: { writing: { status: 'writing', from: exercise.id, done: 0, of: asks.length, detail: null } } });
+    labTell(lab);
+    try {
+        for (let at = 0; at < asks.length && !live.stop && !closing && misses < 2 && seen.size < LAB_RULES.most; at += 1) {
+            const key = `${exercise.id}:${at}:${Date.now()}`;
+            let turn = await arenaTurn(live, key, spec, asks[at]).catch((error) => ({ error: error.message }));
+            if (turn.empty && !live.stop && !closing) turn = await arenaTurn(live, key, spec, EMPTY_AGAIN).catch((error) => ({ error: error.message }));
+            const pairs = turn.stopped ? [] : labPairs(turn.content).filter((pair) => !seen.has(pair.question.toLowerCase())).slice(0, LAB_RULES.pairs + 2);
+            if (turn.error && !pairs.length) {
+                failed = turn.error;
+                misses += 1;
+            } else misses = 0;
+            pairs.forEach((pair) => seen.add(pair.question.toLowerCase()));
+            wrote += pairs.length;
+            await Lab.updateOne({ _id: lab._id }, {
+                $push: { lessons: { $each: pairs.map((pair, k) => ({ ...pair, from: exercise.id, held: pairs.length > 2 && k === at % pairs.length })) } },
+                $set: { 'writing.done': at + 1 }
+            });
+            labTell(lab);
+        }
+    } finally {
+        labLive.delete(lab.id);
+        const status = live.stop ? 'stopped' : wrote === 0 ? 'failed' : 'done';
+        const detail = status === 'failed' ? `The helper wrote no lessons that could be read. ${failed || 'Try another helper model.'}` : misses >= 2 ? `It stopped early: ${failed}` : null;
+        await Lab.updateOne({ _id: lab._id }, { $set: { 'writing.status': status, 'writing.detail': detail } }).catch(() => {});
+        await Chat.deleteMany({ service: SERVICE, owner: lab.owner, arena: lab._id }).catch(() => {});
+        labTell(lab);
+        if (status !== 'stopped') getNotificationService().notify(lab.owner, status === 'done' ? 'lab:written' : 'lab:failed', status === 'done'
+            ? { level: 'success', title: 'Lessons written', message: `The helper wrote ${wrote} lesson cards for ${lab.name}. Read them before training.`, id: lab.id, path: '/models?tab=lab' }
+            : { level: 'error', title: 'No lessons written', message: detail, id: lab.id, path: '/models?tab=lab' });
+    }
+};
+export const writeLabLessons = asyncHandler(async (req, res) => {
+    const refuse = (status, code, message) => res.status(status).json({ success: false, code, message });
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    const exercise = LAB_EXERCISES.find((one) => one.id === req.body.from);
+    if (!exercise) return refuse(400, 'LAB_EXERCISE', 'There is no such exercise.');
+    if (exercise.soon) return refuse(409, 'LAB_EXERCISE', exercise.soon);
+    if (exercise.needs === 'book' && labPassages(lab.book?.text).length === 0) return refuse(409, 'LAB_NO_BOOK', 'Give it a book or notes first.');
+    const busy = await labBusy(lab);
+    if (busy) return refuse(409, 'LAB_BUSY', busy);
+    if (lab.lessons.length >= LAB_RULES.most) return refuse(409, 'LAB_FULL', `There are ${lab.lessons.length} lesson cards, and the most is ${LAB_RULES.most}.`);
+    const target = await namedTarget(req.user.id, lab.helper.device);
+    if (!target) return refuse(409, 'LAB_HELPER', 'The helper\'s computer or service is no longer on your account. Choose another helper.');
+    if (target.kind === 'companion' && !deviceGateway.isOnline(target.id)) return refuse(409, 'DEVICE_OFFLINE', 'The helper\'s computer is offline.');
+    lab.writing = { status: 'writing', from: exercise.id, done: 0, of: 0, detail: null };
+    await lab.save();
+    writeLab(lab, exercise).catch((error) => logger.warn('[Lab] The helper could not write', { lab: lab.id, message: error.message }));
+    await sendLab(res, lab, 202);
+});
+export const stopLabWriting = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    const live = labLive.get(lab.id);
+    if (live && lab.exam?.status !== 'running') {
+        live.stop = true;
+        await endReplies(new Set(live.chats.values()), { wait: 3000 });
+    }
+    await sendLab(res, await ownLab(req));
+});
+export const editLabLesson = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    const lesson = lab?.lessons.id(req.params.lesson);
+    if (!lesson) return res.status(404).json({ success: false, message: 'That lesson card was not found.' });
+    Object.assign(lesson, { question: req.body.question, answer: req.body.answer, edited: true });
+    await lab.save();
+    await sendLab(res, lab);
+});
+export const removeLabLesson = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    const lesson = lab?.lessons.id(req.params.lesson);
+    if (!lesson) return res.status(404).json({ success: false, message: 'That lesson card was not found.' });
+    lesson.deleteOne();
+    await lab.save();
+    await sendLab(res, lab);
+});
+
+// Training is the Train tab's own run, given the lessons that were not kept back.
+export const trainLab = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    const busy = await labBusy(lab);
+    if (busy) return res.status(409).json({ success: false, code: 'LAB_BUSY', message: busy });
+    const lessons = lab.lessons.filter((lesson) => !lesson.held).map((lesson) => JSON.stringify({ question: lesson.question, answer: lesson.answer })).join('\n');
+    // The helper may still sit in the graphics memory the training needs: idle models leave that computer first.
+    await endLoaded(String(lab.device)).catch(() => {});
+    const { status, body } = await beginTraining(req.user.id, { device: String(lab.device), base: lab.base, name: lab.name, kind: lab.kind, lessons });
+    if (status !== 202) return res.status(status).json(body);
+    Object.assign(lab, { training: body.training.id, exam: { status: 'idle', tests: [] }, result: 'none' });
+    await lab.save();
+    await sendLab(res, lab, 202);
+});
+
+// The exam: the model as it was and as it became are asked the same questions, one after the other, on their computer.
+const examLab = async (lab, job) => {
+    const live = { chats: new Map(), stop: false };
+    labLive.set(lab.id, live);
+    const items = labExamItems(lab);
+    const say = async (change) => {
+        await Lab.updateOne({ _id: lab._id }, { $set: Object.fromEntries(Object.entries(change).map(([key, value]) => [`exam.${key}`, value])) }).catch(() => {});
+        labTell(lab);
+    };
+    try {
+        const target = await namedTarget(lab.owner, lab.device);
+        if (!target || !deviceGateway.isOnline(target.id)) throw new Error('The computer that holds the model is offline.');
+        const right = await deviceScope.run(target, async () => {
+            const ollama = await getOllama();
+            const settings = await getSettings();
+            const names = ((await ollama.list()).models || []).map((model) => model.name);
+            const have = (name) => names.includes(name) || names.includes(`${name}:latest`);
+            if (!have(lab.model)) throw new Error(`${lab.model} is no longer on that computer, so there is nothing to compare with.`);
+            if (!have(lab.name)) throw new Error(`${lab.name} is no longer on that computer.`);
+            const counts = { before: {}, after: {} };
+            let asked = 0;
+            for (const [side, model] of [['before', lab.model], ['after', lab.name]]) {
+                const facts = await modelFacts(ollama, model).catch(() => null);
+                for (const item of items) {
+                    if (live.stop || closing) throw new Error('It was stopped.');
+                    const asking = queue.add({
+                        userId: String(lab.owner), lane: currentLane(), priority: 'background',
+                        run: () => ollama.chat({
+                            model, messages: [{ role: 'user', content: item.ask }], stream: false, ...(facts?.capabilities?.includes('thinking') ? { think: false } : {}),
+                            options: { temperature: 0, seed: 6, num_predict: item.most, num_ctx: 4096 }, keep_alive: `${settings.keepAliveMinutes}m`
+                        })
+                    });
+                    const reply = String((await asking.done)?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+                    counts[side][item.test] = (counts[side][item.test] || 0) + (item.right(reply) ? 1 : 0);
+                    asked += 1;
+                    if (asked % 3 === 0 || asked === items.length * 2) await say({ percent: Math.round((asked * 100) / (items.length * 2)), stage: side === 'before' ? `Asking ${lab.model}, as it was` : `Asking ${lab.name}, as it became` });
+                }
+            }
+            return counts;
+        });
+        const of = (id) => items.filter((item) => item.test === id).length;
+        const percent = (count, total) => (total ? Math.round((count * 100) / total) : 0);
+        const tests = LAB_TESTS.map((test) => (test.id === 'lessons'
+            ? { ...test, of: job.after?.of || 0, right: { before: job.before?.recalled || 0, after: job.after?.recalled || 0 }, before: percent(job.before?.recalled, job.before?.of), after: percent(job.after?.recalled, job.after?.of) }
+            : { ...test, of: of(test.id), right: { before: right.before[test.id] || 0, after: right.after[test.id] || 0 }, before: percent(right.before[test.id], of(test.id)), after: percent(right.after[test.id], of(test.id)) }))
+            .filter((test) => test.of > 0);
+        await say({ status: 'done', stage: null, percent: 100, detail: null, tests });
+        getNotificationService().notify(lab.owner, 'lab:examined', { level: 'success', title: 'Exam finished', message: `${lab.name} sat its exam, before and after.`, id: lab.id, path: '/models?tab=lab' });
+    } catch (error) {
+        await say({ status: 'failed', stage: null, detail: clip(error instanceof OllamaError || error?.code ? mapOllamaError(error).message || error.message : error.message, 300) });
+    } finally {
+        labLive.delete(lab.id);
+        labTell(lab);
+    }
+};
+export const examineLab = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    const busy = await labBusy(lab);
+    if (busy) return res.status(409).json({ success: false, code: 'LAB_BUSY', message: busy });
+    const job = await labJob(lab);
+    if (!job || job.status !== 'done') return res.status(409).json({ success: false, code: 'LAB_NOT_TRAINED', message: 'Train the model first: the exam compares it with what it was.' });
+    if (lab.result === 'thrown') return res.status(409).json({ success: false, code: 'LAB_NOT_TRAINED', message: 'That model was thrown away. Train again to examine it.' });
+    lab.exam = { status: 'running', stage: 'Getting ready', percent: 0, detail: null, tests: [] };
+    await lab.save();
+    examLab(lab, job).catch((error) => logger.warn('[Lab] The exam could not run', { lab: lab.id, message: error.message }));
+    await sendLab(res, lab, 202);
+});
+// Keep the trained model, or throw it away: it is then removed from the computer it was made on, and only there.
+export const decideLab = asyncHandler(async (req, res) => {
+    const lab = await ownLab(req);
+    if (!lab) return res.status(404).json({ success: false, message: 'That Lab project was not found.' });
+    const job = await labJob(lab);
+    if (!job || job.status !== 'done') return res.status(409).json({ success: false, code: 'LAB_NOT_TRAINED', message: 'There is no trained model to decide about yet.' });
+    const busy = await labBusy(lab);
+    if (busy) return res.status(409).json({ success: false, code: 'LAB_BUSY', message: busy });
+    if (!req.body.keep) {
+        const target = await namedTarget(req.user.id, lab.device);
+        if (!target || !deviceGateway.isOnline(target.id)) return res.status(409).json({ success: false, code: 'DEVICE_OFFLINE', message: 'The computer that holds the model is offline, so it cannot be removed now.' });
+        try {
+            await deviceScope.run(target, async () => {
+                const ollama = await getOllama();
+                await endReplies(repliesOn(target.id, lab.name), { wait: 3000 });
+                const loaded = ((await ollama.running().catch(() => null))?.models || []).some((model) => [lab.name, `${lab.name}:latest`].includes(model.name));
+                if (loaded) await ollama.unload(lab.name).catch(() => {});
+                await ollama.remove(lab.name);
+            });
+        } catch (error) {
+            if (mapOllamaError(error).code !== 'MODEL_NOT_FOUND') return sendOllamaError(res, error);
+        }
+    }
+    lab.result = req.body.keep ? 'kept' : 'thrown';
+    await lab.save();
+    await sendLab(res, lab);
 });

@@ -40,3 +40,7 @@ Three panels in equal columns on a wide window, two on a medium one, one on a ph
 </Container>
 ```
 A title at the left edge and a badge at the right edge, centred on the same line.
+
+### Explaining with it
+
+- Small multiples: the same small figure (a Card, a few ProgressBars) repeated once per case in a grid, so cases compare at a glance.

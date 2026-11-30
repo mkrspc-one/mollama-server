@@ -20,3 +20,8 @@ Clicking a line highlights it and does nothing else. Keep to six levels deep: be
 </TreeView>
 ```
 Shows "README.md" and a closed "src" folder; opening src shows its two files.
+
+### Explaining with it
+
+- For parts within parts: folders, a body's systems, a budget broken down. Each label names the part and, briefly, what it is for ("src – the app's code").
+- Only the levels the point needs; open detail is for the user to unfold.
