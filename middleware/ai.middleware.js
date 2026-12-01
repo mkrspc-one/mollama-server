@@ -85,6 +85,11 @@ const ERROR_TABLE = {
         message: 'The model tried to use a function but wrote the request so that it could not be read.',
         action: 'Ask again. If it keeps happening, pick a model that is better with tools.'
     },
+    NOTHING_WRITTEN: {
+        status: 502,
+        message: 'The model wrote nothing, even when asked a second time.',
+        action: 'Ask again, or pick another model: some answer with nothing when a request does not suit them.'
+    },
     TOO_LONG: {
         status: 422,
         message: 'This message is too long for this model, even with the earlier messages compressed.',

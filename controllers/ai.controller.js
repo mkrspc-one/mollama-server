@@ -3009,6 +3009,8 @@ const CARRY_ON = 'You ran out of room in the middle of your reply. Go on from ex
 // replies from six models; call text shown to the person from seven).
 export const DRAW_ASKED = /\b(?:diagram|flow ?chart|mind ?map|org(?:ani[sz]ation(?:al)?)? chart|tree view|as a tree|(?:folder|directory|file) (?:tree|structure))/i;
 const DRAW_IT = 'The user asked for a drawing, and your reply did not draw one. Write your answer again with the drawing in it as a component block (a Flow for steps or a process, a TreeView for a tree, Data for a table), read its page with open_component if you need to, and keep your words short around it. Not text art, Mermaid or a file to save.';
+// Nothing a person could read: Mistral Nemo sometimes answers with a lone zero-width space.
+export const blankText = (text) => !String(text ?? '').replace(/[\s\u200b-\u200f\u2060\ufeff]/g, '');
 const EMPTY_REPLY = 'Your reply was empty: nothing reached the user. Write your answer now, in the reply itself.';
 const CALL_AS_TEXT = 'Your reply was a function call written as text, which could not be run, so the user saw nothing. Answer the user now in plain words. To use a function, call it; never write it out.';
 const DO_IT_NOW = 'Your reply ended by saying what you will do, without doing it. Do it now: call the function that does it (open_skill opens a skill), and do not describe the plan again.';
@@ -6603,6 +6605,40 @@ const requestOf = (chat) => [...(chat.messages || [])].reverse().find((message) 
 // The skills turned on in a chat that match its newest request, worked out once per reply and read wherever the prompt
 // and the functions are built. Absent when search is off or nothing could be searched.
 const chatMatches = new WeakMap();
+// The skill this reply's request fits far better than the library at large (twice the search's bar), when it has not
+// been opened in the chat before: the one a reply is sent back to open.
+export const strongSkill = (chat) => {
+    const top = [...(chatMatches.get(chat)?.skills.values() || [])][0];
+    if (!top || !(top.lift >= SEARCH_RULES.lift * 2 || top.words >= SEARCH_RULES.words * 2)) return null;
+    const opened = (chat.messages || []).some((message) => (message.steps || []).some((step) => step.tool === SKILL_STEP && String(step.input || '').startsWith(top.skill.name)));
+    return opened ? null : top.skill;
+};
+// A hard sum written in a request (a number of four digits or more, with operators in signs or words), worked out the
+// way the calculator works it out: a reply that skipped the calculator and lacks the exact result is sent back once.
+export const sumIn = (text) => {
+    const plain = String(text ?? '').replace(/(\d)[, ](?=\d{3}\b)/g, '$1').replace(/[×✕]/g, '*').replace(/÷/g, '/')
+        .replace(/\b(?:multiplied by|times)\b/gi, '*').replace(/\bdivided by\b/gi, '/').replace(/\bminus\b/gi, '-').replace(/\bplus\b/gi, '+');
+    const found = (plain.match(/\(?\d+(?:\.\d+)?\)?(?:(?:\s+[-+]\s*|\s*[-+]\s+|\s*[*/^]\s*)\(?\d+(?:\.\d+)?\)?)+/g) || []).filter((one) => /\d{4}/.test(one)).sort((a, b) => b.length - a.length)[0];
+    if (!found) return null;
+    try {
+        const value = Function(`"use strict"; return (${found.replace(/\^/g, '**')});`)();
+        return Number.isSafeInteger(value) ? { expression: found.trim(), value } : null;
+    } catch {
+        return null;
+    }
+};
+// The words of a reply outside its blocks; under SHORT_WORDS a trailing block of only buttons is taken off.
+const SHORT_WORDS = 150;
+export const dropShortOffers = (text) => {
+    const content = String(text ?? '');
+    const tail = content.match(/\n*```component[^\n]*\n\s*<ButtonGroup\b[^>]*>(?:\s*<Button\b[^>]*>[^<]*<\/Button>)+\s*<\/ButtonGroup>\s*```\s*$/);
+    if (!tail) return content;
+    const words = content.slice(0, tail.index).replace(/```[\s\S]*?(```|$)/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+    return words > 0 && words < SHORT_WORDS ? content.slice(0, tail.index).trimEnd() : content;
+};
+const hasNumber = (text, value) => String(text ?? '').replace(/(\d)[,.\s' ](?=\d{3}\b)/g, '$1').includes(String(value));
+const CHECK_SUM = 'Check this arithmetic with the calculator function before you answer: work it out there and give the exact result it returns. Do not mention this note.';
+const openIt = (name) => `The ${name} skill is on and fits this request, and your reply did not use it. Open it with open_skill, work by it, and write your answer again. Do not mention this note.`;
 const matchChat = async (chat) => {
     chatMatches.delete(chat);
     if (!searchOn) return null;
@@ -7369,6 +7405,19 @@ export const componentFaults = (text) => {
     // When every fault is a wrong value, the fault itself says which values there are, and that is all the model needs.
     return { faults: kept, used: [...used], valuesOnly: kept.length > 0 && kept.every((fault) => wrongValues.has(fault)) };
 };
+// An attribute given a value it does not take is dropped, so the component draws with its own default: round 2 of
+// Stage 6B found models writing borderColor="neutral" or color="gray" again after being told the values once.
+export const mendValues = (text) => String(text ?? '').replace(/```component[^\n]*\n[\s\S]*?(?:```|$)/g, (block) => block.replace(/<([A-Za-z][\w]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g, (tag, given, inside) => {
+    const name = Object.keys(COMPONENT_RULES).find((one) => one.toLowerCase() === given.toLowerCase());
+    if (!name || !COMPONENT_VALUES[name]) return tag;
+    const kept = inside.replace(/\s+([A-Za-z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g, (pair, attribute, double, single) => {
+        const rule = COMPONENT_VALUES[name][attribute];
+        const value = String(double ?? single ?? '').trim();
+        if (!rule || !value || (COMPONENT_RULES[name] || []).includes(attribute)) return pair;
+        return (rule.values && !rule.values.includes(value)) || (rule.number && !Number.isFinite(Number(value))) ? '' : pair;
+    });
+    return `<${given}${kept}>`;
+}));
 const CHECK_STEP = 'Drawing check';
 // The pages sent with a correction are kept to a size a small model still has room for.
 const CORRECTION_PAGE_CHARS = 9000;
@@ -8076,6 +8125,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         let correcting = false;
         let firstTry = null;
         let emptyAsked = false;
+        let skillAsked = false;
         let junkAsked = false;
         let lastWords = '';
         let reasked = false;
@@ -8460,6 +8510,18 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     continue;
                 }
                 // What the model drew is checked once, and it is given one chance to put right what cannot be drawn.
+                if (calls.length === 0 && !gone && corrected && draws && said.includes('```component')) {
+                    // What is still a wrong value after the one correction is dropped, so the rest draws.
+                    const check = componentFaults(said);
+                    if (check.faults.length > 0) {
+                        const mended = mendValues(said);
+                        if (mended !== said) {
+                            reply.content = reply.content.slice(0, reply.content.length - said.length) + mended;
+                            said = mended;
+                            write({ type: 'replace', text: reply.content });
+                        }
+                    }
+                }
                 if (calls.length === 0 && !gone && !corrected && draws) {
                     const check = componentFaults(said);
                     if (check.faults.length > 0) {
@@ -8490,13 +8552,47 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     messages.push({ role: 'assistant', content: said }, { role: 'user', content: DRAW_IT });
                     continue;
                 }
+                // A skill that fits very strongly and was never opened: the reply is sent back once to open it (round 2 of
+                // Stage 6B: phi4, deepseek-r1, granite3.3, gemma3 and mistral-nemo wrote a cold email or a week plan from
+                // nothing with the skill for it on). Twice the search's own bar, so a loose match never costs a second try.
+                const fits = calls.length === 0 && !gone && !corrected && !skillAsked && said.trim() && functions.some((tool) => tool.function?.name === 'open_skill')
+                    && !reply.steps.some((step) => step.tool === SKILL_STEP) ? strongSkill(chat) : null;
+                if (fits) {
+                    skillAsked = true;
+                    corrected = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: CHECK_STEP, input: `${fits.name} fits and was not opened`, failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: CHECK_STEP, input: `${fits.name} fits and was not opened` });
+                    write({ type: 'note', text: `Asking it to use ${fits.name}…` });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: openIt(fits.name) });
+                    continue;
+                }
+                // A hard sum answered from memory with a wrong figure (round 2: gemma3, phi4, gpt-oss, granite3.3 and
+                // deepseek-r1 skipped the calculator and got 48,317 × 9,264 − 1,000,003 wrong) is sent back once.
+                const sum = calls.length === 0 && !gone && !corrected && said.trim() && functions.some((tool) => tool.function?.name === 'calculator')
+                    && !reply.steps.some((step) => step.tool === 'Calculator') ? sumIn(prompt.filter((message) => message.role === 'user').at(-1)?.content) : null;
+                if (sum && !hasNumber(reply.content, sum.value)) {
+                    corrected = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: CHECK_STEP, input: 'A sum was answered without the calculator', failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: CHECK_STEP, input: 'A sum was answered without the calculator' });
+                    write({ type: 'note', text: 'Asking it to check the sum…' });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: CHECK_SUM });
+                    continue;
+                }
                 // A second attempt that says nothing is no improvement: the first is put back, faults and all.
                 if (calls.length === 0 && !gone && firstTry !== null && !said.trim()) {
                     reply.content += firstTry;
                     write({ type: 'note', text: '' });
                     write({ type: 'token', text: firstTry });
                 }
-                if (calls.length === 0 && !gone && !emptyAsked && !reply.content.trim()) {
+                if (calls.length === 0 && !gone && !emptyAsked && blankText(reply.content)) {
                     emptyAsked = true;
                     correcting = true;
                     messages.push({ role: 'user', content: EMPTY_REPLY });
@@ -8656,6 +8752,14 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         reply.stopped = false;
         reply.errorCode = live.ended.code;
         reply.errorDetail = live.ended.detail;
+    }
+    // A short answer ends when answered: next-step buttons tacked onto one are taken off (round 2 of Stage 6B: 63 of
+    // 631 short replies ended with them). A question asked with ask_user keeps its buttons.
+    if (!reply.steps.some((step) => step.tool === ASK_STEP)) reply.content = dropShortOffers(reply.content);
+    // A reply that wrote nothing at all says so, rather than leaving no message behind.
+    if (blankText(reply.content) && !reply.errorCode && !reply.stopped && reply.stats?.requests) {
+        reply.content = '';
+        reply.errorCode = 'NOTHING_WRITTEN';
     }
     if (reply.content || reply.errorCode) {
         chat.messages.push({ role: 'assistant', model: chat.model, ...reply });
