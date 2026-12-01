@@ -3192,10 +3192,25 @@ export const readTextCalls = (text, tools) => {
         if (!read) break;
         const value = read.value;
         const one = value && typeof value === 'object' ? (value.function && typeof value.function === 'object' ? value.function : value) : null;
-        const name = one && (one.name ?? one.tool ?? one.tool_name ?? one.function_name ?? (typeof one.function === 'string' ? one.function : undefined));
+        let name = one && (one.name ?? one.tool ?? one.tool_name ?? one.function_name ?? (typeof one.function === 'string' ? one.function : undefined));
+        let args = one && (one.arguments ?? one.parameters ?? one.args ?? one.input ?? one.tool_input ?? one.properties);
+        // phi4-mini: {"type": "ask_user", "question": ...}, the function in "type" and its input beside it.
+        if (one && typeof name !== 'string' && typeof one.type === 'string' && known.has(one.type)) {
+            const { type, ...rest } = one;
+            name = type;
+            args = rest;
+        }
+        // A skill's name written as a function ({"name": "Rich Markdown First", ...}) means opening that skill.
+        if (typeof name === 'string' && !known.has(name.trim()) && known.has('open_skill')) {
+            const skill = SKILLS.find((entry) => entry.id === name.trim() || entry.name.toLowerCase() === name.trim().toLowerCase());
+            if (skill) {
+                name = 'open_skill';
+                args = { skill: skill.name };
+            }
+        }
         if (one && typeof name === 'string') {
             const before = source.slice(Math.max(0, read.start - 40), read.start);
-            add(read.start, read.end, name, one.arguments ?? one.parameters ?? one.args ?? one.input ?? one.tool_input ?? one.properties,/<tool_calls?>\s*\[?\s*$|\[TOOL_CALLS\]\s*\[?\s*$|<\|(?:python_tag|tool_call)\|>\s*\[?\s*$/i.test(before));
+            add(read.start, read.end, name, args, /<tool_calls?>\s*\[?\s*$|\[TOOL_CALLS\]\s*\[?\s*$|<\|(?:python_tag|tool_call)\|>\s*\[?\s*$/i.test(before));
         }
         at = read.end - 1;
     }
@@ -3230,6 +3245,7 @@ export const writtenToolCalls = (text) => readTextCalls(text, SEARCH_TOOLS);
 // Call-shaped text no offered function could be made of (a function that does not exist, input that does not fit, a
 // family's bare marks) is kept out of what the person sees. Code blocks are left as they are.
 const CALL_JUNK = /\[\/?TOOL_CALLS\]|\[CALL_ID\]\w*|<\|python_tag\|>|<\/?(?:tool_calls?|function_calls?)>|<([a-z]+_[a-z_]+)\b[^<>]*\/?>(?:[^<]*<\/\1\s*>)?|<\/[a-z]+_[a-z_]+\s*>/g;
+const OWN_FUNCTION_NAMES = /^(?:ask_user|open_skill|find_skill|open_skill_file|open_component|save_note|calculator|date_time|web_search|read_web_page|run_program|change_program|compress_context|find_earlier|save_to_files|list_my_files|read_my_file|find_in_my_files|index_my_folder)$/;
 export const callResidue = (text) => {
     const source = String(text ?? '');
     const parts = source.split(/(```[\s\S]*?(?:```|$))/);
@@ -3247,10 +3263,28 @@ export const callResidue = (text) => {
             const named = value && typeof value === 'object' && (value.function?.name ?? value.name ?? value.tool_name);
             // A call whose JSON does not parse (a small model's stray escapes) is known by how it begins.
             const broken = read && value === undefined && /^\{\s*"(?:name|function)"\s*:\s*"[\w .-]{2,64}"\s*,\s*"(?:arguments|parameters|properties|args|input)"\s*:/.test(out.slice(read.start, read.start + 120));
-            if (broken || (typeof named === 'string' && /^[\w.-]{2,64}$/.test(named) && ['arguments', 'parameters', 'properties', 'args', 'input', 'function'].some((key) => key in value))) out = out.slice(0, read.start) + out.slice(read.end);
+            // A name may be a skill's, with spaces ("Rich Markdown First").
+            const asCall = typeof named === 'string' && /^[\w .-]{2,64}$/.test(named) && ['arguments', 'parameters', 'properties', 'args', 'input', 'function'].some((key) => key in value);
+            // phi4-mini's {"type": "ask_user", "question": ...}: a function's name in "type", beside its input.
+            const typedCall = value && typeof value === 'object' && !Array.isArray(value) && typeof value.type === 'string' && OWN_FUNCTION_NAMES.test(value.type) && Object.keys(value).length > 1;
+            // A bare {"name": "improve"} with nothing else on its line is a call too; one inside a sentence is not.
+            const alone = (from, to) => /(^|\n)[ \t[,;]*$/.test(out.slice(0, from)) && /^[ \t\],;]*(\n|$)/.test(out.slice(to));
+            const bareName = value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && typeof value.name === 'string' && /^[\w .-]{2,64}$/.test(value.name) && alone(read.start, read.end);
+            if (broken || asCall || typedCall || bareName) out = `${out.slice(0, read.start)}\u0000${out.slice(read.end)}`;
         }
-        // The list that held the calls goes with them.
-        return out === part ? out : out.replace(/^[ \t]*[[\],]+[ \t]*$/gm, '');
+        if (out === part) return out;
+        // A line that held a call loses the rest of its JSON too (phi4-mini puts a call's choices in an object of their
+        // own beside it) when nothing but JSON and brackets is left there; then the list or stray marks go.
+        return out.split('\n').map((line) => {
+            if (!line.includes('\u0000')) return line;
+            let rest = line;
+            for (let at = rest.length - 1; at >= 0; at -= 1) {
+                if (rest[at] !== '{') continue;
+                const read = jsonAt(rest, at);
+                if (read) rest = rest.slice(0, read.start) + rest.slice(read.end);
+            }
+            return /^[\s\u0000[\],;{}]*$/.test(rest) ? '' : line.replace(/\u0000/g, '');
+        }).join('\n').replace(/\u0000/g, '').replace(/^[ \t]*[[\],;{}]+[ \t]*$/gm, '');
     }).join('');
     if (cleaned === source) return { text: source, removed: false };
     return { text: cleaned.replace(/\n{3,}/g, '\n\n').trim(), removed: true };
