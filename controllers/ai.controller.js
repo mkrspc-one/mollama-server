@@ -38,7 +38,8 @@ const SAMPLE = { full: 6, mixed: 3, large: 3 };
 const POPULAR_MODELS = 40;
 const PICK_ORDER = { fast: 0, balanced: 1, best: 2, code: 3, reasoning: 3 };
 const CLOUD_FIT = { verdict: 'cloud', label: 'Cloud only', fits: false, memoryNeededMb: 0, tokensPerSecond: null };
-const SIZE_WORD = /^\d+(\.\d+)?[bm]$/;
+// A size: 7b, 135m, or Gemma's effective sizes (e4b).
+const SIZE_WORD = /^e?\d+(\.\d+)?[bm]$/;
 const squash = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '');
 const closeTo = (a, b, most) => {
     if (Math.abs(a.length - b.length) > most) return false;
@@ -95,9 +96,16 @@ const hubPage = async (address) => {
     if (hubPages.size > 100) hubPages.delete(hubPages.keys().next().value);
     return page;
 };
+// A speculative-decoding helper (Gemma's `-assistant`, MTP or draft heads) or a model split into layers cannot chat on
+// its own, so it is left out. Hugging Face counts the parameters of one file, which for some copies is an adapter or a
+// helper: when the name says a size (E4B, 8B) and the count is under a third of it, the name's size is taken.
+const HUB_HELPER = /(^|[-_.])(mtp|draft|eagle\d*|layers)([-_.]|$)/i;
 export const hubEntry = (model) => {
-    const total = Number(model?.gguf?.total);
+    let total = Number(model?.gguf?.total);
     if (!model?.id || model.gated || model.private || !(total > 0)) return null;
+    if (/-assistant$/.test(String(model.gguf.architecture || '')) || HUB_HELPER.test(String(model.id).split('/').pop())) return null;
+    const named = Number(String(model.id).split('/').pop().match(/(?:^|[-_.])e?(\d+(?:\.\d+)?)b(?=$|[-_.])/i)?.[1]) * 1e9;
+    if (named > 0 && total < named / 3) total = named;
     const parameters = Math.round(total / 1e8) / 10;
     const name = String(model.id).split('/').pop().replace(/[-_.]?gguf$/i, '');
     const words = String(model.id).toLowerCase();
@@ -223,7 +231,7 @@ const liveCatalogue = async (query, hardware, { picks = true, downloadable = fal
         })
         : { entries: [], more: false };
     const hubShown = hub.entries
-        .filter((entry) => sizes.length === 0 || sizes.includes(`${Math.round(entry.parameters)}b`))
+        .filter((entry) => sizes.length === 0 || sizes.some((size) => size === `${Math.round(entry.parameters)}b` || new RegExp(`(^|[-_.])${size.replace('.', '\\.')}($|[-_.])`, 'i').test(entry.name)))
         .filter((entry) => !purpose || entry.goodFor.includes(purpose))
         .filter((entry) => can.every((ability) => entry.capabilities.includes(ability)));
 
