@@ -11036,6 +11036,9 @@ export const readFlowText = (text) => {
 const arenaStepName = (label, id) => (String(label || '').split('\n').map((line) => line.replace(/[*_#`>~]/g, '').trim()).find(Boolean) || id).slice(0, 120);
 // The steps of a plan, the connectors between them (whether one is a review link, how many times work may be sent back
 // along it, what passes) and its groups with their limits: models at once, a computer every step runs on, minutes.
+// What a step may do when its computer goes offline, besides failing: move (another computer with the same model),
+// model (another of the person's models that fits), cloud (the closest Cloud model, paid from credit), wait.
+const ARENA_OFFLINE = ['move', 'model', 'cloud', 'wait'];
 export const arenaPlan = (text) => {
     const { nodes, edges, groups, parent } = readFlowText(text);
     const groupList = groups.map((group) => ({ id: group.id, name: arenaStepName(group.label, group.id), most: arenaWhole(group.most, 1, 20), computer: group.computer || null, minutes: arenaWhole(group.minutes, 1, 1440) }));
@@ -11062,7 +11065,7 @@ export const arenaPlan = (text) => {
             language: acts === 'program' ? (ARENA_LANGUAGES.includes(node.language) ? node.language : 'python') : null,
             code: acts === 'program' ? String(node.code || '') : null,
             minutes: acts === 'program' ? arenaWhole(node.minutes, 1, 30) || ARENA_RULES.programMinutes : null,
-            offline: ['move', 'wait'].includes(node.offline) ? node.offline : null,
+            offline: ARENA_OFFLINE.includes(node.offline) ? node.offline : null,
             wait: arenaWhole(node.wait, 1, 1440),
             after: [...new Set(edges.filter((edge) => edge.target === node.id).map((edge) => edge.source))]
         };
@@ -11354,30 +11357,86 @@ const arenaBeside = (live, key, lane, model, start) => {
     });
 };
 
-// Another of the person's own computers that holds a step's model and can run it; never a rented one.
+// A rented computer takes a step only while it runs with time to spare: it is paid by the minute either way, but one
+// about to end would cut the step off.
+const ARENA_RENTAL_SPARE_MS = 10 * 60 * 1000;
+export const arenaRentalReady = async (device) => {
+    if (!device.rental) return true;
+    const rental = await Rental.findOne({ _id: device.rental, service: SERVICE }).select('state readyAt minutes').lean().catch(() => null);
+    if (rental?.state !== 'running') return false;
+    return !rental.readyAt || new Date(rental.readyAt).getTime() + rental.minutes * 60000 - Date.now() > ARENA_RENTAL_SPARE_MS;
+};
+const arenaUsable = async (devices) => {
+    const usable = [];
+    for (const device of devices.filter((one) => !one.paused && isOnline(one))) if (await arenaRentalReady(device)) usable.push(device);
+    return usable;
+};
+// Another of the person's own computers, rented ones too, that holds a step's model and can run it.
 const arenaOtherComputer = async (live, step) => {
     const devices = await Device.find({ service: SERVICE, _id: { $ne: step.device }, $or: [{ kind: 'companion', registeredBy: live.run.owner }, ...(localEnabled() ? [{ kind: 'local', hostname: os.hostname() }] : [])] });
-    for (const device of devices.filter((one) => !one.rental && !one.paused && isOnline(one))) {
+    for (const device of await arenaUsable(devices)) {
         const models = await deviceScope.run(targetOf(device), async () => (await getOllama()).list()).then((found) => found.models || [], () => []);
         const held = models.find((model) => model.name === step.model);
         if (held && fitModel({ sizeMb: (held.size || 0) / MB, parameters: 0 }, effectiveHardware(device)).fits) return { id: device.id, name: shownName(device) };
     }
     return null;
 };
-// A step whose computer went offline does what the step says: it moves to another computer that has the same model and
-// room for it, or waits for its computer to come back for the minutes it gives. Returns why it fails when neither is done.
+// Another of the person's own models on an online computer of theirs (a rented one too), with room for it: the same
+// model first, then one of its family, then one already in the plan, then the larger.
+const arenaOtherModel = async (live, step) => {
+    const devices = await Device.find({ service: SERVICE, _id: { $ne: step.device }, $or: [{ kind: 'companion', registeredBy: live.run.owner }, ...(localEnabled() ? [{ kind: 'local', hostname: os.hostname() }] : [])] });
+    const planned = new Set(live.run.steps.map((one) => one.model).filter(Boolean));
+    const found = [];
+    for (const device of await arenaUsable(devices)) {
+        const models = await deviceScope.run(targetOf(device), async () => (await getOllama()).list()).then((listed) => listed.models || [], () => []);
+        for (const model of models.filter((one) => !embedsOnly(one))) {
+            const sizeMb = (model.size || 0) / MB;
+            if (!fitModel({ sizeMb, parameters: 0 }, effectiveHardware(device)).fits) continue;
+            const score = (model.name === step.model ? 8 : 0) + (modelFamily(model.name) === modelFamily(step.model) ? 4 : 0) + (planned.has(model.name) ? 2 : 0);
+            found.push({ id: device.id, name: shownName(device), model: model.name, score, sizeMb });
+        }
+    }
+    return found.sort((a, b) => b.score - a.score || b.sizeMb - a.sizeMb || a.model.localeCompare(b.model))[0] || null;
+};
+// The Cloud model a step moves to: the one of its own family, else the least costly that can use tools when the step
+// has tools.
+export const arenaCloudChoice = (step, models) => {
+    const usable = models.filter((one) => !(step.tools || []).length || one.tools !== false);
+    const price = (one) => (one.costIn ?? 1e6) + (one.costOut ?? 1e6);
+    return cloudMatch(step.model, usable) || [...usable].sort((a, b) => price(a) - price(b) || a.name.localeCompare(b.name))[0] || null;
+};
+// Cloud, when it is on for the person and the credit left lets it answer; the step is then paid from their credit.
+const arenaCloudMove = async (live, step) => {
+    if (!cloudOn()) return null;
+    const cloud = await Provider.findOne({ service: SERVICE, owner: live.run.owner, kind: CLOUD_SERVICE.id, off: { $ne: true } });
+    if (!cloud?.models?.length) return null;
+    const { balance } = await balanceOf(live.run.owner);
+    if (balance - Math.ceil(cloud.owed || 0) < CLOUD_RULES.least) return null;
+    const model = arenaCloudChoice(step, cloud.models);
+    return model ? { id: String(cloud._id), name: 'Cloud', model: model.name, title: model.title || model.name } : null;
+};
+const ARENA_MOVES = {
+    move: { find: arenaOtherComputer, none: (step) => `No other computer of yours has ${step.model} and room for it.` },
+    model: { find: arenaOtherModel, none: () => 'No other computer of yours is online with a model that fits.' },
+    cloud: { find: arenaCloudMove, none: () => 'Cloud is not on for you, or the credit left is too low.' }
+};
+// A step whose computer went offline does what the step says: it moves (to another computer with the same model, to
+// another of the person's models, or to Cloud), or waits for its computer to come back for the minutes it gives, and a
+// move with nowhere to go waits as long as the step says. Returns why it fails when neither is done.
 const arenaOffline = async (live, step, said) => {
     const name = await arenaDeviceName(step.device);
     const minutes = step.wait || (step.offline === 'wait' ? ARENA_RULES.waitMinutes : 0);
-    if (step.offline === 'move') {
-        const other = await arenaOtherComputer(live, step).catch(() => null);
+    const move = ARENA_MOVES[step.offline];
+    if (move) {
+        const other = await move.find(live, step).catch(() => null);
         if (other) {
-            arenaLog(step, 'note', 'the run', `${name} went offline, so this step moved to ${other.name}.`);
-            await Chat.updateMany({ _id: { $in: step.chatIds || [] }, service: SERVICE }, { $set: { device: other.id } }).catch(() => {});
-            Object.assign(step, { device: other.id, state: 'waiting', tries: step.tries - 1, offlineSince: null, held: null });
+            const where = step.offline === 'cloud' ? `${other.title} on Cloud, paid from your credit` : other.model && other.model !== step.model ? `${other.model} on ${other.name}` : other.name;
+            arenaLog(step, 'note', 'the run', `${name} went offline, so this step moved to ${where}.`);
+            await Chat.updateMany({ _id: { $in: step.chatIds || [] }, service: SERVICE }, { $set: { device: other.id, ...(other.model ? { model: other.model } : {}) } }).catch(() => {});
+            Object.assign(step, { device: other.id, ...(other.model ? { model: other.model } : {}), state: 'waiting', tries: step.tries - 1, offlineSince: null, held: null });
             return null;
         }
-        if (!minutes) return `${said} No other computer of yours has ${step.model} and room for it.`;
+        if (!minutes) return `${said} ${move.none(step)}`;
     }
     step.offlineSince ||= new Date();
     const until = new Date(new Date(step.offlineSince).getTime() + minutes * ARENA_RULES.minuteMs);
@@ -11400,8 +11459,8 @@ const arenaFallback = async (live, step) => {
     let own = 0;
     for (const [id, planned] of places) {
         const device = mongoose.isValidObjectId(id) ? await Device.findOne({ _id: id, service: SERVICE }) : null;
-        const theirs = device && (device.kind === 'local' ? localEnabled() : device.kind === 'companion' && String(device.registeredBy) === String(live.run.owner) && !device.rental);
-        if (!theirs || device.paused || !isOnline(device)) continue;
+        const theirs = device && (device.kind === 'local' ? localEnabled() : device.kind === 'companion' && String(device.registeredBy) === String(live.run.owner));
+        if (!theirs || device.paused || !isOnline(device) || !(await arenaRentalReady(device))) continue;
         const models = await deviceScope.run(targetOf(device), async () => (await getOllama()).list()).then((found) => found.models || [], () => []);
         for (const model of models.filter((one) => !embedsOnly(one) && (planned.has(one.name) || id === step.device))) {
             const sizeMb = (model.size || 0) / MB;
