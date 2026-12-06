@@ -3679,8 +3679,8 @@ const SKILL_STEP = 'Skill';
 // The page a skill says to read before anything is built with it, given with the skill when it fits: a small model opens
 // the skill and goes straight to building. One too long for the room is named instead.
 const FIRST_PAGES = {
-    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }],
-    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }],
+    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { file: 'examples/spring-button.js' }],
+    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/README.md' }, { file: 'examples/bracket.py' }],
     'cadsmith-make-mechanism': [{ file: 'references/mech-api.md' }],
     'anatomy-anatomy': [{ file: 'examples/dial-indicator/build.mjs' }]
 };
@@ -3697,7 +3697,9 @@ const firstPages = (skill, capacity, kept) => {
             continue;
         }
         kept?.set(key, until ? true : 'given');
-        lines.push(`${file}:\n\n${text}`);
+        // A worked example is a whole file that passes the skill's checks: the model starts from it and changes what differs.
+        const example = /^examples\/[^/]+\.(js|mjs|py)$/.test(file);
+        lines.push(`${file}${example ? ' (a complete example that passes every check: start from it and change only what your request needs)' : ''}:\n\n${text}`);
     }
     return lines.length > 0 ? `\n\nREAD BEFORE YOU BUILD\n${lines.join('\n\n')}` : '';
 };
@@ -4315,7 +4317,7 @@ const colourFaults = (page) => {
 // Long figures and scripts may be sent in parts: what there is so far is kept, and a change adds to it.
 const PART_ADD = { type: 'string', description: 'Text put after the last line, to go on with one that is not finished' };
 const PART_UNFINISHED = { type: 'boolean', description: 'True when more is still to come, so what there is is kept and nothing is built yet' };
-const CHANGES = { type: 'array', items: { type: 'object', properties: { find: { type: 'string', description: 'Text in it, copied exactly, that occurs once' }, replace: { type: 'string', description: 'What takes its place' }, all: { type: 'boolean', description: 'True to replace every place it occurs, such as a colour' } }, required: ['find', 'replace'] }, description: 'The pieces to replace, in order' };
+const CHANGES = { type: 'array', items: { type: 'object', properties: { lines: { type: 'string', description: 'The lines to replace, such as 40-55, numbered from 1 as show and error messages number them. Easier than find.' }, find: { type: 'string', description: 'Or: text in it, copied exactly, that occurs once' }, replace: { type: 'string', description: 'What takes its place' }, all: { type: 'boolean', description: 'With find: true to replace every place it occurs, such as a colour' } }, required: ['replace'] }, description: 'The pieces to replace: each by its lines or by its find text' };
 const CAD_NAME = { type: 'string', description: 'A short file name for it without an ending, in lower case, such as bracket' };
 const CAD_SAVE = { type: 'string', description: 'The FilesystemOne folder for the files it makes. Left out, a CadSmith folder in the user\'s own folder.' };
 const CAD_BUILD = {
@@ -4880,7 +4882,10 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
     const showing = `Hairline ${name}`;
     if (faults.length > 0 && (before === 0 || broken)) {
         kept?.set('unshown', broken ? { block: `_The figure “${name}” is not shown: it did not work when it was opened._`, key: showing } : { block, key: showing });
-        return { content: [`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${kernelHelp(code)}${kernelIndex(kept)}`].join('\n'), failed: 'failed' };
+        // A figure still broken after three builds is not mended a fourth time: the model is sent back to a working
+        // example, which a small model gets right far more often than it finds the one line that fails.
+        const restart = broken && before >= 2 ? ` This is build ${before + 1} that does not work. Stop mending it: open the closest figure in examples/README.md with open_skill_file, keep its whole structure, and change only the object and its words to fit the request; then build that.` : '';
+        return { content: [`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${restart}${kernelHelp(code)}${kernelIndex(kept)}`].join('\n'), failed: 'failed' };
     }
     kept?.delete('unshown');
     show(block, showing);
@@ -6027,9 +6032,28 @@ const nearLines = (code, find) => {
     const to = Math.min(lines.length, at + Math.min(wanted.length, 6) + 1);
     return `\nThe nearest lines are ${from + 1} to ${to}:\n${lines.slice(from, to).map((line) => clip(line, 200)).join('\n')}`;
 };
-const applyChanges = (given, change) => {
+// A change may name lines instead of quoting them ("40-55", as show numbers them, from 1): small models seldom copy text
+// exactly. Line changes refer to the text as it was before the call and are made from the bottom up, so they do not
+// move each other; changes by find text come after them.
+const lineSpan = (text) => {
+    const match = String(text ?? '').match(/^\s*(\d+)\s*(?:(?:-|–|to)\s*(\d+))?\s*$/);
+    return match ? [Number(match[1]), Number(match[2] || match[1])] : null;
+};
+export const applyChanges = (given, change) => {
     let code = given;
-    const edits = (Array.isArray(change) ? change : change ? [change] : []).filter((one) => one && typeof one === 'object');
+    const all = (Array.isArray(change) ? change : change ? [change] : []).filter((one) => one && typeof one === 'object');
+    const byLines = all.map((one, at) => ({ one, at, span: one.lines !== undefined && one.lines !== null && String(one.lines).trim() ? lineSpan(one.lines) : null, named: one.lines !== undefined && one.lines !== null && String(one.lines).trim() !== '' }));
+    const rows = code.split('\n');
+    for (const { at, span, named } of byLines.filter((edit) => edit.named)) {
+        if (!span || span[0] < 1 || span[1] < span[0] || span[1] > rows.length) return { problem: `The lines of change ${at + 1} are not lines of it: give them as 40-55, from 1 to ${rows.length}.` };
+    }
+    const spans = byLines.filter((edit) => edit.span).sort((a, b) => b.span[0] - a.span[0]);
+    for (const [index, edit] of spans.entries()) {
+        if (index > 0 && edit.span[1] >= spans[index - 1].span[0]) return { problem: `Changes ${edit.at + 1} and ${spans[index - 1].at + 1} name the same lines. Give each line once.` };
+    }
+    for (const { one, span } of spans) rows.splice(span[0] - 1, span[1] - span[0] + 1, ...String(one.replace ?? '').split('\n'));
+    if (spans.length > 0) code = rows.join('\n');
+    const edits = byLines.filter((edit) => !edit.named).map((edit) => edit.one);
     for (const [at, one] of edits.entries()) {
         const find = String(one.find ?? '');
         const times = find ? code.split(find).length - 1 : 0;
@@ -6037,7 +6061,7 @@ const applyChanges = (given, change) => {
             code = code.split(find).join(String(one.replace ?? ''));
             continue;
         }
-        if (times !== 1) return { problem: times === 0 ? `The find text of change ${at + 1} is not in it. Copy it exactly; show returns its lines.${nearLines(code, find)}` : `The find text of change ${at + 1} occurs ${times} times. Give more of the lines around it, so it occurs once.` };
+        if (times !== 1) return { problem: times === 0 ? `The find text of change ${at + 1} is not in it. Copy it exactly, or give lines instead of find (such as 40-55); show returns its lines.${nearLines(code, find)}` : `The find text of change ${at + 1} occurs ${times} times. Give more of the lines around it, so it occurs once, or give lines instead of find.` };
         code = code.replace(find, () => String(one.replace ?? ''));
     }
     return { code };
@@ -6164,7 +6188,7 @@ const learnedWordy = new Set();
 export const forgetWordy = () => learnedWordy.clear();
 const functionWords = (tools) => ['FUNCTIONS', 'You can call the functions listed below. To call one, write it exactly like this and then stop; what it returns is given to you in the next message:',
     '<call name="open_skill">\n<arg name="skill">Anatomy</arg>\n</call>',
-    'What is between the arg marks is taken as it is: write code and text there without quoting or escaping. A list of changes is written as <arg name="change"><change><find>old text</find><replace>new text</replace></change></arg>; any other list or object as JSON. Never write what a function returns yourself. Do not describe a call: make it.',
+    'What is between the arg marks is taken as it is: write code and text there without quoting or escaping. A list of changes is written as <arg name="change"><change><find>old text</find><replace>new text</replace></change></arg>, or by line numbers as <change><lines>40-55</lines><replace>new text</replace></change>; any other list or object as JSON. Never write what a function returns yourself. Do not describe a call: make it.',
     ...tools.map(({ function: one }) => {
         const given = one.parameters?.properties || {};
         const needed = new Set(one.parameters?.required || []);
@@ -6172,7 +6196,7 @@ const functionWords = (tools) => ['FUNCTIONS', 'You can call the functions liste
     })].join('\n');
 const callWords = (call) => {
     const given = toolArguments(call.function?.arguments) || {};
-    const value = (name, one) => (name === 'change' && Array.isArray(one) ? one.map((part) => `<change><find>${part?.find ?? ''}</find><replace>${part?.replace ?? ''}</replace></change>`).join('\n') : typeof one === 'string' ? one : JSON.stringify(one));
+    const value = (name, one) => (name === 'change' && Array.isArray(one) ? one.map((part) => `<change>${part?.lines ? `<lines>${part.lines}</lines>` : `<find>${part?.find ?? ''}</find>`}<replace>${part?.replace ?? ''}</replace></change>`).join('\n') : typeof one === 'string' ? one : JSON.stringify(one));
     return `<call name="${call.function?.name}">\n${Object.entries(given).map(([name, one]) => `<arg name="${name}">${value(name, one)}</arg>`).join('\n')}\n</call>`;
 };
 // Where a reply in words has to stop: after its first whole call, or where the model begins to write a result itself.
@@ -6245,7 +6269,7 @@ export const readWordCalls = (text, tools, ranOut = false) => {
             const fenced = value.match(/^```[\w-]*\n([\s\S]*?)\n?```$/);
             if (fenced) value = fenced[1];
             if (!close) open = { key, value };
-            if (/<find>/i.test(value) && key === 'change') args[key] = [...value.matchAll(/<find>([\s\S]*?)<\/find>\s*<replace>([\s\S]*?)<\/replace>/gi)].map(([, find, replace]) => ({ find: find.replace(/^\r?\n|\r?\n$/g, ''), replace: replace.replace(/^\r?\n|\r?\n$/g, '') }));
+            if (/<(find|lines)>/i.test(value) && key === 'change') args[key] = [...value.matchAll(/<(find|lines)>([\s\S]*?)<\/\1>\s*<replace>([\s\S]*?)<\/replace>/gi)].map(([, kind, found, replace]) => ({ [kind.toLowerCase()]: kind.toLowerCase() === 'lines' ? found.trim() : found.replace(/^\r?\n|\r?\n$/g, ''), replace: replace.replace(/^\r?\n|\r?\n$/g, '') }));
             else if (given[key]?.type && given[key].type !== 'string') {
                 try {
                     args[key] = JSON.parse(value);
@@ -10149,7 +10173,7 @@ const REPLY_SENT_CHARS = 160000;
 const sentText = (given) => [
     typeof given?.code === 'string' && given.code,
     typeof given?.page === 'string' && given.page,
-    ...(Array.isArray(given?.change) ? given.change : []).filter((one) => one && typeof one === 'object').map((one) => `Replace:\n${one.find ?? ''}\n\nWith:\n${one.replace ?? ''}`),
+    ...(Array.isArray(given?.change) ? given.change : []).filter((one) => one && typeof one === 'object').map((one) => (one.lines ? `Replace lines ${one.lines} with:\n${one.replace ?? ''}` : `Replace:\n${one.find ?? ''}\n\nWith:\n${one.replace ?? ''}`)),
     typeof given?.add === 'string' && given.add && `Add at the end:\n${given.add}`,
     given?.show && `Show lines ${given.show}`,
     Array.isArray(given?.save) && given.save.length > 0 && `Save ${given.save.join(', ')} in ${given.save_to || 'no folder'}`
