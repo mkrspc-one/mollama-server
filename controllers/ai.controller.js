@@ -8970,7 +8970,11 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 if (calls.length === 0 && !gone && !corrected && said.trim() && !chat.arena) {
                     const asked = requestOf(chat);
                     const opened = reply.steps.filter((step) => step.tool === SKILL_STEP && !step.failed).map((step) => SKILLS.find((skill) => String(step.input).startsWith(skill.name))?.text).filter(Boolean);
-                    const copied = copiedRun(said, [...messages.filter((message) => message.role === 'system').map((message) => message.content), ...opened].join('\n'), asked);
+                    // What came from the person (the chat's memory, recalled passages, their files and notes) may be
+                    // repeated: only what the model was told counts as copied.
+                    const theirs = [chat.memory, recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat)].filter(Boolean);
+                    const told = messages.filter((message) => message.role === 'system').map((message) => theirs.reduce((text, part) => text.split(part).join(''), String(message.content ?? '')));
+                    const copied = copiedRun(said, [...told, ...opened].join('\n'), asked);
                     const bracket = !copied && placeholderIn(said, asked);
                     const language = spokenLanguage(asked);
                     const answered = spokenLanguage(said);
