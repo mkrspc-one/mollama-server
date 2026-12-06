@@ -4798,7 +4798,7 @@ export const probeFaults = (probe) => {
     if (probe.drawn < 3) return ['run: the figure draws nothing on the stage when it is opened in a browser.'];
     return probe.bad ? [`run: ${Number(probe.bad) > 1 ? `${probe.bad} things are` : 'something is'} drawn at NaN, undefined or Infinity${(probe.lost || []).length > 0 ? `: ${probe.lost.join('; ')}` : ''}.`] : [];
 };
-const cannotShow = (faults) => faults.some((fault) => /^run: the figure (fails|draws nothing)/.test(fault));
+const cannotShow = (faults) => faults.some((fault) => /^run: the figure (fails|draws nothing|cannot be read)/.test(fault));
 let hairlineWait = HAIRLINE_WAIT;
 export const setHairlineWait = (ms) => {
     hairlineWait = ms ?? HAIRLINE_WAIT;
@@ -4862,8 +4862,41 @@ export const kernelHelp = (code) => {
     }
     return lines.length > 0 ? `\n\n${lines.slice(0, 8).join('\n')}` : '';
 };
+// The names kernel.js lists in its index, which a figure takes from HL.
+const kernelNames = () => {
+    const text = skillFileText(SKILL_BY_ID.get('hairline-hairline-create'), 'kernel.js') || '';
+    const end = text.indexOf('var HL');
+    return new Set([...(end > 0 ? text.slice(0, end) : '').matchAll(/^ \*   ([A-Za-z_$][\w$]*)(?:\([^)]*\))?\s{2,}/gm)].map((found) => found[1]));
+};
+// A kernel name a figure uses but forgot to take from HL is taken for it, in its own HL line when it has one (so no
+// line moves), or in a new first line. The commonest slip of a small model, and never what it meant.
+export const takeFromHL = (code) => {
+    const names = kernelNames();
+    const declared = new Set([...code.matchAll(/\b(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)/g)].map((found) => found[1]));
+    for (const found of code.matchAll(/\b(?:const|let|var)\s*\{([^}]*)\}/g)) found[1].split(',').map((one) => one.split(':').at(-1).trim()).filter(Boolean).forEach((name) => declared.add(name));
+    for (const found of code.matchAll(/(?:function\s*[\w$]*\s*|\b)\(([^()]*)\)\s*(?:=>|\{)/g)) found[1].replace(/[{}[\]=]/g, ',').split(',').map((one) => one.split(':').at(-1).trim()).filter((one) => /^[A-Za-z_$][\w$]*$/.test(one)).forEach((name) => declared.add(name));
+    const used = [...new Set([...code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$]*\s*:(?!:))/g)].map((found) => found[1]))].filter((name) => names.has(name) && !declared.has(name));
+    if (used.length === 0) return { code, added: [] };
+    const line = /(\b(?:const|let|var)\s*\{)([^}]*)(\}\s*=\s*HL\b)/.exec(code);
+    const next = line ? code.replace(line[0], `${line[1]}${line[2].replace(/\s*$/, '')}, ${used.join(', ')} ${line[3]}`) : `const { ${used.join(', ')} } = HL;\n${code}`;
+    return { code: next, added: used, moved: !line };
+};
+// A figure that cannot be read at all says where, before any browser is asked: the browser only says what is missing.
+export const writingFault = (code) => {
+    try {
+        new vm.Script(code, { filename: 'figure.js' });
+        return null;
+    } catch (error) {
+        const at = Number((String(error.stack || '').match(/^figure\.js:(\d+)/) || [])[1]) || 0;
+        const lines = code.split('\n');
+        const near = at > 0 ? `\n${lines.slice(Math.max(0, at - 3), at + 2).map((text, index) => `${String(Math.max(1, at - 2) + index).padStart(4)}: ${clip(text, 200)}`).join('\n')}` : '';
+        return `run: the figure cannot be read: ${error.message}${at > 0 ? ` (line ${at}; the mistake may be on a line just above it)` : ''}.${near}`;
+    }
+};
 const buildFigure = async (given, { show, kept, chat, userId }) => {
-    const code = given.replace(/\r\n/g, '\n').trim();
+    const taken = takeFromHL(given.replace(/\r\n/g, '\n').trim());
+    const code = taken.code;
+    const tookNote = taken.added.length > 0 ? `\n\n(${taken.added.join(', ')} ${taken.added.length === 1 ? 'was' : 'were'} taken from HL for you${taken.moved ? ', in a new first line' : ' in your HL line'}.)` : '';
     const call = [...code.matchAll(/\bhairline\s*\(\s*\{/g)].at(-1);
     if (code.startsWith(PROGRAM_AWAY)) return { content: 'Nothing was built. Give the whole figure, or mend the last one with hairline_change.', failed: 'failed' };
     if (!call) return { content: 'Nothing was built. A figure file ends with hairline({ name, means, rules, range, tour, mount }).', failed: 'failed' };
@@ -4874,7 +4907,8 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
     // A figure with something to fix is sent back once before it is shown, as the skill has it fixed before the
     // look. A second build is shown whatever is left, so the person is never left with nothing; one that does not run
     // or draws nothing is never shown.
-    const { faults, ran } = await hairlineChecks(code);
+    const written = writingFault(code);
+    const { faults, ran } = written ? { faults: [written], ran: false } : await hairlineChecks(code);
     const before = kept?.get('hairline_build') || 0;
     kept?.set('hairline_build', before + 1);
     const block = ['```component', `<Frame template="hairline-hairline-create/bench.html" height="640px" title="Hairline ${name}" palette="ground:background, ink:text, muted:text 65%, line:border, hairline-plate:background, hairline-hi:text, hairline-edge:text 55%, hairline-mid:text 32%, hairline-lo:border">`, '<Part name="KERNEL" file="hairline-hairline-create/kernel.js" />', '<Part name="FIGURE">', code, '</Part>', '</Frame>', '```'].join('\n');
@@ -4885,14 +4919,14 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
         // A figure still broken after three builds is not mended a fourth time: the model is sent back to a working
         // example, which a small model gets right far more often than it finds the one line that fails.
         const restart = broken && before >= 2 ? ` This is build ${before + 1} that does not work. Stop mending it: open the closest figure in examples/README.md with open_skill_file, keep its whole structure, and change only the object and its words to fit the request; then build that.` : '';
-        return { content: [`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${restart}${kernelHelp(code)}${kernelIndex(kept)}`].join('\n'), failed: 'failed' };
+        return { content: `${[`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${restart}${kernelHelp(code)}${kernelIndex(kept)}`].join('\n')}${tookNote}`, failed: 'failed' };
     }
     kept?.delete('unshown');
     show(block, showing);
     const seen = ran ? 'It was opened in a browser, the pointer and the slider were moved, and it ran without errors.' : 'It was not opened in a browser here.';
-    return { content: faults.length > 0
+    return { content: `${faults.length > 0
         ? [`Built hairline-${name}.html and showed it to the user in the chat, with ${faults.length} still to fix:`, ...faults, `Tell the user what is still wrong, or mend it with hairline_change. You cannot see the page from here.${kernelIndex(kept)}`].join('\n')
-        : `Built hairline-${name}.html and showed it to the user in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.` };
+        : `Built hairline-${name}.html and showed it to the user in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.`}${tookNote}` };
 };
 
 // The Hairline skill's own reading of a drawing the person has, run from the skill's folder in a sandbox.
