@@ -1718,6 +1718,7 @@ export const createFilesClient = ({ baseUrl, accessToken }) => {
                 name: entry.fileName,
                 path: entry.filePath,
                 type: entry.type === 'directory' ? 'folder' : 'file',
+                ...(entry.fileType || entry.type === 'text' ? { fileType: entry.fileType || 'text' } : {}),
                 size: entry.size || 0,
                 updatedAt: entry.updatedAt || null
             }));
@@ -1758,13 +1759,28 @@ export const createFilesClient = ({ baseUrl, accessToken }) => {
             await call(`${root}/upload`, { method: 'POST', body: form }, 'FILE_NOT_SAVED');
         },
 
+        // A folder that is not there yet is made, level by level below the top (FilesystemOne makes none at the root),
+        // and the file is saved once more.
         async save(folder, name, content) {
-            const filePath = `${folder.replace(/\/+$/, '')}/${name}`;
-            const response = await call(root, {
+            const base = folder.replace(/\/+$/, '');
+            const filePath = `${base}/${name}`;
+            const send = () => call(root, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ filePath, content, onConflict: 'rename' })
             }, 'FILE_NOT_SAVED');
+            let response;
+            try {
+                response = await send();
+            } catch (error) {
+                if (error.code !== 'FILE_NOT_SAVED' || (await this.browse(base).then(() => true, () => false))) throw error;
+                const levels = base.split('/').filter(Boolean);
+                for (let depth = 2; depth <= levels.length; depth += 1) {
+                    const dirPath = `/${levels.slice(0, depth).join('/')}`;
+                    await call(`${root}/directory`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dirPath }) }, 'FILE_NOT_SAVED').catch(() => null);
+                }
+                response = await send();
+            }
             const body = await response.json();
             return { path: body.file?.filePath || filePath };
         }

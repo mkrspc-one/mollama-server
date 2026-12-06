@@ -297,7 +297,8 @@ const chatMessageSchema = new mongoose.Schema({
         toolSeconds: { type: Number, default: null },
         requests: { type: Number, default: null },
         sentTokens: { type: Number, default: null },
-        cachedTokens: { type: Number, default: null }
+        cachedTokens: { type: Number, default: null },
+        route: { type: String, default: null }
     },
     errorCode: { type: String, default: null },
     errorDetail: { type: String, default: null },
@@ -580,6 +581,9 @@ const generationOptions = Joi.object({
     num_ctx: Joi.number().integer().min(512).max(262144),
     top_p: Joi.number().min(0).max(1),
     top_k: Joi.number().integer().min(0).max(500),
+    min_p: Joi.number().min(0).max(1),
+    // Whether a model that can think does so first; left out, it thinks.
+    think: Joi.boolean(),
     repeat_penalty: Joi.number().min(0).max(5),
     seed: Joi.number().integer(),
     num_predict: Joi.number().integer().min(-1).max(100000)

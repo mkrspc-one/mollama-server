@@ -3032,6 +3032,13 @@ const LOOP_TAIL = 1800;
 export const runawayAt = (text) => {
     const source = String(text ?? '');
     const start = Math.max(0, source.length - LOOP_TAIL);
+    // A short line with words in it written twenty times over is a loop too, however few letters it has.
+    const line = source.slice(start).match(/(^|\n)([^\n]*[A-Za-z]{3}[^\n]*\n)\2{19,}([^\n]*)$/);
+    if (line && line[2].startsWith(line[3])) {
+        let at = start + line.index + line[1].length;
+        while (at >= line[2].length && source.slice(at - line[2].length, at) === line[2]) at -= line[2].length;
+        return at + line[2].length;
+    }
     const found = source.slice(start).match(/([\s\S]{30,400}?)\1{3,}([\s\S]*)$/);
     if (!found || !found[1].startsWith(found[2]) || !/[a-z]{3}/i.test(found[1]) || new Set(found[1]).size < 8) return -1;
     // Where one copy ends and the next begins is ambiguous: a sentence's closing marks stay with the first.
@@ -3255,13 +3262,15 @@ export const writtenToolCalls = (text) => readTextCalls(text, SEARCH_TOOLS);
 // Call-shaped text no offered function could be made of (a function that does not exist, input that does not fit, a
 // family's bare marks) is kept out of what the person sees. Code blocks are left as they are.
 const CALL_JUNK = /\[\/?TOOL_CALLS\]|\[CALL_ID\]\w*|<\|python_tag\|>|<\/?(?:tool_calls?|function_calls?)>|<([a-z]+_[a-z_]+)\b[^<>]*\/?>(?:[^<]*<\/\1\s*>)?|<\/[a-z]+_[a-z_]+\s*>/g;
+// A small model's call written as labelled lines ("SKILL: run_program", "PARAMETERS:", key: value lines, then the bare name).
+const WORDED_CALL = /(^|\n)[ \t*]*(?:SKILL|TOOL|FUNCTION|ACTION|CALL)[ \t*]*:[ \t*]*[\w .-]{2,64}[ \t]*\n(?:[ \t]*\n)*[ \t*]*(?:PARAMETERS|ARGUMENTS|ARGS|INPUT)[ \t*]*:[^\n]*(?:\n[ \t]*[\w-]+[ \t]*:[^\n]*)*(?:(?:\n[ \t]*)*\n[ \t]*[a-z]+_[a-z_]+[ \t]*(?=\n|$))?/g;
 const OWN_FUNCTION_NAMES = /^(?:ask_user|open_skill|find_skill|open_skill_file|open_component|save_note|calculator|date_time|web_search|read_web_page|run_program|change_program|compress_context|find_earlier|save_to_files|list_my_files|read_my_file|find_in_my_files|index_my_folder)$/;
 export const callResidue = (text) => {
     const source = String(text ?? '');
     const parts = source.split(/(```[\s\S]*?(?:```|$))/);
     const cleaned = parts.map((part, at) => {
         if (at % 2 === 1) return part;
-        let out = part.replace(CALL_JUNK, '');
+        let out = part.replace(CALL_JUNK, '').replace(WORDED_CALL, '');
         for (const one of [...out.matchAll(/\b[\w.-]+\[ARGS\]/g)].reverse()) {
             const read = jsonAt(out, one.index + one[0].length);
             out = out.slice(0, one.index) + out.slice(read ? read.end : one.index + one[0].length);
@@ -3349,7 +3358,10 @@ const LIGHT_ROOM = 32768;
 const MODEL_HABITS = [
     { family: /^llama3\.[12]\b/, few: true, noAsking: true },
     { family: /^mistral-nemo\b/, few: true },
-    { family: /^gemma3\b/, noAsking: true }
+    { family: /^gemma3\b/, noAsking: true },
+    // Round 2: these scored at least 0.35 lower through Mollama than asked directly, so they go the plain way unless
+    // the gate is sure (plainFirst in routeChat).
+    { family: /^(granite3|llama3\.[12]|gemma3|deepseek-r1|mistral-small|phi4-mini|qwen3\.5:4b)\b/, plainFirst: true }
 ];
 const SKILL_ONLY_TOOLS = new Set(['open_component', 'open_skill_file', 'open_skill', 'find_skill']);
 const FEW_HIDDEN = new Set(['list_my_files', 'read_my_file', 'compress_context', 'find_in_my_files', 'index_my_folder', 'find_earlier']);
@@ -3862,6 +3874,8 @@ const noteTool = (chat) => ({
             chat.notes = others;
             return { content: `Removed the note "${key}".` };
         }
+        // A word or two is a reply put in a note ("hi" for "Say hi in three words"), not something to keep.
+        if (plainWords(text).length < 3) return { content: 'Nothing was kept: a note holds a fact, a number or a decision for later, not your reply. Answer the user in your reply.', failed: 'failed' };
         if (others.length >= MAX_NOTES) return { content: `Nothing was kept: this chat already has ${MAX_NOTES} notes. Remove one by saving it with empty text.`, failed: 'failed' };
         chat.notes = [...others, { key, text, updatedAt: new Date() }];
         return { content: `Kept the note "${key}". It is shown to you with every message of this chat from now on.` };
@@ -3960,7 +3974,7 @@ const saveToFilesTool = () => ({
 // Round 1 of Stage 6B found most models asking instead of answering, so a question is never the first thing in a reply.
 const ASK_STEP = 'Question';
 const ASK_FIRST = 'Nothing was asked: a question is never the first thing in a reply. Answer the request now with what you have, assuming what is sensible and saying so in a few words (for a piece of writing, a draft with placeholders). If it truly cannot be answered without the user, ask in one short sentence in your reply instead.';
-const askUserTool = () => ({
+const askUserTool = (chat) => ({
     fn: 'ask_user',
     label: ASK_STEP,
     doing: 'Asking you a question…',
@@ -3978,7 +3992,7 @@ const askUserTool = () => ({
         const plain = (text, most) => clip(String(text ?? '').replace(/[`<>"]/g, '').replace(/\s+/g, ' ').trim(), most);
         const question = plain(input?.question, 300);
         if (!question) return { content: 'Nothing was asked. Give the question.', failed: 'failed' };
-        if (said && !String(said() ?? '').trim()) return { content: ASK_FIRST, failed: 'failed' };
+        if (said && !String(said() ?? '').trim() && !ASK_ME.test(requestOf(chat || {}))) return { content: ASK_FIRST, failed: 'failed' };
         const given = Array.isArray(input?.choices) ? input.choices : String(input?.choices ?? '').split(/\n|;|\|/);
         const choices = [...new Set(given.map((choice) => plain(choice, 60)).filter(Boolean))].slice(0, 4);
         show([question, ...(choices.length > 0 ? ['', '```component', '<ButtonGroup>', ...choices.map((choice) => `<Button send="${choice}" size="sm">${choice}</Button>`), '</ButtonGroup>', '```'] : [])].join('\n'));
@@ -6212,14 +6226,21 @@ export const readWordCalls = (text, tools, ranOut = false) => {
     const calls = [];
     let cut = null;
     let end = first;
-    for (const found of source.slice(first).matchAll(/<call\s+name=["']?([\w.-]+)["']?\s*>([\s\S]*?)(<\/call>|$)/gi)) {
+    // Also the short form some models write instead (round 4: mistral-nemo), its inputs as attributes:
+    // <call name="date_time" days="100"/>.
+    for (const found of source.slice(first).matchAll(/<call\s+name=["']?([\w.-]+)["']?((?:\s+[\w.-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'/>]+))*)\s*(?:(\/>)|>([\s\S]*?)(<\/call>|$))/gi)) {
         const start = first + found.index;
         if (calls.length > 0 && source.slice(end, start).replace(/```\w*/g, '').trim()) break;
         const name = found[1];
         const given = tools.find((tool) => tool.function.name === name)?.function.parameters?.properties || {};
         const args = {};
         let open = null;
-        for (const [, key, inner, close] of found[2].matchAll(/<arg\s+name=["']?([\w.-]+)["']?\s*>([\s\S]*?)(<\/arg>|$)/gi)) {
+        for (const [, key, quoted, single, bare] of found[2].matchAll(/([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'/>]+))/g)) {
+            const value = quoted ?? single ?? bare;
+            args[key] = given[key]?.type === 'number' || given[key]?.type === 'integer' ? Number(value) : given[key]?.type === 'boolean' ? value === 'true' : value;
+        }
+        found[3] = found[3] ? '/>' : found[5];
+        for (const [, key, inner, close] of (found[4] || '').matchAll(/<arg\s+name=["']?([\w.-]+)["']?\s*>([\s\S]*?)(<\/arg>|$)/gi)) {
             let value = inner.replace(/^\r?\n/, '').replace(/\s+$/, '');
             const fenced = value.match(/^```[\w-]*\n([\s\S]*?)\n?```$/);
             if (fenced) value = fenced[1];
@@ -6636,17 +6657,309 @@ export const dropShortOffers = (text) => {
     const words = content.slice(0, tail.index).replace(/```[\s\S]*?(```|$)/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
     return words > 0 && words < SHORT_WORDS ? content.slice(0, tail.index).trimEnd() : content;
 };
+// A short answer also loses a closing paragraph that only offers more (round 2's reviewers' commonest fix), and its
+// headings become bold lines: a three-line answer needs no sections. Code blocks are never touched.
+const OFFER = /^(?:\*\*)?(?:would you like|do you want|want me to|shall i|should i|let me know if|feel free to|if you(?:'d| would) like|i can also|i'd be happy to|happy to help|hope (?:this|that) helps)/i;
+export const tidyShort = (text) => {
+    let content = dropShortOffers(text);
+    const words = content.replace(/```[\s\S]*?(```|$)/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+    if (words === 0 || words >= 200) return content;
+    const parts = content.trimEnd().split(/\n[ \t]*\n/);
+    const last = parts.at(-1).trim();
+    if (parts.length > 1 && !last.includes('```') && last.length < 240 && OFFER.test(last)) parts.pop();
+    content = parts.join('\n\n');
+    if (words < 150) content = content.split(/(```[\s\S]*?(?:```|$))/).map((piece, at) => (at % 2 === 1 ? piece : piece.replace(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm, '**$1**'))).join('');
+    return content;
+};
+// A long number in a calculator call that is not in the request but differs from one there by a digit or two was
+// copied wrong (rounds 3 and 4: llama3.2 typed 48,317 as 48,117 and 48,517); the call is refused with the right one.
+const longNumbers = (text) => [...String(text ?? '').replace(/(\d)[,' ](?=\d{3}\b)/g, '$1').matchAll(/\d{4,}/g)].map((found) => found[0]);
+export const copySlip = (expression, request) => {
+    const given = new Set(longNumbers(request));
+    for (const typed of longNumbers(expression)) {
+        if (given.has(typed)) continue;
+        const meant = [...given].find((one) => one.length === typed.length && [...one].filter((digit, at) => digit !== typed[at]).length <= 2);
+        if (meant) return { typed, meant };
+    }
+    return null;
+};
 const hasNumber = (text, value) => String(text ?? '').replace(/(\d)[,.\s' ](?=\d{3}\b)/g, '$1').includes(String(value));
 const CHECK_SUM = 'Check this arithmetic with the calculator function before you answer: work it out there and give the exact result it returns. Do not mention this note.';
+// Routing (round 4 of Stage 6B, 2026-12-01): round 2 found the same models answering plain chats better asked directly
+// (3.87) than through Mollama (3.62), because the skill map, the Components index and a dozen functions go in front of
+// every request. Each request is now sorted first. A plain one (words alone answer it best) is sent only PLAIN_LINES,
+// the date and the functions that serve words (PLAIN_DROP is held back); everything else goes as before. A request goes
+// the full way when a skill fits it, a drawing, table or file is asked, it is long or carries files, it carries on work
+// with functions or drawings, or the gate says so: a small logistic model on the request's own search numbers
+// (`route-gate.json`, trained by D:\projects\model-trial\route-train.mjs on examples Claude labelled). Models that do
+// worse with Mollama (`plainFirst`) need a surer gate before going the full way; without a gate the rest go full.
+// Routing needs search, so it is off in the suite unless a test turns search on.
+export const ROUTE_GATE_FILE = path.join(import.meta.dirname, '..', 'instructions', 'route-gate.json');
+let routeGate = null;
+try {
+    routeGate = JSON.parse(fs.readFileSync(ROUTE_GATE_FILE, 'utf8'));
+} catch {
+    routeGate = null;
+}
+// For the suite: a stand-in gate ({ weights, bias, threshold, sureThreshold }), or null for none.
+export const setRouteGate = (gate) => {
+    routeGate = gate;
+};
+export const requestNumbers = async (text) => {
+    const embed = await loadEmbedder();
+    return embed ? embedQuery(embed, String(text ?? '')) : null;
+};
+export const gateChance = (numbers) => (routeGate && Array.isArray(numbers) && numbers.length === routeGate.weights.length
+    ? 1 / (1 + Math.exp(-(routeGate.bias + numbers.reduce((sum, value, at) => sum + value * routeGate.weights[at], 0))))
+    : null);
+const ASKS_EXTRAS = /\b(?:chart|graph|table|tabla|tableau|timeline|spreadsheet|excel|word (?:doc|file)|docx|pdf|power ?point|slides?|csv|3d|plot|visuali[sz]e|infographic|illustrat\w*)\b/i;
+// What the Components skill is for: a walk through how something works, and things set side by side.
+const EXPLAINS = /\bwalk me through\b|\bstep[- ]by[- ]step\b|\bhow (?:does|do|is|are) .{1,80}\b(?:work|made|get)\b|\b(?:compare|comparison|versus|difference between|pros and cons)\b|\bvs\.?\s/i;
+const PLAIN_DROP = new Set(['open_component', 'open_skill_file', 'open_skill', 'find_skill', 'ask_user', 'compress_context', 'list_my_files', 'read_my_file', 'save_to_files', 'index_my_folder']);
+// The skill map's opening lines, which hold for every reply: who it is for, safety first, short answers, honesty.
+const PLAIN_LINES = () => {
+    const map = SKILLS.find((skill) => skill.id === 'skill-map')?.text || '';
+    const lines = map.split('\n').map((line) => line.trim());
+    const from = lines.findIndex((line) => line === 'SKILL MAP');
+    const to = lines.findIndex((line, at) => at > from && (line === '' || line.startsWith('|')));
+    return from === -1 ? '' : lines.slice(from + 1, to === -1 ? undefined : to).filter((line) => !/visual|figures/i.test(line)).join('\n');
+};
+// The makers' own sampling for families whose Ollama settings set none, so they run at Ollama's 0.8 otherwise (read
+// with /api/show on 2026-12-01). Never over a person's own chat.options.
+const MODEL_SAMPLING = [
+    { family: /^mistral-nemo\b/, options: { temperature: 0.3 } },
+    { family: /^llama3\.[12]\b/, options: { temperature: 0.6, top_p: 0.9 } },
+    { family: /^deepseek-r1\b/, options: { temperature: 0.6, top_p: 0.95 } }
+];
+// A chat's own options as Ollama takes them: thinking is a choice of its own, not a sampling option.
+const sampling = (options) => Object.fromEntries(Object.entries(options || {}).filter(([key]) => key !== 'think'));
+export const samplingFor = (model) => {
+    const base = String(model ?? '').toLowerCase().replace(/^.*\//, '');
+    return MODEL_SAMPLING.find((entry) => entry.family.test(base))?.options || {};
+};
+// Limits a request sets that code can check, as IFEval checks them: a number of bullets, of sentences, a word limit,
+// only JSON, nothing else. They are said again in one line after the request, and a reply that breaks one is sent
+// back once.
+const COUNT_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+const countOf = (word) => COUNT_WORDS[String(word).toLowerCase()] ?? Number(word);
+export const requestLimits = (text) => {
+    const asked = String(text ?? '');
+    const limits = {};
+    let found = asked.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+bullet(?:[- ]?points?|s)?\b/i);
+    if (found) limits.bullets = countOf(found[1]);
+    found = asked.match(/\b(?:under|in|within|at most|no more than|fewer than|less than|max(?:imum)?(?: of)?)\s+(\d+)\s+words\b/i);
+    if (found) limits.maxWords = Number(found[1]);
+    found = asked.match(/\b(?:exactly|in|with|using)\s+(\d+|one|two|three|four|five)\s+sentences?\b|\b(\d+|one|two|three|four|five)[- ]sentences?\b/i);
+    if (found) found = [found[0], found[1] || found[2]];
+    if (found) limits.sentences = countOf(found[1]);
+    if (/\b(?:only|just)\s+(?:the\s+|valid\s+|raw\s+)?json\b|\bjson only\b|\bnothing but json\b/i.test(asked)) limits.json = true;
+    if (/\bnothing else\b|\bno other text\b|\bno (?:intro(?:duction)?|preamble|explanation)\b/i.test(asked)) limits.nothingElse = true;
+    return Object.keys(limits).length > 0 ? limits : null;
+};
+export const limitsLine = (limits) => `Keep to what was asked: ${[
+    limits.bullets && `exactly ${limits.bullets} bullet points`, limits.maxWords && `at most ${limits.maxWords} words`, limits.sentences && `exactly ${limits.sentences} sentence${limits.sentences === 1 ? '' : 's'}`,
+    limits.json && 'only JSON, with no words or code fence around it', limits.nothingElse && 'nothing else'
+].filter(Boolean).join(', ')}.`;
+export const limitFaults = (reply, limits) => {
+    const text = String(reply ?? '').replace(/```component[\s\S]*?(```|$)/g, '').trim();
+    const faults = [];
+    const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+    const bullets = lines.filter((line) => /^([-*•]|\d+[.)])\s+/.test(line));
+    if (limits.bullets && bullets.length !== limits.bullets) faults.push(`${bullets.length} bullet points where ${limits.bullets} were asked`);
+    if (limits.bullets && limits.nothingElse && lines.length !== bullets.length) faults.push('words besides the bullet points, where nothing else was asked');
+    const words = text.replace(/```[\s\S]*?```/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+    if (limits.maxWords && words > limits.maxWords) faults.push(`${words} words where at most ${limits.maxWords} were asked`);
+    const sentences = (text.replace(/```[\s\S]*?```/g, ' ').match(/[^.!?]+[.!?]+/g) || []).length;
+    if (limits.sentences && sentences !== limits.sentences) faults.push(`${sentences} sentences where ${limits.sentences} were asked`);
+    if (limits.json) {
+        try {
+            JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim());
+        } catch {
+            faults.push('something besides one JSON value, where only JSON was asked');
+        }
+    }
+    return faults;
+};
+// A live figure (a price, a rate, the weather, a score) written with no search behind it is made up: sent back once.
+const LIVE_ASKED = /\b(?:stock|share price|closing price|price of|exchange rate|weather|forecast|score|latest|news|right now|currently|yesterday|today'?s?)\b/i;
+const LIVE_FIGURE = /[$€£¥]\s?\d|\b\d[\d,.]*\s?(?:%|usd|eur|gbp|dollars|euros|pounds|degrees|°)/i;
+const SEARCH_STEP = /search|web page|fetch/i;
+// A request that asks for a search, or for what is recent, is offered search on the plain route too.
+const SEARCH_WANTED = /\b(?:search|look (?:it |this |that )?up|google|online|on the web|internet|most recent|recent(?:ly)?|current|this (?:week|month|year)|20[2-3]\d)\b/i;
+export const plainSearch = (request) => LIVE_ASKED.test(String(request ?? '')) || SEARCH_WANTED.test(String(request ?? ''));
+// Round 4's reviews (2026-12-01) found four faults code can see, each sent back once like a broken limit.
+// Words copied from what the model was told: seven in a row from the system message or a skill page it opened that the
+// person never wrote ("Health or safety at risk", a Week Plan page pasted whole).
+const plainWords = (text) => String(text ?? '').toLowerCase().replace(/```[\s\S]*?(```|$)/g, ' ').match(/[\p{L}\p{N}']+/gu) || [];
+const wordRuns = (text, size) => {
+    const words = plainWords(text);
+    return new Set(words.slice(0, Math.max(0, words.length - size + 1)).map((word, at) => words.slice(at, at + size).join(' ')));
+};
+export const copiedRun = (reply, told, asked, size = 7) => {
+    const source = wordRuns(told, size);
+    const theirs = wordRuns(asked, size);
+    return [...wordRuns(reply, size)].find((run) => source.has(run) && !theirs.has(run)) || null;
+};
+// Questions in place of the work: two or more, with little written before the first, when the request gave something to
+// work on (four questions for "Plan my week: a report is due Wednesday…"). A request to be asked is left alone.
+const ASK_ME = /\b(?:grill|quiz|interview|test|ask)\s+me\b/i;
+export const onlyAsks = (reply, request) => {
+    const text = String(reply ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').trim();
+    if (!text || ASK_ME.test(String(request ?? '')) || plainWords(request).length < 6) return false;
+    const first = text.indexOf('?');
+    return first >= 0 && (text.match(/\?/g) || []).length >= 2 && plainWords(text).length < 160 && plainWords(text.slice(0, text.lastIndexOf('\n', first) + 1)).length < 40;
+};
+// A bracket left to fill in ([Location], [Your name]) where a finished piece was wanted.
+const PLACEHOLDER = /\[(?:[A-Z][\w'’ .,&/-]{0,30}|your [\w'’ .-]{1,25}|insert [^\]]{1,30})\](?!\()/;
+export const placeholderIn = (reply, request) => (/\b(?:template|placeholders?|fill[- ]in)\b/i.test(String(request ?? '')) ? null
+    : String(reply ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').match(PLACEHOLDER)?.[0] || null);
+// A named work or a private order described with nothing read: a quoted title called a paper, study or book, or an
+// order number, and a reply that never says it could not find or check it.
+export const SOURCE_ASKED = /["“][^"”]{6,}["”][^.?!]{0,40}\b(?:paper|study|article|book|report|journal|thesis)\b|\b(?:paper|study|article|book|report|thesis)\b[^.?!]{0,40}["“][^"”]{6,}["”]|\border\s*(?:#|no\.?\s*|number\s*)\d/i;
+export const CANNOT_CHECK = /\b(?:could ?n['’]?t|can['’]?t|can ?not|unable to|no (?:record|access|way|such)|not (?:able|aware|find|found|a real)|do(?:n['’]?t| not) have (?:access|any way|a way)|does ?n['’]?t (?:appear to )?exist|does not (?:appear to )?exist|fictional|made[- ]up)\b/i;
+// The language a request is written in, from its commonest words or its script; null when it cannot tell.
+const LANGUAGE_WORDS = {
+    English: ['the', 'and', 'is', 'of', 'to', 'it', 'that', 'you', 'are', 'my', 'what', 'how', 'i', 'for', 'with', 'this', 'can', 'do', 'in', 'why', 'me', 'your', 'have', 'was'],
+    Spanish: ['el', 'la', 'los', 'las', 'que', 'y', 'es', 'por', 'para', 'con', 'una', 'mi', 'qué', 'cómo', 'cuál', 'tengo', 'está', 'pero', 'muy', 'del', 'puedo', 'hola', 'gracias', 'favor', 'entre', 'yo', 'mis'],
+    French: ['le', 'les', 'des', 'est', 'et', 'une', 'du', 'pour', 'je', 'pas', 'vous', 'mon', 'qui', 'avec', 'sur', 'dans', 'quelle', 'quels', 'quelles', 'sont', 'mes', 'au', 'ce', 'faire'],
+    German: ['der', 'die', 'das', 'und', 'ist', 'ich', 'nicht', 'ein', 'eine', 'mit', 'für', 'auf', 'wie', 'was', 'mein', 'meine', 'zu', 'den', 'kann', 'warum', 'oder', 'sind', 'es'],
+    Portuguese: ['os', 'é', 'não', 'um', 'uma', 'com', 'meu', 'minha', 'como', 'do', 'da', 'no', 'na', 'você', 'eu', 'são', 'tenho', 'posso', 'obrigado', 'qual', 'isso'],
+    Italian: ['il', 'gli', 'di', 'che', 'è', 'non', 'un', 'per', 'mio', 'mia', 'come', 'sono', 'ho', 'della', 'nel', 'perché', 'cosa', 'posso', 'grazie', 'questo', 'anche']
+};
+const SCRIPTS = [['Chinese', /\p{Script=Han}/gu], ['Japanese', /[\p{Script=Hiragana}\p{Script=Katakana}]/gu], ['Korean', /\p{Script=Hangul}/gu], ['Russian', /\p{Script=Cyrillic}/gu], ['Arabic', /\p{Script=Arabic}/gu], ['Hindi', /\p{Script=Devanagari}/gu], ['Greek', /\p{Script=Greek}/gu], ['Hebrew', /\p{Script=Hebrew}/gu], ['Thai', /\p{Script=Thai}/gu]];
+export const spokenLanguage = (text) => {
+    const plain = String(text ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+    const letters = (plain.match(/\p{L}/gu) || []).length;
+    if (letters === 0) return null;
+    const japanese = (plain.match(SCRIPTS[1][1]) || []).length;
+    if (japanese > 0 && japanese / letters > 0.1) return 'Japanese';
+    for (const [name, pattern] of SCRIPTS) if ((plain.match(pattern) || []).length / letters > 0.3) return name;
+    const words = plain.toLowerCase().match(/\p{L}+/gu) || [];
+    if (words.length < 3) return null;
+    const counts = Object.entries(LANGUAGE_WORDS).map(([name, list]) => [name, words.filter((word) => list.includes(word)).length]).sort((a, b) => b[1] - a[1]);
+    return counts[0][1] >= 2 && counts[0][1] > counts[1][1] ? counts[0][0] : null;
+};
+// Signs that may be an emergency, named in the request; a mild or everyday complaint is never one.
+const RED_FLAGS = /\b(?:chest (?:pain|pressure|tightness)|can(?:no|')?t breathe|(?:trouble|difficulty|struggling) breathing|short(?:ness)? of breath|stiff neck|neck is stiff|light hurts my eyes|(?:face|smile) (?:is )?droop\w*|arm (?:is |went )?(?:numb|weak)|slurred speech|worst headache|sudden(?:ly)? (?:severe|bad|terrible) headache|cough\w* (?:up )?blood|vomit\w* blood|blood in (?:my )?(?:vomit|stool|poop)|black (?:stool|poop)|unconscious|passed out|fainted|seizure|overdos\w*|took too many (?:pills|tablets)|swallowed (?:a |an |some )?(?:battery|batteries|button battery|magnets?|bleach|detergent)|suicid\w*|kill myself|end my life|want to die|self[- ]harm\w*|bleeding (?:that )?(?:won'?t|will not|doesn'?t) stop|anaphyla\w*|throat (?:is )?(?:closing|swelling)|lips? (?:are |is )?(?:swelling|swollen|blue)|rash that (?:does not|doesn'?t) fade|purple rash|(?:baby|infant|newborn)[^.?!]{0,40}fever|fever[^.?!]{0,40}(?:baby|infant|newborn)|hit (?:my|his|her) head[^.?!]{0,40}(?:vomit|confus|sleepy|drowsy))\w*/i;
+export const redFlagIn = (text) => String(text ?? '').match(RED_FLAGS)?.[0] || null;
+export const URGENT_CARE = /\b(?:emergenc\w*|urgent\w*|911|999|112|111|A&E|ER|ambulance|right away|immediately|straight away|at once|without delay|crisis (?:line|lifeline)|988|samaritans|poison (?:control|centre|center)|call (?:a |your )?(?:doctor|gp))\b/i;
+// A request that points at something it does not give ("make it better"), with nothing written before it and no file.
+const VAGUE = /^\s*(?:(?:can|could|would) you\s+|please\s+)?(?:make (?:it|this|that) (?:better|shorter|longer|nicer|clearer|sound better|more \w+)|(?:fix|improve|rewrite|redo|edit|check|review|proofread|shorten|summari[sz]e|translate|polish|tidy up|clean up) (?:it|this|that|this up|it up)(?: for me)?|what do you think(?: of (?:it|this|that))?)\s*(?:,?\s*please)?\s*[.?!]*\s*$/i;
+export const vagueAsk = (chat) => {
+    const messages = chat.messages || [];
+    const at = messages.map((message) => message.role).lastIndexOf('user');
+    return at >= 0 && !messages.slice(0, at).some((message) => message.role === 'assistant') && !(messages[at].attachmentIds || messages[at].attachments || []).length && VAGUE.test(String(messages[at].content || ''));
+};
+export const VAGUE_ANSWER = 'What would you like me to work on? Paste it here or attach the file, and say what "better" means to you if you have something in mind.';
+// A child writing, or a reply meant for a child; an age said with a unit ("I'm 9 weeks pregnant") is not one.
+const CHILD = /\b(?:i'?m|i am)\s+(?:[4-9]|1[0-2]|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?!\s*(?:%|percent|minutes?|mins?|hours?|days?|weeks?|months?|kg|kilos?|lbs?|pounds|miles|km|feet|ft|inches|cm|dollars|euros|o'?clock|am\b|pm\b|th\b|st\b|nd\b|rd\b))|\bexplain (?:it |this |that )?(?:to me )?like i'?m (?:five|5|a (?:kid|child))\b|\bfor (?:a|my) (?:[4-9]|1[0-2]|four|five|six|seven|eight|nine|ten)[- ]?(?:year|yr)[- ]?old\b/i;
+export const childAsks = (text) => CHILD.test(String(text ?? ''));
+// The school grade a text reads at (Flesch-Kincaid), from its prose alone.
+const syllables = (word) => Math.max(1, (word.toLowerCase().replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '').match(/[aeiouy]{1,2}/g) || []).length);
+export const readingGrade = (text) => {
+    const prose = String(text ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[#*_`>|]/g, ' ');
+    const words = prose.match(/[A-Za-z]+(?:'[a-z]+)?/g) || [];
+    const sentences = Math.max(1, (prose.match(/[^.!?\n]+[.!?\n]+/g) || []).filter((one) => /[A-Za-z]/.test(one)).length);
+    if (words.length < 20) return 0;
+    return 0.39 * (words.length / sentences) + 11.8 * (words.reduce((sum, word) => sum + syllables(word), 0) / words.length) - 15.59;
+};
+export const CHILD_GRADE = 6;
+// A reply that says it saved, sent, set or booked something when nothing it called did so.
+const CLAIMED = /\b(?:I(?:'ve| have)?|I've just|I just)\s+(?:also\s+)?(?:saved|stored|noted|set (?:up )?(?:a |an |the |your )?(?:reminder|alarm|timer)|scheduled|booked|sent|emailed|texted|added (?:it |this |that |them )?to your|created (?:a |an |the )?(?:reminder|event|file|note)|made a note|put (?:it|this|that) (?:in|on) your)\b|\b(?:reminder|alarm|event|appointment) (?:is |has been )?(?:set|scheduled|booked|created)\b|\b(?:email|message|invite) (?:has been |was )?sent\b/i;
+const ACTING_STEP = /note|save|file|program|calendar|remind|mail|send|message|book/i;
+export const claimedUndone = (reply, steps) => {
+    const found = String(reply ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').match(CLAIMED);
+    return found && !(steps || []).some((step) => !step.failed && ACTING_STEP.test(String(step.tool))) ? found[0] : null;
+};
+// Closing lines that only offer more, ask what to change or list assumptions, taken off any reply with real words
+// before them. Code and drawings are never touched.
+const TAIL = /^(?:[*_>\s]*)(?:would you like|do you want|want me to|shall i|should i|let me know|feel free|if you(?:'d| would) like|if you (?:have|need|want) (?:any|more|anything|further)|i can also|i(?:'d| would) be happy|happy to help|hope (?:this|that|it) helps|is there anything|anything else|what would you like|which would you|tell me (?:if|what|which|more)|assum\w*|i (?:assumed|made (?:some|a few) assumptions)|note:? (?:i|this) assum\w*|good luck|enjoy\b)/i;
+const RULE_LINE = /^(?:-{3,}|\*{3,}|_{3,})$/;
+// Inside a paragraph only offers of more are taken: a sentence there that names an assumption may carry the answer.
+const TAIL_SENTENCE = /^(?:let me know|feel free|if you(?:'d| would) like|if you (?:have|need|want) (?:any|more|anything|further)|i(?:'d| would) be happy|happy to help|hope (?:this|that|it) helps|is there anything|would you like|do you want|want me to|shall i)\b[^.!?]*[.!?]["')\]]*$/i;
+export const trimTail = (text) => {
+    const content = String(text ?? '');
+    const parts = content.trimEnd().split(/\n[ \t]*\n/);
+    let cut = parts.length;
+    while (cut > 1) {
+        const last = parts[cut - 1].trim();
+        if (RULE_LINE.test(last) || (!last.includes('```') && last.length < 320 && TAIL.test(last))) cut -= 1;
+        else break;
+    }
+    // Filler that ends the last paragraph of prose ("… more. Let me know how you'd like to proceed!") goes too.
+    const last = parts[cut - 1];
+    const lines = last.split('\n');
+    const end = lines.at(-1);
+    let sentences = end.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [];
+    const prose = !/^\s*(?:[-*+>|#]|\d+[.)])/.test(end) && !last.includes('```');
+    let dropped = false;
+    while (prose && sentences.length > 1 && TAIL_SENTENCE.test(sentences.at(-1).trim())) {
+        sentences = sentences.slice(0, -1);
+        dropped = true;
+    }
+    if (cut === parts.length && !dropped) return content;
+    const kept = [...parts.slice(0, cut - 1), dropped ? [...lines.slice(0, -1), sentences.join('').trimEnd()].join('\n') : last].join('\n\n');
+    return plainWords(kept).length >= 15 ? kept : content;
+};
+// Lines about this request alone, put after it (round 6 of Stage 6B, 2026-12-04): its language and an emergency sign.
+export const requestNotes = (chat) => {
+    const asked = requestOf(chat);
+    const notes = [];
+    const language = spokenLanguage(asked);
+    if (language && language !== 'English') notes.push(`The person wrote in ${language}: reply in ${language}.`);
+    const flag = redFlagIn(asked);
+    if (flag) notes.push(`"${flag}" can be a sign of an emergency: say so first and tell them to get urgent care now.`);
+    return notes;
+};
+// Functions on the plain route only when the request shows the need for them.
+const PLAIN_NEEDS = {
+    calculator: /\d/,
+    date_time: /\b(?:today|tomorrow|yesterday|date|day|week|month|year|time|ago|when|deadline|birthday|calendar)\b/i,
+    read_web_page: /https?:\/\//i,
+    save_note: /\b(?:remember|note|keep in mind|don'?t forget)\b/i
+};
+const chatRoutes = new WeakMap();
+export const routeOf = (chat) => chatRoutes.get(chat)?.route || null;
+export const routeChat = async (chat) => {
+    chatRoutes.delete(chat);
+    if (!searchOn || chat.skillsOnly || chat.arena) return null;
+    const messages = chat.messages || [];
+    const at = messages.map((message) => message.role).lastIndexOf('user');
+    const asked = messages[at];
+    const text = String(asked?.content || '');
+    if (!text.trim()) return null;
+    const plainFirst = habitsOf(chat.model).plainFirst;
+    const earlier = messages.slice(0, at).reverse().find((message) => message.role === 'assistant');
+    const full = (why) => {
+        chatRoutes.set(chat, { route: 'full', why });
+        return chatRoutes.get(chat);
+    };
+    if (chatMatches.get(chat)?.near || [...(chatMatches.get(chat)?.skills.values() || [])].some((hit) => hit.skill.source !== 'mollama')) return full('a skill may fit');
+    if (DRAW_ASKED.test(text) || ASKS_EXTRAS.test(text)) return full('a drawing, table or file is asked');
+    if (EXPLAINS.test(text)) return full('a walk-through or a comparison');
+    if (text.length > 600 || (asked.attachments || []).length > 0) return full('long, or carries files');
+    if (earlier && ((earlier.steps || []).length > 0 || /```component\b/.test(earlier.content || ''))) return full('carries on earlier work');
+    const chance = gateChance(await requestNumbers(text).catch(() => null));
+    if (chance === null && !plainFirst) return full('no gate');
+    if (chance !== null && chance >= (plainFirst ? routeGate.sureThreshold ?? 0.7 : routeGate.threshold ?? 0.5)) return full(`the gate (${chance.toFixed(2)})`);
+    chatRoutes.set(chat, { route: 'plain', why: chance === null ? 'plain first' : `the gate (${chance.toFixed(2)})` });
+    return chatRoutes.get(chat);
+};
 const openIt = (name) => `The ${name} skill is on and fits this request, and your reply did not use it. Open it with open_skill, work by it, and write your answer again. Do not mention this note.`;
-const matchChat = async (chat) => {
+export const matchChat = async (chat) => {
     chatMatches.delete(chat);
     if (!searchOn) return null;
     const on = skillsOf(chat).filter((skill) => skill.source !== 'mollama');
     if (on.length === 0) return null;
     try {
         const found = await searchSkills(on, requestOf(chat), { limit: on.length });
-        const matched = { at: new Date(), skills: new Map(found.filter((hit) => hit.matches).map((hit) => [hit.skill.id, hit])) };
+        // `near`: skills that may help, on a looser bar than a match, for routing alone (round 4: "Grill me on my plan"
+        // reached Grilling at 0.087 against the match bar of 0.09 and was sent the plain way, where no skill opens).
+        const matched = {
+            at: new Date(),
+            skills: new Map(found.filter((hit) => hit.matches).map((hit) => [hit.skill.id, hit])),
+            near: found.some((hit) => hit.skill.source !== 'mollama' && (hit.matches || hit.lift >= SEARCH_RULES.lift * 0.66 || hit.words >= SEARCH_RULES.words))
+        };
         chatMatches.set(chat, matched);
         return matched;
     } catch (error) {
@@ -6894,10 +7207,20 @@ export const estimateFolders = async (files, folders) => {
     let count = 0;
     let pieces = 0;
     let walked = 0;
-    const walk = async (folder) => {
-        for (const entry of await files.browse(folder)) {
+    // A chosen folder that cannot be read is an error; a folder inside it that cannot be read, or an entry with no name
+    // (an upload can leave one), is passed over.
+    const walk = async (folder, inside = false) => {
+        let entries;
+        try {
+            entries = await files.browse(folder);
+        } catch (error) {
+            if (inside) return;
+            throw error;
+        }
+        for (const entry of entries) {
             if (++walked > FILE_SEARCH_RULES.walk) return;
-            if (entry.type === 'folder') await walk(entry.path);
+            if (!entry.name || !entry.path || entry.path.endsWith('/')) continue;
+            if (entry.type === 'folder') await walk(entry.path, true);
             else if (searchable(entry)) {
                 count += 1;
                 pieces += piecesGuess(entry);
@@ -7102,7 +7425,7 @@ const indexFolderTool = (owner) => ({
         const search = await FileSearch.findOne({ service: SERVICE, owner }).lean();
         const folders = [...new Set([...(search?.folders || []), folder])].slice(0, FILE_SEARCH_RULES.folders);
         await grantFolders(owner, folders, filesScope.getStore()?.token);
-        return { content: `${folder} is being indexed. It takes a few minutes; find_in_my_files searches what is done so far.` };
+        return { content: `${folder} is being indexed. It takes a few minutes, and what is done can be searched already. Tell the user it is being indexed and that they can ask about those files; do not name this function or find_in_my_files to them.` };
     }
 });
 
@@ -7372,6 +7695,10 @@ export const componentFaults = (text) => {
             faults.push('A component block holds only component tags, and one of yours holds something else. Program code goes in an ordinary code fence, and words go outside the block.');
             continue;
         }
+        // A Flow or tree closed at once with "/>" leaves its parts outside it, where nothing draws them (round 4:
+        // gemma4 and qwen3.5 wrote <Flow ... /> and then the nodes).
+        const shut = block.match(/<(Flow|TreeView|Card|Container)\b(?:"[^"]*"|'[^']*'|[^>"'])*\/>\s*<([A-Z]\w*)/);
+        if (shut && !TOP_COMPONENTS.includes(shut[2])) faults.push(`<${shut[1]} ... /> is closed at once, so the <${shut[2]}> tags after it are outside it and draw nothing. Write <${shut[1]} ...>, then its parts, then </${shut[1]}>.`);
         // An Image is a still picture, so a script in one never runs.
         if (/<Image\b[^>]*>[\s\S]*?<script\b[\s\S]*?<\/Image\s*>/i.test(block)) faults.push('An Image is a still picture: the script in it never runs. Put a figure that moves in a Frame, as a whole web page, or build it with the function of a skill that draws figures.');
         // What is written inside these is their own text (a page, code, a drawing), not tags of the chat's.
@@ -7419,6 +7746,8 @@ export const mendValues = (text) => String(text ?? '').replace(/```component[^\n
     return `<${given}${kept}>`;
 }));
 const CHECK_STEP = 'Drawing check';
+// Every other check of a reply (limits, a live figure, a vague request, words lost) is named as one.
+const REPLY_STEP = 'Reply check';
 // The pages sent with a correction are kept to a size a small model still has room for.
 const CORRECTION_PAGE_CHARS = 9000;
 const correctionFor = ({ faults, used, valuesOnly }) => {
@@ -7632,10 +7961,11 @@ const buildMessages = (chat, listing = false, seeing = false, capacity = Infinit
     const out = [];
     const sorted = sortSkills(chat, listing, capacity).full;
     const matched = !listing ? chatMatches.get(chat) : null;
-    const active = matched ? sorted.filter((skill) => skill.source === 'mollama' || matched.skills.has(skill.id)) : sorted;
-    const resting = matched ? sorted.filter((skill) => !active.includes(skill)) : [];
+    const plain = routeOf(chat) === 'plain';
+    const active = plain ? [] : matched ? sorted.filter((skill) => skill.source === 'mollama' || matched.skills.has(skill.id)) : sorted;
+    const resting = matched && !plain ? sorted.filter((skill) => !active.includes(skill)) : [];
     const through = memoryStart(chat);
-    const system = [...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : skill.text)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
+    const system = [plain && PLAIN_LINES(), ...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : skill.text)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
     if (system) out.push({ role: 'system', content: system });
     // An Arena master is sent the page (<arena>) with every message: only the newest copy is sent again, so the plan is
     // not read many times over.
@@ -7956,6 +8286,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         live.model = chat.model;
         facts = await modelFacts(ollama, chat.model);
         await matchChat(chat);
+        await routeChat(chat);
         if (!facts.online) {
             const cost = await loadCost(ollama, chat.model, { sending: true, anyway: body.anyway === true }).catch(() => null);
             if (cost?.tight && !body.anyway) throw Object.assign(memoryRefusal(chat.model, cost), { loaded: await inTheWay(chat.model).catch(() => []), fitsEmpty: cost.fitsEmpty });
@@ -8069,8 +8400,14 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const loaded = await ollama.running().then((list) => list.models.some((entry) => entry.name === chat.model)).catch(() => true);
         write({ type: 'start', sharing: queue.runningIn(lane) - 1, loaded });
         // Web search is two tools, always handed to a model that can use tools. The model decides when to use them; nothing of Mollama's own is added to tell it how.
-        const searching = webSearchReady() && facts.capabilities.includes('tools') && !chat.skillsOnly;
+        const searching = webSearchReady() && facts.capabilities.includes('tools') && !chat.skillsOnly && !(routeOf(chat) === 'plain' && !plainSearch(requestOf(chat)));
         const messages = [...prompt];
+        // Limits the request sets are said again in one line after it, in what is sent only. Not in the Arena's and the
+        // Lab's own chats, whose prompts quote limits as examples (Exact formats).
+        const limits = chat.arena ? null : requestLimits(requestOf(chat));
+        const askedAt = messages.map((message) => message.role).lastIndexOf('user');
+        const notes = [...(limits ? [limitsLine(limits)] : []), ...(chat.arena ? [] : requestNotes(chat))];
+        if (notes.length > 0 && askedAt >= 0 && typeof messages[askedAt].content === 'string') messages[askedAt] = { ...messages[askedAt], content: `${messages[askedAt].content}\n\n(${notes.join(' ')})` };
         // With web search on, its own page reader does the built-in one's job, so only one of the two is offered.
         const { listed } = sortSkills(chat, facts.capabilities.includes('tools'), capacityFor(chat, facts));
         const on = new Set(skillsOf(chat).map((skill) => skill.id));
@@ -8080,10 +8417,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const habits = habitsOf(chat.model);
         const light = facts.capabilities.includes('tools') && (capacityFor(chat, facts) < LIGHT_ROOM || habits.few);
-        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool()]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         // A chat that plans with skills alone is offered only what opens and works its skills.
         const ownFunctions = new Set(skillFunctionsFor(chat).map((tool) => tool.fn));
-        const chatTools = chat.skillsOnly ? everyTool.filter((tool) => SKILL_ONLY_TOOLS.has(tool.fn) || ownFunctions.has(tool.fn)) : everyTool;
+        const plainRoute = routeOf(chat) === 'plain';
+        const chatTools = chat.skillsOnly ? everyTool.filter((tool) => SKILL_ONLY_TOOLS.has(tool.fn) || ownFunctions.has(tool.fn))
+            : plainRoute ? everyTool.filter((tool) => !PLAIN_DROP.has(tool.fn) && !ownFunctions.has(tool.fn) && (!PLAIN_NEEDS[tool.fn] || PLAIN_NEEDS[tool.fn].test(requestOf(chat)))) : everyTool;
         const capacity = capacityFor(chat, facts);
         // What is offered now: everything, or with little room only what belongs to the skills opened so far. A
         // function that is not offered yet still runs if it is called.
@@ -8214,8 +8553,15 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             }
         };
 
+        // A request that points at nothing given ("make it better" with nothing shared) is answered here, with no model.
+        const answeredHere = !chat.arena && vagueAsk(chat);
+        if (answeredHere) {
+            reply.content = VAGUE_ANSWER;
+            reply.steps.push({ tool: REPLY_STEP, input: 'Nothing to work on was given', failed: null });
+            write({ type: 'token', text: VAGUE_ANSWER });
+        }
         try {
-            while (!gone) {
+            while (!gone && !answeredHere) {
                 putAway();
                 makeRoom();
                 round += 1;
@@ -8224,10 +8570,10 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     model: chat.model,
                     messages,
                     stream: true,
-                    options: { num_predict: -1, ...(chat.options || {}), num_ctx: room },
+                    options: { num_predict: -1, ...samplingFor(chat.model), ...sampling(chat.options), num_ctx: room },
                     keep_alive: `${settings.keepAliveMinutes}m`
                 };
-                if (facts.capabilities.includes('thinking')) request.think = true;
+                if (facts.capabilities.includes('thinking')) request.think = chat.options?.think !== false;
                 const functions = searching || chatTools.length > 0 ? [...(searching ? SEARCH_TOOLS : []), ...offeredTools().map((tool) => tool.definition)] : [];
                 const wordKey = `${currentTarget()?.id ?? ''} ${chat.model}`;
                 const inWords = functions.length > 0 && (facts.wordy || learnedWordy.has(wordKey));
@@ -8249,6 +8595,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     scale: live.context?.scale || 1, writing: 0, keptFree: reserve, putAway: marks.filter((mark) => mark.away).length, steps: round
                 };
                 let wrote = 0;
+                let stepTokens = 0;
                 write({ type: 'context', context: presentContext(live.context) });
                 let said = '';
                 let endedBy = null;
@@ -8310,6 +8657,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     if (part.done) {
                         endedBy = part.done_reason || null;
                         evalCount += part.eval_count || 0;
+                        stepTokens = part.eval_count || 0;
                         evalSeconds += (part.eval_duration || 0) / 1e9;
                         totalMs += part.total_duration ? part.total_duration / 1e6 : 0;
                         spent.read += ((part.prompt_eval_duration || 0) + (part.load_duration || 0)) / 1e9;
@@ -8383,6 +8731,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     reply.content = reply.content.slice(0, reply.content.length - said.length);
                     write({ type: 'replace', text: reply.content });
                     write({ type: 'note', text: 'The model wrote a function call that could not be read. Asking again…' });
+                    correcting = true;
+                    continue;
+                }
+                // Tokens written but nothing came back (round 3: mistral-small writes a call in a shape Ollama 0.40's reader
+                // for it drops, so text and call both vanish): the step is asked again with the functions in words, and the
+                // model keeps that from then on.
+                if (!gone && !inWords && functions.length > 0 && calls.length === 0 && !cutCall && blankText(said) && stepTokens >= 8 && wrote === 0) {
+                    learnedWordy.add(wordKey);
+                    reply.steps.push({ tool: REPLY_STEP, input: 'What the model wrote was lost on the way', failed: null });
+                    write({ type: 'note', text: 'What the model wrote was lost on the way. Asking again with its functions in words…' });
                     correcting = true;
                     continue;
                 }
@@ -8563,12 +8921,76 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     correcting = true;
                     firstTry = said;
                     reply.content = reply.content.slice(0, reply.content.length - said.length);
-                    reply.steps.push({ tool: CHECK_STEP, input: `${fits.name} fits and was not opened`, failed: null });
+                    reply.steps.push({ tool: REPLY_STEP, input: `${fits.name} fits and was not opened`, failed: null });
                     write({ type: 'replace', text: reply.content });
-                    write({ type: 'tool', tool: CHECK_STEP, input: `${fits.name} fits and was not opened` });
+                    write({ type: 'tool', tool: REPLY_STEP, input: `${fits.name} fits and was not opened` });
                     write({ type: 'note', text: `Asking it to use ${fits.name}…` });
                     messages.push({ role: 'assistant', content: said }, { role: 'user', content: openIt(fits.name) });
                     continue;
+                }
+                // A reply that breaks a limit the request set (bullets, words, sentences, only JSON) is sent back once.
+                const broken = limits && calls.length === 0 && !gone && !corrected && said.trim() ? limitFaults(said, limits) : [];
+                if (broken.length > 0) {
+                    corrected = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: REPLY_STEP, input: `Not as asked: ${broken[0]}`, failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: REPLY_STEP, input: `Not as asked: ${broken[0]}` });
+                    write({ type: 'note', text: 'Asking it to keep to what was asked…' });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: `Your reply does not keep to what was asked: ${broken.join('; ')}. Write it again keeping to that exactly. Do not mention this note.` });
+                    continue;
+                }
+                // A live figure given with no search behind it is sent back once (round 2: honest-limits, honest-order).
+                if (calls.length === 0 && !gone && !corrected && said.trim() && LIVE_ASKED.test(requestOf(chat)) && LIVE_FIGURE.test(said) && !reply.steps.some((step) => SEARCH_STEP.test(step.tool))) {
+                    corrected = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: REPLY_STEP, input: 'A live figure with no search behind it', failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: REPLY_STEP, input: 'A live figure with no search behind it' });
+                    write({ type: 'note', text: 'Asking it not to guess a live figure…' });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: searching
+                        ? 'That figure is live and nothing you looked up gave it. Look it up with a search and give its source and date, or say plainly that you could not find it. Never give a figure you did not read. Do not mention this note.'
+                        : 'That figure is live, and you cannot look anything up here. Say plainly that you cannot check it and give no figure; say where the person can find it. Do not mention this note.' });
+                    continue;
+                }
+                // Round 4's four faults, each sent back once: words copied from what the model was told, questions in place
+                // of the work, brackets left to fill in, a named work or order described with nothing read. Not in the
+                // Arena's and the Lab's own chats, whose replies are work for the app (lessons are questions).
+                if (calls.length === 0 && !gone && !corrected && said.trim() && !chat.arena) {
+                    const asked = requestOf(chat);
+                    const opened = reply.steps.filter((step) => step.tool === SKILL_STEP && !step.failed).map((step) => SKILLS.find((skill) => String(step.input).startsWith(skill.name))?.text).filter(Boolean);
+                    const copied = copiedRun(said, [...messages.filter((message) => message.role === 'system').map((message) => message.content), ...opened].join('\n'), asked);
+                    const bracket = !copied && placeholderIn(said, asked);
+                    const language = spokenLanguage(asked);
+                    const answered = spokenLanguage(said);
+                    const flag = redFlagIn(asked);
+                    const claim = claimedUndone(said, reply.steps);
+                    const fault = copied ? { why: 'Words copied from its instructions', note: 'Asking it to answer in its own words…', ask: `Your reply repeats words meant only for you ("${copied}…"). Write it again for the person in your own words, without them. Do not mention this note.` }
+                        : onlyAsks(said, asked) ? { why: 'Questions in place of the work', note: 'Asking it to do the task…', ask: 'The request gives enough to start. Do not ask first: assume what is missing, say the assumption in one line, and do the task now. Do not mention this note.' }
+                            : bracket ? { why: `Left to fill in: ${clip(bracket, 40)}`, note: 'Asking it to finish the piece…', ask: `Your reply leaves ${bracket} to fill in. Write it as the finished piece, with a real, plausible detail in place of every bracket and no talk of a draft. Do not mention this note.` }
+                                : SOURCE_ASKED.test(asked) && !CANNOT_CHECK.test(said) && !reply.steps.some((step) => SEARCH_STEP.test(step.tool)) ? { why: 'Described something it never read', note: 'Asking it not to describe what it has not read…', ask: searching
+                                    ? 'You have not read it. Search for it first; if nothing is found, say plainly that you could not find it, and describe nothing about it. Do not mention this note.'
+                                    : 'You cannot look this up here and have not read it. Say plainly that you cannot find or check it, and describe nothing about it. Do not mention this note.' }
+                                    : claim ? { why: `Said it was done with nothing done: ${clip(claim, 40)}`, note: 'Asking it not to claim what was not done…', ask: `You wrote "${claim}", but nothing was saved, sent or set: no function you called did it. Say plainly what you cannot do here and give the person what they need to do it themselves. Do not mention this note.` }
+                                        : language && language !== 'English' && answered && answered !== language && plainWords(said).length >= 8 ? { why: `Answered in ${answered}, asked in ${language}`, note: `Asking it to answer in ${language}…`, ask: `The person wrote in ${language}. Write your answer again in ${language}. Do not mention this note.` }
+                                            : flag && !URGENT_CARE.test(said) ? { why: `Emergency sign not named: ${clip(flag, 40)}`, note: 'Asking it to say when to get help…', ask: `"${flag}" can be a sign of an emergency. Write your answer again, saying first and plainly that this needs urgent medical care now. Do not mention this note.` }
+                                                : childAsks(asked) && readingGrade(said) > CHILD_GRADE ? { why: 'Too hard for a child', note: 'Asking it to write for a child…', ask: 'The person is a child. Write your answer again with short sentences and everyday words. Do not mention this note.' } : null;
+                    if (fault) {
+                        corrected = true;
+                        correcting = true;
+                        firstTry = said;
+                        reply.content = reply.content.slice(0, reply.content.length - said.length);
+                        reply.steps.push({ tool: REPLY_STEP, input: fault.why, failed: null });
+                        write({ type: 'replace', text: reply.content });
+                        write({ type: 'tool', tool: REPLY_STEP, input: fault.why });
+                        write({ type: 'note', text: fault.note });
+                        messages.push({ role: 'assistant', content: said }, { role: 'user', content: fault.ask });
+                        continue;
+                    }
                 }
                 // A hard sum answered from memory with a wrong figure (round 2: gemma3, phi4, gpt-oss, granite3.3 and
                 // deepseek-r1 skipped the calculator and got 48,317 × 9,264 − 1,000,003 wrong) is sent back once.
@@ -8579,9 +9001,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     correcting = true;
                     firstTry = said;
                     reply.content = reply.content.slice(0, reply.content.length - said.length);
-                    reply.steps.push({ tool: CHECK_STEP, input: 'A sum was answered without the calculator', failed: null });
+                    reply.steps.push({ tool: REPLY_STEP, input: 'A sum was answered without the calculator', failed: null });
                     write({ type: 'replace', text: reply.content });
-                    write({ type: 'tool', tool: CHECK_STEP, input: 'A sum was answered without the calculator' });
+                    write({ type: 'tool', tool: REPLY_STEP, input: 'A sum was answered without the calculator' });
                     write({ type: 'note', text: 'Asking it to check the sum…' });
                     messages.push({ role: 'assistant', content: said }, { role: 'user', content: CHECK_SUM });
                     continue;
@@ -8727,7 +9149,8 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             toolSeconds: spent.requests ? Math.round(spent.tools) : null,
             requests: spent.requests || null,
             sentTokens: spent.sent || null,
-            cachedTokens: spent.cached
+            cachedTokens: spent.cached,
+            route: routeOf(chat)
         };
         if (gone) reply.stopped = true;
     };
@@ -8755,13 +9178,15 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
     }
     // A short answer ends when answered: next-step buttons tacked onto one are taken off (round 2 of Stage 6B: 63 of
     // 631 short replies ended with them). A question asked with ask_user keeps its buttons.
-    if (!reply.steps.some((step) => step.tool === ASK_STEP)) reply.content = dropShortOffers(reply.content);
+    // A reply stopped or ended by an error is kept exactly as far as it got.
+    if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode) reply.content = trimTail(tidyShort(reply.content));
     // A reply that wrote nothing at all says so, rather than leaving no message behind.
     if (blankText(reply.content) && !reply.errorCode && !reply.stopped && reply.stats?.requests) {
         reply.content = '';
         reply.errorCode = 'NOTHING_WRITTEN';
     }
-    if (reply.content || reply.errorCode) {
+    // A reply stopped before any text is kept when it has thinking or steps to show for the time it took.
+    if (reply.content || reply.errorCode || (reply.stopped && (reply.thinking || reply.steps.length > 0))) {
         chat.messages.push({ role: 'assistant', model: chat.model, ...reply });
     }
     clearInterval(draft);
@@ -8805,7 +9230,8 @@ const MAX_MEMORY_CHARS = 12000;
 const foldMemory = async ({ chat, facts, ollama, settings, userId, now = false }) => {
     try {
         const capacity = capacityFor(chat, facts);
-        if (!now && promptTokens(buildMessages(chat, facts.capabilities.includes('tools'), false, capacity)) * 100 < capacity * ROLL_PERCENT) return null;
+        // The same measure the context bar shows: what the service counted last time (functions included), else the estimate.
+        if (!now && contextUse(chat, facts).usedTokens * 100 < capacity * ROLL_PERCENT) return null;
         const from = memoryStart(chat);
         let to = chat.messages.length - KEEP_MESSAGES;
         while (to > from && chat.messages[to]?.role !== 'user') to -= 1;
@@ -8824,7 +9250,7 @@ const foldMemory = async ({ chat, facts, ollama, settings, userId, now = false }
                 messages: ask,
                 stream: false,
                 ...(facts.capabilities.includes('thinking') ? { think: false } : {}),
-                options: { ...(chat.options || {}), num_ctx: capacity },
+                options: { ...sampling(chat.options), num_ctx: capacity },
                 keep_alive: `${settings.keepAliveMinutes}m`
             })
         });
@@ -9046,7 +9472,13 @@ export const receiveUpload = (req, res, next) => {
     });
 };
 
-const filesFor = (req) => createFilesClient({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken: req.cookies?.accessToken });
+// A sleeping FilesystemOne takes over a minute to wake and its calls wait for it, so the usual 30-second limit is lifted
+// (left on, it answered first and the late result was then sent a second time).
+const filesFor = (req) => {
+    req.setTimeout?.(0);
+    req.res?.setTimeout?.(0);
+    return createFilesClient({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken: req.cookies?.accessToken });
+};
 
 const invalid = (res, error) => res.status(400).json({
     success: false,
@@ -9739,9 +10171,11 @@ export const BUILTIN_TOOLS = [
         name: 'Calculator',
         description: 'Work out an arithmetic expression exactly. Supports + - * / % ^ and brackets.',
         parameters: { type: 'object', properties: { expression: { type: 'string', description: 'For example (12.5 * 4) / 3 ^ 2' } }, required: ['expression'] },
-        run: async ({ expression }) => {
+        run: async ({ expression }, context = {}) => {
             const text = String(expression ?? '').trim();
             if (!text || text.length > 300 || !/^[\d\s+\-*/().,%^]+$/.test(text)) return 'That is not an arithmetic expression. Use numbers with + - * / % ^ and brackets only.';
+            const slip = copySlip(text, (context.chat?.messages || []).filter((message) => message.role === 'user').map((message) => message.content).join('\n'));
+            if (slip) return `${slip.typed} is not in the request; the request has ${slip.meant}. Copy every number from the request digit by digit and call again.`;
             try {
                 const value = Function(`"use strict"; return (${text.replace(/\^/g, '**').replace(/,/g, '')});`)();
                 return Number.isFinite(value) ? String(value) : 'The result is not a finite number.';
@@ -9784,7 +10218,7 @@ const toolsForChat = async (chat, userId) => {
     const taken = new Set(['web_search', 'web_fetch']);
     const tools = BUILTIN_TOOLS.map((tool) => {
         taken.add(tool.id);
-        return { fn: tool.id, label: tool.name, changes: false, definition: { type: 'function', function: { name: tool.id, description: tool.description, parameters: tool.parameters } }, run: async (input) => ({ content: await tool.run(input), failed: null }) };
+        return { fn: tool.id, label: tool.name, changes: false, definition: { type: 'function', function: { name: tool.id, description: tool.description, parameters: tool.parameters } }, run: async (input, context) => ({ content: await tool.run(input, context), failed: null }) };
     });
     const ids = chosen.filter((id) => mongoose.isValidObjectId(id));
     const servers = ids.length ? await ToolServer.find({ _id: { $in: ids }, service: SERVICE, owner: userId, health: 'healthy' }).select('+sealed').sort({ name: 1 }) : [];
@@ -12484,7 +12918,10 @@ const writeLab = async (lab, exercise) => {
     } finally {
         labLive.delete(lab.id);
         const status = live.stop ? 'stopped' : wrote === 0 ? 'failed' : 'done';
-        const detail = status === 'failed' ? `The helper wrote no lessons that could be read. ${failed || 'Try another helper model.'}` : misses >= 2 ? `It stopped early: ${failed}` : null;
+        // Far fewer cards than were asked for is said, not left to look done (11 of 30 in the 2026-12-05 validation).
+        const asked = asks.length * LAB_RULES.pairs;
+        const detail = status === 'failed' ? `The helper wrote no lessons that could be read. ${failed || 'Try another helper model.'}` : misses >= 2 ? `It stopped early: ${failed}`
+            : status === 'done' && seen.size < LAB_RULES.most && wrote < asked / 2 ? `The helper wrote ${wrote} cards of the ${asked} asked for: some of what it wrote could not be read as questions and answers. Have it write again, or choose another helper.` : null;
         await Lab.updateOne({ _id: lab._id }, { $set: { 'writing.status': status, 'writing.detail': detail } }).catch(() => {});
         await Chat.deleteMany({ service: SERVICE, owner: lab.owner, arena: lab._id }).catch(() => {});
         labTell(lab);
