@@ -4373,6 +4373,12 @@ const CAD_CHANGE = {
         if (String(input?.show ?? '').trim()) return { content: shownLines(held.code, input.show) };
         const edited = editHeld(held.code, input, Boolean(String(input?.params ?? '').trim()));
         if (edited.problem) return { content: `Nothing was changed or run. ${edited.problem}`, failed: 'failed' };
+        const broke = input?.unfinished !== true && !indentFault(held.code) && indentFault(edited.code);
+        if (broke) {
+            const named = (Array.isArray(input?.change) ? input.change : [input?.change]).map((one) => lineSpan(one?.lines)).filter(Boolean);
+            const where = named.map(([from, to]) => shownLines(held.code, `${Math.max(1, from - 2)}-${to + 2}`)).join('\n');
+            return { content: `Nothing was changed or run: after that change line ${broke.line} would break the script (${broke.why}). The script is as it was.${where ? ` The lines that change named read:\n${where}` : ''}\nGive the right lines, or find with text copied from the script.`, failed: 'failed' };
+        }
         if (input?.unfinished === true) return keepPart('cad', edited.code, held, context, 'cad_change');
         return buildCad(edited.code, { ...input, name: held.name, save_to: held.folder }, context, held.mode);
     }
@@ -5587,16 +5593,25 @@ print('EXPORTED %s %d %d' % (out, os.path.getsize(out), len(mesh.faces)))
 `;
 const cadName = (given, fallback) => String(given ?? '').trim().toLowerCase().replace(/\.py$/, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || fallback;
 const MAX_CAD_BLOCK = 950000;
+// A model's export that names a file outside ./output/, or a script that makes result and exports nothing, is put right
+// before it runs: it is the one thing the skill's examples all end with, and small models miss it most.
+export const tidyExports = (code, name) => {
+    let out = code.replace(/\b(export_(step|stl))\(\s*([^,()]+?)\s*,\s*(['"])([^'"\n]*)\4/g, (all, call, kind, shape, quote, path) => (/^(\.\/)?output\//.test(path) ? all
+        : `${call}(${shape}, "./output/${cadName(path.split('/').pop().replace(/\.(step|stp|stl)$/i, ''), name)}.${kind}"`));
+    if (!/\bexport_(step|stl)\(|exporters\.export\(|\.export\(/.test(out) && /^result\s*=/m.test(out)) out = `${out.replace(/\s+$/, '')}\n\nexport_step(result, "./output/${name}.step")\nexport_stl(result, "./output/${name}.stl")`;
+    return out;
+};
 const buildCad = async (given, input, context, mode) => {
     const { show, kept, chat, userId } = context;
-    const code = given.replace(/\r\n/g, '\n').trim();
+    const name0 = cadName(input?.name, mode === 'model' ? 'model' : 'mechanism');
+    const code = mode === 'model' ? tidyExports(given.replace(/\r\n/g, '\n').trim(), name0) : given.replace(/\r\n/g, '\n').trim();
     const change = 'cad_change';
     const nothing = (why) => ({ content: `Nothing was run. ${why}`, failed: 'failed' });
     if (!code || code.startsWith(PROGRAM_AWAY)) return nothing(`Give the whole script, or mend the last one with ${change}.`);
     if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
     if (mode === 'model' && !/\b(build123d|cadquery)\b/.test(code)) return nothing('A CadSmith model is a build123d or CadQuery script, as references/build123d-guide.md shows: it starts with from build123d import * and ends by exporting to ./output/<name>.step and ./output/<name>.stl.');
     if (mode === 'mechanism' && !/\bmech\b/.test(code)) return nothing('A CadSmith mechanism is written with the skill\'s mech library, as its examples are: def build(...) -> Assembly, ending with run(build()).');
-    const name = cadName(input?.name, mode === 'model' ? 'model' : 'mechanism');
+    const name = name0;
     const folder = inHome(String(input?.save_to ?? '').trim() || 'CadSmith');
     keepFigure(userId, chat, { code, name, mode, folder }, 'cad');
     const params = String(input?.params ?? '').split(/[\s,]+/).filter((one) => /^[\w.]+=[\w.:+-]+$/.test(one)).slice(0, 12);
@@ -6037,7 +6052,34 @@ const shownLines = (code, wanted) => {
     const [first, last = first] = String(wanted).match(/\d+/g)?.map(Number) || [1, SHOWN_LINES];
     const from = Math.min(Math.max(first, 1), lines.length);
     const to = Math.min(Math.max(last, from), from + SHOWN_LINES - 1, lines.length);
-    return `Lines ${from} to ${to} of ${lines.length}:\n${lines.slice(from - 1, to).join('\n')}`;
+    return `Lines ${from} to ${to} of ${lines.length} (line: text):\n${lines.slice(from - 1, to).map((line, at) => `${String(from + at).padStart(4)}: ${line}`).join('\n')}`;
+};
+// Where a Python script's blocks stop lining up, found without Python: a block opener with nothing indented under it, a
+// line indented with no opener above, or a line outdented to no level it had. Lines inside open brackets are skipped.
+export const indentFault = (code) => {
+    const lines = String(code ?? '').replace(/\r\n/g, '\n').split('\n');
+    const levels = [0];
+    let depth = 0;
+    let opener = null;
+    let joined = false;
+    for (const [at, raw] of lines.entries()) {
+        const text = raw.replace(/("""|''')[\s\S]*?\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""').replace(/#.*$/, '');
+        const starts = depth === 0 && !joined && text.trim() !== '';
+        if (starts) {
+            const indent = raw.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;
+            if (opener && indent <= levels.at(-1)) return { line: at + 1, why: `nothing is indented under line ${opener}, which ends with a colon` };
+            if (opener) levels.push(indent);
+            else if (indent > levels.at(-1)) return { line: at + 1, why: 'it is indented with no block above it' };
+            while (indent < levels.at(-1)) levels.pop();
+            if (indent !== levels.at(-1)) return { line: at + 1, why: 'its indent matches no block above it' };
+            opener = null;
+        }
+        for (const char of text) depth += '([{'.includes(char) ? 1 : ')]}'.includes(char) ? -1 : 0;
+        depth = Math.max(depth, 0);
+        joined = /\\\s*$/.test(text);
+        if (depth === 0 && !joined && text.trim().endsWith(':') && (starts || opener === null)) opener = at + 1;
+    }
+    return opener ? { line: opener, why: 'the script ends before anything is indented under this line' } : null;
 };
 // What a script that failed is told besides the error, whatever skill it is for: the lines the error names and the lines
 // that hold a name it complains of. A model's own script is put away to save room, and without this it asks for it back
