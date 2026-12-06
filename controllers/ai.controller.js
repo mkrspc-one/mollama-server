@@ -3679,14 +3679,36 @@ const SKILL_STEP = 'Skill';
 // The page a skill says to read before anything is built with it, given with the skill when it fits: a small model opens
 // the skill and goes straight to building. One too long for the room is named instead.
 const FIRST_PAGES = {
-    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { file: 'examples/spring-button.js' }],
-    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/README.md' }, { file: 'examples/bracket.py' }],
+    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { closest: 'examples/spring-button.js' }],
+    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/README.md' }, { closest: 'examples/bracket.py' }],
     'cadsmith-make-mechanism': [{ file: 'references/mech-api.md' }],
     'anatomy-anatomy': [{ file: 'examples/dial-indicator/build.mjs' }]
 };
-const firstPages = (skill, capacity, kept) => {
+// Of a skill's worked examples, the one whose line in examples/README.md shares most words with the request: a library
+// may hold many, and only the nearest is sent ahead (the others stay files the model can open). None matching, the
+// skill's usual one.
+const EXAMPLE_LINE = /^\s*-\s*`?((?:examples\/)?[\w./-]+\.(?:js|mjs|py))`?\s*(?:\([^)]*\))?\s*:\s*(.+)$/;
+const wordsOf = (text) => new Set(String(text ?? '').toLowerCase().match(/[a-z][a-z-]{2,}/g)?.map((word) => word.replace(/(ies)$/, 'y').replace(/(?<!s)s$/, '')).filter((word) => !STOP_WORDS.has(word)) || []);
+const STOP_WORDS = new Set(['the', 'and', 'with', 'for', 'that', 'this', 'from', 'make', 'draw', 'model', 'figure', 'isometric', 'each', 'one', 'two', 'into', 'its', 'are', 'how', 'show', 'what', 'about', 'please', 'mm', 'wide', 'thick', 'long', 'tall', 'deep']);
+export const closestExample = (skill, asked, fallback) => {
+    const index = skillFileText(skill, 'examples/README.md') || '';
+    const wanted = wordsOf(asked);
+    let best = { file: fallback, score: 0 };
+    for (const line of index.split('\n')) {
+        const found = EXAMPLE_LINE.exec(line);
+        if (!found) continue;
+        const file = found[1].startsWith('examples/') ? found[1] : `examples/${found[1]}`;
+        const words = wordsOf(`${found[1].replace(/[/._-]/g, ' ')} ${found[2]}`);
+        const score = [...wanted].filter((word) => words.has(word)).length;
+        if (score > best.score && skillFileText(skill, file)) best = { file, score };
+    }
+    return best.file;
+};
+const firstPages = (skill, capacity, kept, asked = '') => {
     const lines = [];
-    for (const { file, until } of FIRST_PAGES[skill.id] || []) {
+    for (const page of FIRST_PAGES[skill.id] || []) {
+        const { until } = page;
+        const file = page.closest ? closestExample(skill, asked, page.closest) : page.file;
         const key = `file:${skill.id}/${file}`;
         const whole = skillFileText(skill, file);
         if (!whole || kept?.has(key)) continue;
@@ -3698,7 +3720,7 @@ const firstPages = (skill, capacity, kept) => {
         }
         kept?.set(key, until ? true : 'given');
         // A worked example is a whole file that passes the skill's checks: the model starts from it and changes what differs.
-        const example = /^examples\/[^/]+\.(js|mjs|py)$/.test(file);
+        const example = /^examples\/(?:[\w-]+\/)?[^/]+\.(js|py)$/.test(file);
         lines.push(`${file}${example ? ' (a complete example that passes every check: start from it and change only what your request needs)' : ''}:\n\n${text}`);
     }
     return lines.length > 0 ? `\n\nREAD BEFORE YOU BUILD\n${lines.join('\n\n')}` : '';
@@ -3776,7 +3798,7 @@ export const nearSkill = (list, given) => {
     const near = list.filter((skill) => skill.id.split('-').includes(wanted) || skill.name.toLowerCase().split(/\s+/).includes(words) || skill.name.toLowerCase().includes(words) || skill.id.endsWith(`-${wanted}`));
     return near.length === 1 ? near[0] : null;
 };
-const openSkillTool = (listedAll, others = [], capacity = Infinity, light = false, matched = null) => {
+const openSkillTool = (listedAll, others = [], capacity = Infinity, light = false, matched = null, asked = '') => {
     // With search before sending, the skills that match this request come first and are named; the others stay on and
     // can still be opened, but the model is not asked to weigh each of them.
     const hits = matched?.skills || null;
@@ -3810,9 +3832,9 @@ const openSkillTool = (listedAll, others = [], capacity = Infinity, light = fals
             const skill = find(input);
             if (skill && isLong(skill, capacity)) {
                 const answer = skillInParts(skill, capacity, input?.part);
-                return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
+                return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept, asked)}${companionsOf(skill, others)}` };
             }
-            return skill ? { content: `${skill.text}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` } : { content: `There is no skill by that name in this chat. The skills are: ${listed.map((one) => one.name).join(', ')}.`, failed: 'failed' };
+            return skill ? { content: `${skill.text}${firstPages(skill, capacity, kept, asked)}${companionsOf(skill, others)}` } : { content: `There is no skill by that name in this chat. The skills are: ${listed.map((one) => one.name).join(', ')}.`, failed: 'failed' };
         }
     };
 };
@@ -8482,7 +8504,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const habits = habitsOf(chat.model);
         const light = facts.capabilities.includes('tools') && (capacityFor(chat, facts) < LIGHT_ROOM || habits.few);
-        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat), requestOf(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         // A chat that plans with skills alone is offered only what opens and works its skills.
         const ownFunctions = new Set(skillFunctionsFor(chat).map((tool) => tool.fn));
         const plainRoute = routeOf(chat) === 'plain';
