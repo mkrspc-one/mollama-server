@@ -6287,6 +6287,13 @@ const skillOwners = (chat, withFiles) => {
     for (const fn of PROGRAM_CALLS) if (!owners.has(fn)) owners.set(fn, []);
     return owners;
 };
+// The functions that start a skill's work. Each needs its skill's page read first; changes, reads and lookups do not.
+const FIRST_BUILDS = new Set(['hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
+// The chat's skill that owns a function, when none of the skills that own it has been opened yet.
+const unreadOwner = (chat, fn, opened) => {
+    const owners = skillsOf(chat).filter((skill) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === fn));
+    return owners.length > 0 && !owners.some((skill) => opened.has(skill.id)) ? owners[0] : null;
+};
 const skillFunctionsFor = (chat) => {
     const active = skillsOf(chat);
     // Skills of one project share functions, and a chat is offered each once.
@@ -9040,8 +9047,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // A small model sometimes calls a skill by its own name instead of through the function that opens it.
                     const real = chatTools.find((tool) => tool.fn === name);
                     const opener = real || SEARCH_TOOLS.some((tool) => tool.function.name === name) ? null : chatTools.find((tool) => tool.knows?.(name));
-                    const mine = real || opener;
-                    const given = opener ? opener.slip(name) : toolArguments(call.function?.arguments);
+                    // A skill's build is never run before its page is read: the call opens the skill instead, and the
+                    // model is told to build again once it has worked by it.
+                    const unread = FIRST_BUILDS.has(real?.fn) ? unreadOwner(chat, real.fn, openSkills) : null;
+                    const reader = unread ? chatTools.find((tool) => tool.fn === 'open_skill') : null;
+                    const mine = reader || real || opener;
+                    const given = reader ? { skill: unread.name } : opener ? opener.slip(name) : toolArguments(call.function?.arguments);
                     const input = mine?.shown ? mine.shown(given) : mine ? clip(JSON.stringify(given), 500) : toolInput(name, call.function?.arguments);
                     const step = { tool: mine ? mine.label : name, input, failed: null };
                     const sent = PROGRAM_CALLS.has(mine?.fn) || FIGURE_CALLS.has(mine?.fn) ? sentText(given) : '';
@@ -9070,6 +9081,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     if (outcome.failed === 'failed' && (FIGURE_KINDS[mine?.fn] || PROGRAM_CALLS.has(mine?.fn))) {
                         outcome.content = `${outcome.content}${scriptHelp(PROGRAM_CALLS.has(mine.fn) ? chatPrograms.get(programKey(userId, chat))?.code : keptFigure(userId, chat, FIGURE_KINDS[mine.fn]), outcome.content)}`;
                     }
+                    if (reader && !outcome.failed) outcome.content = `${name} was not run: the ${unread.name} skill had not been read in this chat. Here it is. Work by it, then call ${name} again.\n\n${outcome.content}`;
+                    if (mine?.fn === 'open_skill' && !outcome.failed) {
+                        const wanted = String(given?.skill ?? '').trim().toLowerCase();
+                        const read = skillsOf(chat).find((one) => one.name.toLowerCase() === wanted || one.id === wanted);
+                        if (read && !light) openSkills.add(read.id);
+                    }
                     // A skill just opened brings its own functions and files with it, and the model is told which.
                     if (light && mine?.fn === 'open_skill' && !outcome.failed) {
                         const wanted = String(given?.skill ?? '').trim().toLowerCase();
@@ -9095,7 +9112,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const pictures = Array.isArray(outcome.images) && outcome.images.length > 0 ? outcome.images : null;
                     const seesPictures = facts.capabilities.includes('vision');
                     messages.push({ role: 'tool', tool_name: name, content: pictures && !seesPictures ? `${outcome.content}\n\nThis model cannot see pictures, so they were not sent.` : outcome.content, ...(pictures && seesPictures ? { images: pictures } : {}) });
-                    if (GUIDE_CALLS.has(name) && !outcome.failed) pagesGiven.add(messages.at(-1));
+                    if ((GUIDE_CALLS.has(name) || reader) && !outcome.failed) pagesGiven.add(messages.at(-1));
                     awayKeys.delete(same);
                     marks.push({ index: messages.length - 1, fn: mine ? mine.fn : name, given: given ?? input, key: same, round });
                     if (outcome.compress) {
