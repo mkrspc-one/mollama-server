@@ -115,6 +115,11 @@ const ERROR_TABLE = {
         message: 'This document is longer than this model can read.',
         action: 'Use a shorter document, or pick a model that can read more.'
     },
+    FOLDER_NOT_FOUND: {
+        status: 404,
+        message: 'That folder is not searched on that computer.',
+        action: 'Refresh the list of folders.'
+    },
     FILE_TOO_LARGE: {
         status: 413,
         message: 'This file is larger than 20 MB.',
@@ -227,7 +232,7 @@ const ERROR_TABLE = {
     },
     FILE_SEARCH_NO_CREDIT: {
         status: 402,
-        message: 'Your Mollama credit is too low to index or search your FilesystemOne folders.',
+        message: 'Your Mollama credit is too low to index your FilesystemOne folders. Searching what is indexed stays free.',
         action: 'Add credit on the Billing page. Folders on your own computer can be searched free through the desktop app.'
     },
     FILE_SEARCH_OFF: {
@@ -427,6 +432,12 @@ export const createOllamaClient = (host, fetchThrough = null) => {
     };
 };
 
+// What a desktop app says of its searchable folders, checked: a key, a path and counts only.
+const FOLDER_STATES = new Set(['indexing', 'ready', 'waiting', 'failed']);
+export const foldersFrom = (list) => (Array.isArray(list) ? list : []).slice(0, 20)
+    .filter((one) => one && /^folder-[a-f0-9]{8,32}$/.test(String(one.key || '')) && one.path)
+    .map((one) => ({ key: String(one.key), path: String(one.path).slice(0, 500), files: Math.max(0, Number(one.files) || 0), pieces: Math.max(0, Number(one.pieces) || 0), state: FOLDER_STATES.has(one.state) ? one.state : 'ready', problem: one.problem ? String(one.problem).slice(0, 40) : null, at: Number(one.at) || null }));
+
 // Holds the live connection from each signed-in desktop app and carries Ollama requests to it.
 // A request travels as { id, type: 'request', method, path, headers, body } and comes back as
 // 'head', then 'chunk' messages (base64), then 'end'; 'ask' fetches hardware or disk details.
@@ -482,6 +493,7 @@ export class DeviceGateway extends EventEmitter {
 
     attach(deviceId, ws, hello = {}, publicAddress = null) {
         const entry = { ws, pending: new Map(), publicAddress, resume: hello.resume === true, since: Date.now(), missed: 0, abilities: Array.isArray(hello.abilities) ? hello.abilities.map(String) : [] };
+        entry.folders = entry.abilities.includes('folders') ? foldersFrom(hello.folders) : [];
         const earlier = this.devices.get(deviceId);
         this.devices.set(deviceId, entry);
         // What was being asked when the link dropped moves to the new one, from the last piece that arrived.
@@ -522,6 +534,11 @@ export class DeviceGateway extends EventEmitter {
             if (message.type === 'pool-state') {
                 entry.pool = message.data && typeof message.data === 'object' ? message.data : null;
                 this.emit('pool', deviceId, entry.pool);
+                return;
+            }
+            if (message.type === 'folders-state') {
+                entry.folders = foldersFrom(message.data?.folders);
+                this.emit('folders', deviceId, entry.folders);
                 return;
             }
             if (message.type === 'train-state') {
@@ -686,6 +703,27 @@ export class DeviceGateway extends EventEmitter {
 
     async search(deviceId, keys, query, rules) {
         return (await this.request(deviceId, { type: 'search', keys, query, rules }, 30000)).passages || [];
+    }
+
+    // Folders on the person's computer that its app indexed and searches itself ("folders" in its hello); the server
+    // hears only each one's path and counts, in memory.
+    folders(deviceId) {
+        return this.devices.get(String(deviceId))?.folders || [];
+    }
+
+    async searchFolders(deviceId, query, rules) {
+        return (await this.request(deviceId, { type: 'search', folders: true, query, rules }, 30000)).passages || [];
+    }
+
+    canFolders(deviceId) {
+        return Boolean(this.devices.get(String(deviceId))?.abilities.includes('folders'));
+    }
+
+    async removeFolder(deviceId, key) {
+        const done = await this.request(deviceId, { type: 'folder', action: 'remove', key }, 30000);
+        const entry = this.devices.get(String(deviceId));
+        if (entry) entry.folders = (entry.folders || []).filter((folder) => folder.key !== key);
+        return done;
     }
 
     forget(deviceId, keys) {

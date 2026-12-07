@@ -4758,6 +4758,45 @@ export const objectText = (extract, most = 4000) => {
     }
     return clip(parts.filter(Boolean).join('\n\n'), most);
 };
+// The parts an article names, pulled out by rule with no model (study R9/C17): words for the parts of things, counted
+// over the opening and every section but history and the like, three times over after "consists of", "with a" and their
+// kind, kept when named twice; a describing word goes with a part when it is used twice. On ten articles (pipe wrench,
+// door, stapler, bicycle, seesaw, office chair, kettle, C-clamp, hinge, desk lamp) it gave each one's main parts.
+const PART_NOUNS = ['handle', 'grip', 'jaw', 'tooth', 'knob', 'spring', 'lever', 'screw', 'bolt', 'nut', 'washer', 'pad', 'frame', 'seat', 'backrest', 'armrest', 'arm', 'leg', 'foot', 'base', 'wheel', 'caster', 'castor', 'axle', 'hinge', 'pin', 'blade', 'lid', 'spout', 'shaft', 'gear', 'chain', 'pedal', 'saddle', 'fork', 'handlebar', 'crank', 'brake', 'cable', 'plate', 'panel', 'rail', 'rung', 'latch', 'knuckle', 'leaf', 'magazine', 'anvil', 'hammer', 'stem', 'cap', 'button', 'switch', 'cord', 'bulb', 'shade', 'socket', 'motor', 'piston', 'cylinder', 'valve', 'hose', 'tube', 'ring', 'bracket', 'track', 'drawer', 'shelf', 'hook', 'strap', 'buckle', 'mount', 'housing', 'cover', 'filter', 'nozzle', 'tip', 'head', 'neck', 'trigger', 'barrel', 'element', 'jamb', 'threshold', 'lintel', 'stile', 'mullion', 'sash', 'pane', 'lock', 'bearing', 'sprocket', 'derailleur', 'spoke', 'rim', 'hub', 'tyre', 'tire', 'joint', 'body', 'thermostat', 'boom', 'counterweight', 'fulcrum', 'pivot', 'plank', 'beam', 'post', 'column', 'clamp', 'thread', 'collar', 'sleeve', 'bushing', 'roller', 'belt', 'pulley', 'disc', 'dial', 'needle', 'lens', 'mirror', 'stand', 'lift', 'cushion', 'staple', 'channel', 'carriage', 'spindle', 'shank', 'heel', 'face', 'board', 'vessel', 'whistle', 'bottom', 'door', 'doorknob', 'flap', 'tray', 'basket', 'deck', 'chassis', 'screen', 'keyboard', 'battery', 'speaker'];
+const PART_HEADS = new Map([...PART_NOUNS.flatMap((one) => [[one, one], [/(s|sh|ch|x)$/.test(one) ? `${one}es` : `${one}s`, one]]), ['teeth', 'tooth'], ['feet', 'foot'], ['leaves', 'leaf'], ['shelves', 'shelf']]);
+const PART_CUES = /\b(consists? of|comprises?|composed of|made up of|with an? |has an? |have an? |features?|fitted with|equipped with|attached to)\b/;
+const NOT_DESCRIBING = new Set(['the', 'a', 'an', 'its', 'their', 'his', 'her', 'your', 'this', 'that', 'these', 'those', 'two', 'three', 'four', 'five', 'several', 'other', 'same', 'each', 'every', 'one', 'some', 'many', 'more', 'most', 'of', 'and', 'or', 'with', 'on', 'in', 'to', 'by', 'for', 'from', 'at', 'as', 'is', 'are', 'was', 'be', 'which', 'no', 'not', 'any', 'all', 'such', 'also', 'only', 'new', 'old', 'own', 'single', 'both', 'second', 'first', 'smaller', 'larger', 'small', 'large', 'very', 'than', 'it', 'they', 'has', 'have', 'had', 'can', 'may', 'will', 'into', 'out', 'up', 'down', 'over', 'under', 'between', 'about', 'without', 'while', 'when', 'where', 'whose', 'called', 'known', 'common', 'modern', 'typical', 'standard', 'main', 'whole', 'entire', 'certain', 'various', 'different', 'similar', 'use']);
+const NOT_PART_SECTIONS = /histor|etymolog|referenc|see also|external|further|notes?$|bibliograph|gallery|culture|popular|legal|patent|manufacturers|compan|market|citation|sources|similar|related|name/i;
+export const objectParts = (extract, title = '', most = 10) => {
+    const pieces = String(extract || '').split(/^(={2,})\s*(.+?)\s*\1\s*$/m);
+    const texts = [pieces[0]];
+    for (let at = 1; at + 2 < pieces.length + 1; at += 3) if (!NOT_PART_SECTIONS.test(pieces[at + 1] || '')) texts.push(pieces[at + 2] || '');
+    const itself = new Set((String(title).toLowerCase().match(/[a-z]+/g) || []).map((word) => PART_HEADS.get(word) || word));
+    const found = new Map();
+    for (const sentence of texts.join('\n').toLowerCase().split(/(?<=[.!?])\s+|\n/)) {
+        const cue = sentence.search(PART_CUES);
+        const words = sentence.match(/[a-z][a-z-]*/g) || [];
+        let place = 0;
+        words.forEach((word, at) => {
+            place = sentence.indexOf(word, place);
+            const head = PART_HEADS.get(word);
+            if (!head || itself.has(head)) return;
+            const before = words[at - 1];
+            const describing = before && !NOT_DESCRIBING.has(before) && !PART_HEADS.has(before) && before.length > 2 && !/(ly|ed)$/.test(before) ? before : null;
+            const entry = found.get(head) || { head, count: 0, order: found.size, by: new Map() };
+            entry.count += cue >= 0 && place > cue ? 3 : 1;
+            if (describing) entry.by.set(describing, (entry.by.get(describing) || 0) + 1);
+            found.set(head, entry);
+        });
+    }
+    return [...found.values()].filter((entry) => entry.count >= 2)
+        .sort((a, b) => b.count - a.count || a.order - b.order).slice(0, most)
+        .sort((a, b) => a.order - b.order)
+        .map((entry) => {
+            const by = [...entry.by].filter(([, count]) => count >= 2).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([word]) => word);
+            return by.length === 1 ? `${by[0]} ${entry.head}` : by.length === 2 ? `${entry.head} (${by.join(', ')})` : entry.head;
+        });
+};
 const remoteImage = async (address) => {
     try {
         const { stream, contentType } = await fetchRemote(address);
@@ -4796,8 +4835,9 @@ const LOOK_UP_OBJECT = {
             const page = (await medicalJson(`${WIKI}?action=query&prop=extracts|pageimages&explaintext=1&exsectionformat=wiki&piprop=thumbnail&pithumbsize=512&redirects=1&format=json&formatversion=2&titles=${encodeURIComponent(found.title)}`)).query?.pages?.[0] || {};
             const picture = page.thumbnail?.source ? await remoteImage(page.thumbnail.source) : null;
             const title = page.title || found.title;
+            const named = objectParts(page.extract, title);
             return {
-                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', PLAN_NEXT].join('\n\n'),
+                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', PLAN_NEXT].filter(Boolean).join('\n\n'),
                 ...(picture ? { images: [picture] } : {})
             };
         } catch (error) {
@@ -7266,6 +7306,29 @@ export const turnOnNamed = (owner, content) => {
     return named ? skillsFor(owner).find((skill) => skill.name.toLowerCase() === named || skill.id === named) || null : null;
 };
 const requestOf = (chat) => [...(chat.messages || [])].reverse().find((message) => message.role === 'user' && !turnOnNamed(chat.owner, message.content))?.content || '';
+// What passages are searched for: the request, or for a short follow-up that points back ("And for how many nights?",
+// "What size were they?") the person's request before it as well, by rule and with no model. Small talk is never
+// rewritten, so a "thanks" after a question sends nothing. Measured in D:\projects\model-trial\earlier-eval.mjs.
+const FOLLOW_UP_POINTS = /\b(it|its|that|this|those|these|they|them|their|there|then|one|ones|other|same|he|she|him|her|his)\b/i;
+const FOLLOW_UP_OPENS = /^\s*(and|or|but|also|so|what about|how about|by when|for how|from (which|where)|which one)\b/i;
+const FOLLOW_UP_NOT = /^\s*(hi|hello|hey|thanks|thank you|thx|ok|okay|cool|great|nice|good|perfect|bye|yes|no|sure|got it|lol|never mind|that'?s (all|it)|that is (all|it))\b/i;
+export const searchRequest = (chat) => {
+    const asked = [...(chat.messages || [])].filter((message) => message.role === 'user' && !turnOnNamed(chat.owner, message.content)).map((message) => String(message.content || ''));
+    const request = asked.at(-1) || '';
+    const words = request.trim().split(/\s+/).filter(Boolean).length;
+    if (asked.length < 2 || words === 0 || words > 10 || FOLLOW_UP_NOT.test(request)) return request;
+    if (!FOLLOW_UP_POINTS.test(request) && !FOLLOW_UP_OPENS.test(request)) return request;
+    return `${asked.at(-2).slice(0, QUERY_CHARS)}\n${request}`;
+};
+// Searches with the request as asked, and only when nothing matches and it reads as a follow-up, again with the request
+// before it: "Proofread this landing page copy" points with "this" yet stands alone, and keeps its own matches.
+export const followUpSearch = async (chat, search) => {
+    const request = requestOf(chat);
+    const query = searchRequest(chat);
+    const found = await search(request);
+    if (query === request || found.some((hit) => hit.matches !== false)) return found;
+    return search(query);
+};
 // The skills turned on in a chat that match its newest request, worked out once per reply and read wherever the prompt
 // and the functions are built. Absent when search is off or nothing could be searched.
 const chatMatches = new WeakMap();
@@ -7611,7 +7674,7 @@ export const matchChat = async (chat) => {
     const on = skillsOf(chat).filter((skill) => skill.source !== 'mollama');
     if (on.length === 0) return null;
     try {
-        const found = await searchSkills(on, requestOf(chat), { limit: on.length });
+        const found = await followUpSearch(chat, (text) => searchSkills(on, text, { limit: on.length }));
         // `near`: skills that may help, on a looser bar than a match, for routing alone (round 4: "Grill me on my plan"
         // reached Grilling at 0.087 against the match bar of 0.09 and was sent the plain way, where no skill opens).
         const matched = {
@@ -7783,7 +7846,7 @@ const recallChat = async (chat, capacity) => {
     try {
         let room = Math.floor(capacity * EARLIER_RULES.share) * 4;
         const kept = [];
-        for (const hit of await searchEarlier(chat, requestOf(chat))) {
+        for (const hit of await followUpSearch(chat, (text) => searchEarlier(chat, text))) {
             if (hit.text.length > room) break;
             room -= hit.text.length;
             kept.push(hit);
@@ -7986,7 +8049,7 @@ export const searchFiles = async (owner, request, { limit = EARLIER_RULES.pieces
     return (await rankPieces(pieces, text, (piece) => piece.numbers, { limit, nearest }))
         .map((entry) => ({ path: entry.piece.path, at: entry.piece.at, text: entry.piece.text, meaning: entry.meaning, lift: entry.lift, words: entry.words, matches: entry.matches }));
 };
-const filePassages = (found) => {
+const filePassages = (found, label = 'File') => {
     const ordered = [...found].sort((a, b) => a.path.localeCompare(b.path) || a.at - b.at);
     const blocks = [];
     for (const hit of ordered) {
@@ -7996,8 +8059,29 @@ const filePassages = (found) => {
             last.at = hit.at;
         } else blocks.push({ ...hit });
     }
-    return blocks.map((block) => `[${block.path}]\n${block.text}`).join('\n\n');
+    return blocks.map((block) => `${label}: ${block.path}${block.on ? ` (on their computer ${block.on})` : ''}\n${block.text}`).join('\n\n');
 };
+// Passages of the person's files, each after its file's path, with the ask to name the path before and after them: on
+// 6 Dec a reply used a file's passage without saying where it came from.
+export const fileRecallLines = (found) => (found.length === 0 ? '' : [
+    `Passages from the user's own files that bear on the newest message, word for word, each after the path of the file it comes from. When your reply uses one, say which file it is from by its path, for example: "Your file ${found[0].path} says …".`,
+    filePassages(found),
+    'End of the passages. Name the file\'s path for each one you use.'
+].join('\n\n'));
+// Folders on the person's own computers, indexed and searched there by the desktop app (free): passages come back for
+// the request, and nothing of the files is kept on this server.
+export const searchComputers = async (owner, request, { limit = EARLIER_RULES.pieces, nearest = false } = {}) => {
+    const text = String(request || '').trim();
+    if (!text) return [];
+    const devices = (await ownDevices(owner).lean()).filter((device) => deviceGateway.isOnline(device._id) && deviceGateway.folders(device._id).length > 0);
+    const rules = { lift: EARLIER_RULES.lift, floor: EARLIER_RULES.floor, words: EARLIER_RULES.words, known: EARLIER_RULES.known, limit, nearest };
+    const found = await Promise.all(devices.map(async (device) => (await deviceGateway.searchFolders(device._id, text, rules).catch(() => []))
+        .map((passage) => ({ path: String(passage.path || passage.name || ''), at: Number(passage.at) || 0, text: String(passage.text || ''), on: device.name, matches: passage.matches !== false }))));
+    return found.flat().filter((hit) => hit.path && hit.text);
+};
+const computersWithFolders = async (owner) => (await ownDevices(owner).lean()).some((device) => deviceGateway.isOnline(device._id) && deviceGateway.folders(device._id).length > 0);
+// Two ranked lists taken in turn, so the room is shared.
+const takeInTurn = (one, two) => Array.from({ length: Math.max(one.length, two.length) }, (_, at) => [one[at], two[at]]).flat().filter(Boolean);
 // The person's file search, when they may use it and it has folders, with a check for new and changed files once it is
 // older than `checkMs`.
 const usableFileSearch = async (owner, roles) => {
@@ -8013,8 +8097,8 @@ const recallFiles = async (chat, owner, roles, capacity) => {
     chatFileRecall.delete(chat);
     try {
         const search = await usableFileSearch(owner, roles);
-        if (!search || search.pieces === 0) return [];
-        const found = await searchFiles(owner, requestOf(chat));
+        const found = await followUpSearch(chat, async (text) => takeInTurn(...(await Promise.all([search && search.pieces > 0 ? searchFiles(owner, text) : [], searchComputers(owner, text)]))));
+        if (found.length === 0) return [];
         let room = Math.floor(capacity * EARLIER_RULES.share) * 4;
         const kept = [];
         for (const hit of found) {
@@ -8031,10 +8115,10 @@ const recallFiles = async (chat, owner, roles, capacity) => {
 };
 const fileRecallText = (chat) => {
     const found = chatFileRecall.get(chat) || [];
-    return found.length > 0 ? `Passages from the user's FilesystemOne files that bear on the newest message, word for word, each under its file's path:\n${filePassages(found)}` : '';
+    return fileRecallLines(found);
 };
 const FILE_SEARCH_STEP = 'Search my files';
-const findInFilesTool = (owner) => ({
+const findInFilesTool = (owner, cloud) => ({
     fn: 'find_in_my_files',
     label: FILE_SEARCH_STEP,
     doing: 'Searching your files…',
@@ -8044,19 +8128,20 @@ const findInFilesTool = (owner) => ({
         type: 'function',
         function: {
             name: 'find_in_my_files',
-            description: 'Search the folders of the user\'s FilesystemOne files they made searchable, by meaning and words, for what bears on a question. Returns matching passages word for word, each under its file\'s path; read a whole file with read_my_file.',
+            description: `Search the folders of the user's files they made searchable (${cloud ? 'in FilesystemOne and ' : ''}on their own computers), by meaning and words, for what bears on a question. Returns matching passages word for word, each after its file's path. Name that path when you use a passage.${cloud ? ' Read a whole FilesystemOne file with read_my_file.' : ''}`,
             parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to look for, in a few words or a question' } }, required: ['query'] }
         }
     },
     run: async (input) => {
         const query = String(input?.query ?? '').trim();
         if (!query) return { content: 'Give a query.', failed: 'failed' };
-        const search = await FileSearch.findOne({ service: SERVICE, owner }).lean();
-        if (!search || search.pieces === 0) return { content: 'None of the user\'s folders is indexed yet. Use index_my_folder to ask them for one, or read files with read_my_file.' };
-        const found = await searchFiles(owner, query, { limit: 5, nearest: true });
+        const search = cloud ? await FileSearch.findOne({ service: SERVICE, owner }).lean() : null;
+        const local = await searchComputers(owner, query, { limit: 5, nearest: true });
+        if ((!search || search.pieces === 0) && local.length === 0) return { content: cloud ? 'None of the user\'s folders is indexed yet. Use index_my_folder to ask them for one, or read files with read_my_file.' : 'None of the user\'s folders can be searched right now: the computer that holds them is offline.' };
+        const found = takeInTurn(search?.pieces > 0 ? await searchFiles(owner, query, { limit: 5, nearest: true }) : [], local);
         if (found.length === 0) return { content: 'Nothing in the user\'s indexed folders matches.' };
         const close = found.filter((hit) => hit.matches);
-        return { content: [close.length === 0 && 'Nothing matched closely. The nearest passages:', filePassages(close.length > 0 ? close : found.slice(0, 3)), search.state === 'indexing' && 'Some files are still being indexed.'].filter(Boolean).join('\n\n') };
+        return { content: [close.length === 0 && 'Nothing matched closely. The nearest passages:', filePassages(close.length > 0 ? close : found.slice(0, 3)), search?.state === 'indexing' && 'Some files are still being indexed.', 'Name the file\'s path for each passage you use.'].filter(Boolean).join('\n\n') };
     }
 });
 // Asking to make a folder searchable costs credit, so it always asks the person first, with the cost and the free choice.
@@ -8082,6 +8167,7 @@ const indexFolderTool = (owner) => ({
     run: async (input) => {
         const folder = inHome(String(input?.folder ?? '').trim() || '/');
         const search = await FileSearch.findOne({ service: SERVICE, owner }).lean();
+        if (!(await fileCreditOk(owner, search))) return { content: `${folder} was not indexed: the user's credit is too low to index more. Tell them so, that what is already indexed can still be searched free, and that they can add credit on the Billing page or search folders on their own computer free with the Mollama desktop app.`, failed: 'failed' };
         const folders = [...new Set([...(search?.folders || []), folder])].slice(0, FILE_SEARCH_RULES.folders);
         await grantFolders(owner, folders, filesScope.getStore()?.token);
         return { content: `${folder} is being indexed. It takes a few minutes, and what is done can be searched already. Tell the user it is being indexed and that they can ask about those files; do not name this function or find_in_my_files to them.` };
@@ -8177,15 +8263,18 @@ const recallDocuments = async (chat, owner, capacity) => {
         const text = String(requestOf(chat) || '').trim();
         const onDevice = chat.attachments.filter((attachment) => attachment.indexed && attachment.keptOn);
         if ((pieces.length === 0 && onDevice.length === 0) || !text) return [];
-        const found = pieces.length === 0 ? [] : (await rankPieces(pieces, text, (piece) => piece.numbers, { limit: EARLIER_RULES.pieces }))
-            .map((entry) => ({ path: entry.piece.path, at: entry.piece.at, text: entry.piece.text }));
         const rules = { lift: EARLIER_RULES.lift, floor: EARLIER_RULES.floor, words: EARLIER_RULES.words, known: EARLIER_RULES.known, limit: EARLIER_RULES.pieces };
-        for (const deviceId of new Set(onDevice.map((attachment) => attachment.keptOn))) {
-            if (!deviceGateway.isOnline(deviceId)) continue;
-            const keys = onDevice.filter((attachment) => attachment.keptOn === deviceId).map((attachment) => attachmentKey(chat.id, attachment._id));
-            const passages = await deviceGateway.search(deviceId, keys, text, rules).catch(() => []);
-            found.push(...passages.map((passage) => ({ path: passage.name, at: passage.at, text: passage.text })));
-        }
+        const found = await followUpSearch(chat, async (query) => {
+            const hits = pieces.length === 0 ? [] : (await rankPieces(pieces, query, (piece) => piece.numbers, { limit: EARLIER_RULES.pieces }))
+                .map((entry) => ({ path: entry.piece.path, at: entry.piece.at, text: entry.piece.text }));
+            for (const deviceId of new Set(onDevice.map((attachment) => attachment.keptOn))) {
+                if (!deviceGateway.isOnline(deviceId)) continue;
+                const keys = onDevice.filter((attachment) => attachment.keptOn === deviceId).map((attachment) => attachmentKey(chat.id, attachment._id));
+                const passages = await deviceGateway.search(deviceId, keys, query, rules).catch(() => []);
+                hits.push(...passages.map((passage) => ({ path: passage.name, at: passage.at, text: passage.text })));
+            }
+            return hits;
+        });
         let room = Math.floor(capacity * EARLIER_RULES.share) * 4;
         const kept = [];
         for (const hit of found) {
@@ -8202,7 +8291,7 @@ const recallDocuments = async (chat, owner, capacity) => {
 };
 const documentRecallText = (chat) => {
     const found = chatDocumentRecall.get(chat) || [];
-    return found.length > 0 ? `Passages from the long documents attached to this chat that bear on the newest message, word for word, each under its document's name:\n${filePassages(found)}` : '';
+    return found.length > 0 ? `Passages from the long documents attached to this chat that bear on the newest message, word for word, each after its document's name. When your reply uses one, name the document.\n\n${filePassages(found, 'Document')}` : '';
 };
 
 const findSkillTool = (others) => ({
@@ -9087,7 +9176,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const habits = habitsOf(chat.model);
         const light = facts.capabilities.includes('tools') && (capacityFor(chat, facts) < LIGHT_ROOM || habits.few);
-        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(chat.arena ? [] : fileSearchOn(live.roles) ? [indexFolderTool(userId), findInFilesTool(userId, true)] : (await computersWithFolders(userId)) ? [findInFilesTool(userId, false)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         // A chat that plans with skills alone is offered only what opens and works its skills.
         const ownFunctions = new Set(skillFunctionsFor(chat).map((tool) => tool.fn));
         const plainRoute = routeOf(chat) === 'plain';
@@ -10474,6 +10563,24 @@ export const checkFileSearch = asyncHandler(async (req, res) => {
     indexFiles(req.user.id);
     const search = await FileSearch.findOne({ service: SERVICE, owner: req.user.id }).lean();
     res.status(200).json({ success: true, search: presentFileSearch(search, req.user.roles) });
+});
+
+// Folders on the person's own computers, searched free by the desktop app: listed from what each online app last said,
+// and removed by telling that app, which forgets their pieces. Adding one happens in the app, which picks the folder.
+export const getLocalFolders = asyncHandler(async (req, res) => {
+    const devices = await ownDevices(req.user.id).lean();
+    const folders = devices.filter((device) => deviceGateway.isOnline(device._id)).flatMap((device) => deviceGateway.folders(device._id).map((folder) => ({ ...folder, deviceId: String(device._id), deviceName: device.name })));
+    res.status(200).json({ success: true, folders, computers: devices.filter((device) => deviceGateway.isOnline(device._id) && deviceGateway.canFolders(device._id)).map((device) => ({ id: String(device._id), name: device.name })) });
+});
+export const removeLocalFolder = asyncHandler(async (req, res) => {
+    const device = mongoose.isValidObjectId(req.params.device) ? (await ownDevices(req.user.id).lean()).find((one) => String(one._id) === req.params.device) : null;
+    if (!device || !deviceGateway.isOnline(device._id) || !deviceGateway.folders(device._id).some((folder) => folder.key === req.params.key)) return sendOllamaError(res, new OllamaError(device && !deviceGateway.isOnline(device._id) ? 'DEVICE_OFFLINE' : 'FOLDER_NOT_FOUND'));
+    try {
+        await deviceGateway.removeFolder(device._id, req.params.key);
+        res.status(200).json({ success: true, message: 'The folder is no longer searched. Its pieces were removed from that computer.' });
+    } catch (error) {
+        sendOllamaError(res, error);
+    }
 });
 
 
