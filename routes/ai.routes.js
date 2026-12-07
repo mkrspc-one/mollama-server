@@ -105,6 +105,8 @@ router.validRoutes = [
     '/api/v1/arena/runs/:id/notes',
     '/api/v1/file-search/estimate',
     '/api/v1/file-search/check',
+    '/api/v1/local-folders',
+    '/api/v1/local-folders/:device/:key',
     '/api/v1/providers',
     '/api/v1/providers/:id',
     '/api/v1/providers/:id/check',
@@ -232,6 +234,8 @@ router.post('/file-search/estimate', ...signedIn, validateRequest(fileSearchSche
 router.put('/file-search', ...signedIn, validateRequest(fileSearchSchemas.folders), aiController.setFileSearch);
 router.delete('/file-search', ...signedIn, aiController.removeFileSearch);
 router.post('/file-search/check', ...signedIn, aiController.checkFileSearch);
+router.get('/local-folders', ...signedIn, aiController.getLocalFolders);
+router.delete('/local-folders/:device/:key', ...signedIn, aiController.removeLocalFolder);
 
 const withToolServerId = validateRequest(toolSchemas.serverId, 'params');
 router.get('/tools/callback', aiController.requireDatabase, validateRequest(toolSchemas.callback, 'query'), aiController.finishToolServerSignIn);
