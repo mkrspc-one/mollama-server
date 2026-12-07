@@ -1,5 +1,5 @@
-Short build123d templates. Each ends with export_step and export_stl to ./output/<name>.step and .stl.
-Copy the closest one, change the named sizes at the top, keep the export lines. SIZES.md says how to size a part to a request.
+Short build123d scripts that show how a part is written: named sizes at the top, BuildPart and BuildSketch, holes, revolves and sweeps, and export_step and export_stl to ./output/<name>.step and .stl at the end.
+They show the calls, not your object. Never copy one and rename it: list the features the real object has, with their sizes, then build each with the calls these show. SIZES.md says how to size a part to a request.
 
 Basics
 - bracket.py: L-shaped wall bracket; thickness, width, base_length, wall_height, hole_d; BuildPart, Box in Locations, Hole on a top face, Hole on Plane.YZ.offset.

@@ -19,11 +19,11 @@ Only when the request came with an `.svg` file. Run `node read.mjs <file.svg>`: 
 
 ## 1. Concept
 
-Read `concepts.md`. It has a section for an empty state and one for a figure drawn from a mark. Then offer two or three concepts, one line each:
+Read `concepts.md`. It has a section for an empty state and one for a figure drawn from a mark. Then think of two or three concepts, one line each:
 
 > **Name.** The object. What the pointer does to it. What the read-out says. Where the tour stops.
 
-Wait for the person to pick. Skip this step only when they arrived with the object and the gesture already chosen. If there is nobody to ask, take the concept with the strongest rest pose and say which you took.
+Do not offer them or wait for a pick: take the concept with the strongest rest pose and build it now, in this reply, and say in one line which you took. When the request already names the object and the gesture, that is the concept. The person asks for another after seeing the figure.
 
 With a source (step 0), every concept keeps the object and its parts: they differ in the gesture, or, when the gesture came with the request, in the form and the read-out.
 

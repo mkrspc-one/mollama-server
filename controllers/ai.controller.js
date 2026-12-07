@@ -3679,36 +3679,15 @@ const SKILL_STEP = 'Skill';
 // The page a skill says to read before anything is built with it, given with the skill when it fits: a small model opens
 // the skill and goes straight to building. One too long for the room is named instead.
 const FIRST_PAGES = {
-    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { closest: 'examples/spring-button.js' }],
-    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/README.md' }, { closest: 'examples/bracket.py' }],
+    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { file: 'examples/spring-button.js' }],
+    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/README.md' }, { file: 'examples/bracket.py' }],
     'cadsmith-make-mechanism': [{ file: 'references/mech-api.md' }],
     'anatomy-anatomy': [{ file: 'examples/dial-indicator/build.mjs' }]
 };
-// Of a skill's worked examples, the one whose line in examples/README.md shares most words with the request: a library
-// may hold many, and only the nearest is sent ahead (the others stay files the model can open). None matching, the
-// skill's usual one.
-const EXAMPLE_LINE = /^\s*-\s*`?((?:examples\/)?[\w./-]+\.(?:js|mjs|py))`?\s*(?:\([^)]*\))?\s*:\s*(.+)$/;
-const wordsOf = (text) => new Set(String(text ?? '').toLowerCase().match(/[a-z][a-z-]{2,}/g)?.map((word) => word.replace(/(ies)$/, 'y').replace(/(?<!s)s$/, '')).filter((word) => !STOP_WORDS.has(word)) || []);
-const STOP_WORDS = new Set(['the', 'and', 'with', 'for', 'that', 'this', 'from', 'make', 'draw', 'model', 'figure', 'isometric', 'each', 'one', 'two', 'into', 'its', 'are', 'how', 'show', 'what', 'about', 'please', 'mm', 'wide', 'thick', 'long', 'tall', 'deep']);
-export const closestExample = (skill, asked, fallback) => {
-    const index = skillFileText(skill, 'examples/README.md') || '';
-    const wanted = wordsOf(asked);
-    let best = { file: fallback, score: 0 };
-    for (const line of index.split('\n')) {
-        const found = EXAMPLE_LINE.exec(line);
-        if (!found) continue;
-        const file = found[1].startsWith('examples/') ? found[1] : `examples/${found[1]}`;
-        const words = wordsOf(`${found[1].replace(/[/._-]/g, ' ')} ${found[2]}`);
-        const score = [...wanted].filter((word) => words.has(word)).length;
-        if (score > best.score && skillFileText(skill, file)) best = { file, score };
-    }
-    return best.file;
-};
-const firstPages = (skill, capacity, kept, asked = '') => {
+const firstPages = (skill, capacity, kept) => {
     const lines = [];
     for (const page of FIRST_PAGES[skill.id] || []) {
-        const { until } = page;
-        const file = page.closest ? closestExample(skill, asked, page.closest) : page.file;
+        const { file, until } = page;
         const key = `file:${skill.id}/${file}`;
         const whole = skillFileText(skill, file);
         if (!whole || kept?.has(key)) continue;
@@ -3719,9 +3698,10 @@ const firstPages = (skill, capacity, kept, asked = '') => {
             continue;
         }
         kept?.set(key, until ? true : 'given');
-        // A worked example is a whole file that passes the skill's checks: the model starts from it and changes what differs.
+        // A worked example shows how a script is written. Small models given the nearest example renamed it and handed it
+        // over (a door that was the lever example), so one fixed small example is sent, said to be about the calls only.
         const example = /^examples\/(?:[\w-]+\/)?[^/]+\.(js|py)$/.test(file);
-        lines.push(`${file}${example ? ' (a complete example that passes every check: start from it and change only what your request needs)' : ''}:\n\n${text}`);
+        lines.push(`${file}${example ? ' (shows how a script is written; it is not the object you were asked for: build the parts of that object)' : ''}:\n\n${text}`);
     }
     return lines.length > 0 ? `\n\nREAD BEFORE YOU BUILD\n${lines.join('\n\n')}` : '';
 };
@@ -3798,7 +3778,7 @@ export const nearSkill = (list, given) => {
     const near = list.filter((skill) => skill.id.split('-').includes(wanted) || skill.name.toLowerCase().split(/\s+/).includes(words) || skill.name.toLowerCase().includes(words) || skill.id.endsWith(`-${wanted}`));
     return near.length === 1 ? near[0] : null;
 };
-const openSkillTool = (listedAll, others = [], capacity = Infinity, light = false, matched = null, asked = '') => {
+const openSkillTool = (listedAll, others = [], capacity = Infinity, light = false, matched = null) => {
     // With search before sending, the skills that match this request come first and are named; the others stay on and
     // can still be opened, but the model is not asked to weigh each of them.
     const hits = matched?.skills || null;
@@ -3832,9 +3812,9 @@ const openSkillTool = (listedAll, others = [], capacity = Infinity, light = fals
             const skill = find(input);
             if (skill && isLong(skill, capacity)) {
                 const answer = skillInParts(skill, capacity, input?.part);
-                return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept, asked)}${companionsOf(skill, others)}` };
+                return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
             }
-            return skill ? { content: `${skill.text}${firstPages(skill, capacity, kept, asked)}${companionsOf(skill, others)}` } : { content: `There is no skill by that name in this chat. The skills are: ${listed.map((one) => one.name).join(', ')}.`, failed: 'failed' };
+            return skill ? { content: `${skill.text}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` } : { content: `There is no skill by that name in this chat. The skills are: ${listed.map((one) => one.name).join(', ')}.`, failed: 'failed' };
         }
     };
 };
@@ -4342,14 +4322,21 @@ const PART_UNFINISHED = { type: 'boolean', description: 'True when more is still
 const CHANGES = { type: 'array', items: { type: 'object', properties: { lines: { type: 'string', description: 'The lines to replace, such as 40-55, numbered from 1 as show and error messages number them. Easier than find.' }, find: { type: 'string', description: 'Or: text in it, copied exactly, that occurs once' }, replace: { type: 'string', description: 'What takes its place' }, all: { type: 'boolean', description: 'With find: true to replace every place it occurs, such as a colour' } }, required: ['replace'] }, description: 'The pieces to replace: each by its lines or by its find text' };
 const CAD_NAME = { type: 'string', description: 'A short file name for it without an ending, in lower case, such as bracket' };
 const CAD_SAVE = { type: 'string', description: 'The FilesystemOne folder for the files it makes. Left out, a CadSmith folder in the user\'s own folder.' };
+const PLAN_PARTS = { type: 'string', description: 'Needed on the first build of an object in a chat: the parts the real object has, one line each, as name: size in mm, where it sits, how it joins or moves. Such as "movable jaw: 30 × 12 × 10, at the head, slides along the hook". Use look_up_object first if you are not sure what it has.' };
+const PLAN_SIZE = { type: 'string', description: 'With parts: the finished object\'s overall size, width × depth × height in mm, such as 70 × 80 × 120' };
+const PLAN_PIECES = { type: 'integer', description: 'With parts: how many separate solid pieces it is made of, usually 1' };
 const CAD_BUILD = {
     name: 'cad_build',
     label: 'CadSmith build',
     doing: 'Building the model…',
     ready: () => sandboxReady(),
     description: 'Does what `python ./output/<name>.py` does in the CadSmith skills, then shows the model to the user in the chat\'s 3D viewer. Your build123d or CadQuery script is saved as output/<name>.py on this chat\'s computer and run there; what it exported is measured (separate bodies, size, volume, whether it is watertight), and the .py, .step and .stl files are offered to the user to save. The script must export to ./output/<name>.step and ./output/<name>.stl. Give the whole script. The viewer in the chat takes the place of the skill\'s Three.js previewer, its manifest and its reviewer, none of which can run here, so judge the model by the measurements. When it returns things to fix, mend them with cad_change. Use this for a model instead of run_program.',
-    parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole script as you would save it in output/<name>.py' }, unfinished: PART_UNFINISHED, name: CAD_NAME, save_to: CAD_SAVE }, required: ['code', 'name'] },
-    run: async (input, context) => (input?.unfinished === true ? keepPart('cad', input.code, { name: cadName(input?.name, 'model'), mode: 'model', folder: inHome(String(input?.save_to ?? '').trim() || 'CadSmith') }, context, 'cad_change') : buildCad(String(input?.code ?? ''), input, context, 'model'))
+    parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole script as you would save it in output/<name>.py' }, unfinished: PART_UNFINISHED, name: CAD_NAME, save_to: CAD_SAVE, parts: PLAN_PARTS, size: PLAN_SIZE, pieces: PLAN_PIECES }, required: ['code', 'name'] },
+    run: async (input, context) => {
+        if (input?.unfinished === true) return keepPart('cad', input.code, { name: cadName(input?.name, 'model'), mode: 'model', folder: inHome(String(input?.save_to ?? '').trim() || 'CadSmith') }, context, 'cad_change');
+        const planned = planFor('cad', input, context, input?.code);
+        return planned.refused || buildCad(String(input?.code ?? ''), input, context, 'model');
+    }
 };
 const MECH_RUN = {
     name: 'mech_run',
@@ -4654,6 +4641,118 @@ const MEDICARE_SPENDING = {
         }).join('\n\n') + '\n\nFrom CMS. Spending is before rebates from makers.' };
     })
 };
+// What a real object is, read before it is built: small models drew a pipe wrench as a flat disc and a door as a plank
+// on a pivot, from the name alone. Wikipedia's article (its opening and the sections on its parts, design and working)
+// and its photograph, sent to a model that can see; a fixed public address that takes no key, only the words are sent.
+const WIKI = 'https://en.wikipedia.org/w/api.php';
+const OBJECT_SECTIONS = /design|descri|construct|part|component|operat|usage|\buse|mechan|structur|type|variant|feature|anatom|shape|form|dimension|size|function|work|princip/i;
+const OTHER_SECTIONS = /histor|etymolog|referenc|see also|external|further|notes?$|bibliograph|gallery|culture|popular|legal|patent|manufacturers|compan|market|citation|sources/i;
+export const objectText = (extract, most = 4000) => {
+    const pieces = String(extract || '').split(/^(={2,})\s*(.+?)\s*\1\s*$/m);
+    const parts = [clip(pieces[0].trim(), 1500)];
+    for (let at = 1; at + 2 < pieces.length + 1; at += 3) {
+        const heading = pieces[at + 1] || '';
+        const body = String(pieces[at + 2] || '').trim();
+        if (!body || OTHER_SECTIONS.test(heading) || !OBJECT_SECTIONS.test(heading)) continue;
+        parts.push(`${heading}:\n${clip(body, 1000)}`);
+    }
+    return clip(parts.filter(Boolean).join('\n\n'), most);
+};
+const remoteImage = async (address) => {
+    try {
+        const { stream, contentType } = await fetchRemote(address);
+        if (!/^image\/(jpeg|png)/i.test(String(contentType || ''))) {
+            stream.destroy?.();
+            return null;
+        }
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of stream) {
+            chunks.push(chunk);
+            size += chunk.length;
+            if (size > MAX_IMAGE_BYTES) {
+                stream.destroy?.();
+                return null;
+            }
+        }
+        return Buffer.concat(chunks).toString('base64');
+    } catch {
+        return null;
+    }
+};
+const PLAN_NEXT = 'Now plan before you build: list the parts this object really has, each with its size, where it sits and how it joins or moves, and give them as parts when you build. Build those parts, not an example\'s.';
+const LOOK_UP_OBJECT = {
+    name: 'look_up_object',
+    label: 'Object lookup',
+    doing: 'Looking the object up…',
+    description: 'Reads what a real object is before you draw or model it: its encyclopedia article (what it is, the parts it has, how it works, its usual size) and, for a model that can see, a photograph of it. Call it before the first build of any real object, then plan its parts from what it says.',
+    parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object in a few words, such as pipe wrench' } }, required: ['name'] },
+    run: async (input) => {
+        const words = medicalTerm(input?.name, 120);
+        if (!words) return { content: 'Nothing was looked up. Give the name of the object.', failed: 'failed' };
+        try {
+            const found = (await medicalJson(`${WIKI}?action=query&list=search&srsearch=${encodeURIComponent(words)}&srlimit=1&srnamespace=0&format=json&formatversion=2`)).query?.search?.[0];
+            if (!found?.title) return { content: `Nothing was found on "${words}". Try the object's usual name, and plan its parts from what you know of the real thing. ${PLAN_NEXT}` };
+            const page = (await medicalJson(`${WIKI}?action=query&prop=extracts|pageimages&explaintext=1&exsectionformat=wiki&piprop=thumbnail&pithumbsize=512&redirects=1&format=json&formatversion=2&titles=${encodeURIComponent(found.title)}`)).query?.pages?.[0] || {};
+            const picture = page.thumbnail?.source ? await remoteImage(page.thumbnail.source) : null;
+            const title = page.title || found.title;
+            return {
+                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', PLAN_NEXT].join('\n\n'),
+                ...(picture ? { images: [picture] } : {})
+            };
+        } catch (error) {
+            return { content: `Nothing could be read about it just now (${error?.code === 'REMOTE_BUSY' ? 'the encyclopedia is busy' : 'it did not answer as expected'}). Plan the parts from what you know of the real object. ${PLAN_NEXT}`, failed: 'failed' };
+        }
+    }
+};
+// The first build of an object in a chat says what is being built: its parts, and for a model its overall size and how
+// many separate pieces. The script is then checked for each part, and a model's measured size and pieces against the
+// plan, so a disc sent for a half ring, or a back rest left floating, is said rather than shown as done.
+const PLAN_WORDS = new Set(['the', 'and', 'with', 'each', 'two', 'one', 'left', 'right', 'top', 'bottom', 'front', 'back', 'side', 'sides', 'main', 'part', 'parts', 'piece', 'small', 'large', 'big', 'upper', 'lower', 'inner', 'outer', 'base', 'body', 'end', 'ends', 'set', 'pair', 'flat', 'round', 'its', 'for']);
+const planLines = (text) => String(text || '').split(/\n|;/).map((line) => line.replace(/^\s*[-*\d.)]+\s*/, '').trim()).filter((line) => /[a-z]/i.test(line)).slice(0, 30);
+const partWords = (line) => (line.split(/[:,(–—]| - /)[0].toLowerCase().match(/[a-z]{3,}/g) || []).filter((word) => !PLAN_WORDS.has(word));
+export const partsMissing = (lines, code) => {
+    const text = String(code || '').toLowerCase();
+    return lines.filter((line) => {
+        const words = partWords(line);
+        return words.length > 0 && !words.some((word) => text.includes(word.replace(/(es|s)$/, '')));
+    }).map((line) => line.split(/[:,(–—]| - /)[0].trim());
+};
+export const planSize = (text) => {
+    const numbers = (String(text || '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter((one) => one > 0);
+    return numbers.length >= 3 ? numbers.slice(0, 3) : null;
+};
+export const sizeFault = (measured, planned) => {
+    if (!planned || !Array.isArray(measured) || measured.length !== 3) return null;
+    const have = [...measured].sort((a, b) => a - b);
+    const want = [...planned].sort((a, b) => a - b);
+    const off = have.some((side, at) => side / want[at] < 0.6 || side / want[at] > 1.6);
+    const show = (sides) => sides.map((one) => Number(one).toLocaleString('en-GB', { maximumFractionDigits: 1 })).join(' × ');
+    return off ? `It measures ${show(measured)} but the plan says about ${show(planned)}: at least one side is far from it, so a part is missing, the wrong size or turned the wrong way. Compare each part with the plan.` : null;
+};
+// Asked for once a chat when an object is built with no plan, and a plan whose parts are not in the script is said once.
+// Off in the suite unless a test turns it on, as its builds are about other things and use the examples as stand-ins
+// (the copy check in the reply loop follows the same switch).
+let buildPlans = process.env.NODE_ENV !== 'test';
+export const setBuildPlans = (on) => { buildPlans = on ?? process.env.NODE_ENV !== 'test'; };
+const planFor = (kind, input, context, code) => {
+    const { userId, chat } = context;
+    if (!buildPlans) return { plan: null };
+    const held = chatFigures.get(programKey(userId, chat)) || {};
+    const given = planLines(input?.parts);
+    const plan = given.length > 0 ? { parts: given, size: planSize(input?.size), pieces: Number.isInteger(input?.pieces) && input.pieces > 0 ? input.pieces : 1, said: false } : held[`${kind}Plan`];
+    if (!plan) {
+        if (held[kind]) return { plan: null };
+        return { refused: { content: `Nothing was built yet: first say what you are building. Call this again with parts (each part the real object has, one line each: name: size in mm, where it sits, how it joins or moves)${kind === 'cad' ? ', size (the whole object, width × depth × height in mm) and pieces' : ''}, and the same code. If you are not sure what the real object has, call look_up_object first.`, failed: 'failed' } };
+    }
+    if (given.length > 0) keepFigure(userId, chat, plan, `${kind}Plan`);
+    const missing = plan.said ? [] : partsMissing(plan.parts, code);
+    if (missing.length > 0) {
+        plan.said = true;
+        return { refused: { content: `Nothing was built: your plan names ${missing.map((one) => `"${one}"`).join(', ')}, but nothing in the script is named for ${missing.length === 1 ? 'it' : 'them'}. Build every part of the plan (name each in the code, as a variable or a comment), or give the plan again without the parts it does not need.`, failed: 'failed' } };
+    }
+    return { plan };
+};
 const SKILL_FUNCTIONS = {
     'medical-pubmed-literature-search': [PUBMED_SEARCH],
     'medical-evidence-synthesis-ai': [PUBMED_SEARCH, TRIALS_SEARCH],
@@ -4671,17 +4770,21 @@ const SKILL_FUNCTIONS = {
     'medical-prior-authorization-review': [ICD10_LOOKUP, DRUG_FACTS],
     'medical-medicare-drug-stats': [MEDICARE_SPENDING],
     'anthropic-algorithmic-art': ART_FUNCTIONS,
-    'cadsmith-make-model': [CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
-    'cadsmith-edit-model': [CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
-    'cadsmith-make-mechanism': [MECH_RUN, CAD_CHANGE],
+    'cadsmith-make-model': [LOOK_UP_OBJECT, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
+    'cadsmith-edit-model': [LOOK_UP_OBJECT, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
+    'cadsmith-make-mechanism': [LOOK_UP_OBJECT, MECH_RUN, CAD_CHANGE],
     'cadsmith-export-model': [CAD_EXPORT],
-    'hairline-hairline-create': [{
+    'hairline-hairline-create': [LOOK_UP_OBJECT, {
         name: 'hairline_build',
         label: 'Hairline build',
         doing: 'Building the figure…',
         description: 'Does what `node build.mjs <name>.js` and `node validate.mjs` do in the Hairline skill, without Node: makes the checks validate.mjs makes on your figure and returns what it would print, then puts the figure on the bench (bench.html with kernel.js and the figure in their two slots, nothing else changed) and shows the finished page to the user in the chat. Give the whole figure file. When it returns things to fix, mend them with hairline_change. Use this instead of asking the user to run anything. The look (look.mjs) needs a browser, which you do not have here: when you are done, say in one sentence that you have not seen the figure drawn.',
-        parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole figure file as you would save it in <name>.js, ending with its hairline({ ... }) call' }, unfinished: PART_UNFINISHED }, required: ['code'] },
-        run: async (input, context) => (input?.unfinished === true ? keepPart('hairline', input.code, null, context, 'hairline_change') : buildFigure(String(input?.code ?? ''), context))
+        parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole figure file as you would save it in <name>.js, ending with its hairline({ ... }) call' }, unfinished: PART_UNFINISHED, parts: PLAN_PARTS }, required: ['code'] },
+        run: async (input, context) => {
+            if (input?.unfinished === true) return keepPart('hairline', input.code, null, context, 'hairline_change');
+            const planned = planFor('hairline', input, context, input?.code);
+            return planned.refused || buildFigure(String(input?.code ?? ''), context);
+        }
     }, {
         name: 'hairline_change',
         label: 'Hairline build',
@@ -5493,7 +5596,58 @@ else:
         sys.exit(1)
 sys.stdout.flush()
 
-facts = {'status': status, 'models': [], 'parts': 0, 'preview': None, 'note': ''}
+facts = {'status': status, 'models': [], 'parts': 0, 'preview': None, 'note': '', 'views': None}
+
+def views(mesh, width=36):
+    import numpy as np
+    import trimesh
+    pts = np.vstack([mesh.vertices, trimesh.sample.sample_surface(mesh, 60000)[0]])
+    lo, hi = pts.min(0), pts.max(0)
+    span = np.maximum(hi - lo, 1e-9)
+    scale = (width - 1) / span.max()
+    text, grids = [], []
+    for title, a, b, d, near_high in (('Front, seen from -y (x across, z up)', 0, 2, 1, False), ('Side, seen from +x (y across, z up)', 1, 2, 0, True), ('Top, seen from above (x across, y up)', 0, 1, 2, True)):
+        cols = int(round(span[a] * scale)) + 1
+        rows = int(round(span[b] * scale / 2)) + 1
+        ci = np.clip(np.round((pts[:, a] - lo[a]) * scale).astype(int), 0, cols - 1)
+        ri = np.clip(np.round((hi[b] - pts[:, b]) * scale / 2).astype(int), 0, rows - 1)
+        depth = (pts[:, d] - lo[d]) / span[d]
+        nearness = depth if near_high else 1 - depth
+        grid = np.full((rows, cols), -1.0)
+        np.maximum.at(grid, (ri, ci), nearness)
+        lines = [''.join(' ' if v < 0 else '#' if v > 0.66 else '+' if v > 0.33 else '.' for v in row).rstrip() for row in grid]
+        text.append(title + ':\n' + '\n'.join(lines))
+    return '\n\n'.join(text)
+
+def picture(mesh, path, width=220):
+    import numpy as np
+    import trimesh
+    from PIL import Image
+    pts = np.vstack([mesh.vertices, trimesh.sample.sample_surface(mesh, 400000)[0]])
+    lo, hi = pts.min(0), pts.max(0)
+    span = np.maximum(hi - lo, 1e-9)
+    scale = (width - 1) / span.max()
+    panels = []
+    for a, b, d, near_high in ((0, 2, 1, False), (1, 2, 0, True), (0, 1, 2, True)):
+        cols = int(round(span[a] * scale)) + 1
+        rows = int(round(span[b] * scale)) + 1
+        ci = np.clip(np.round((pts[:, a] - lo[a]) * scale).astype(int), 0, cols - 1)
+        ri = np.clip(np.round((hi[b] - pts[:, b]) * scale).astype(int), 0, rows - 1)
+        depth = (pts[:, d] - lo[d]) / span[d]
+        nearness = depth if near_high else 1 - depth
+        grid = np.full((rows, cols), -1.0)
+        np.maximum.at(grid, (ri, ci), nearness)
+        shade = np.where(grid < 0, 255, 200 - 150 * grid).astype('uint8')
+        panels.append(shade)
+    gap = 16
+    height = max(p.shape[0] for p in panels)
+    sheet = np.full((height + 2 * gap, sum(p.shape[1] for p in panels) + gap * (len(panels) + 1)), 255, 'uint8')
+    x = gap
+    for p in panels:
+        sheet[gap:gap + p.shape[0], x:x + p.shape[1]] = p
+        x += p.shape[1] + gap
+    Image.fromarray(sheet).save(path)
+
 PALETTE = [(0.74, 0.76, 0.80), (0.36, 0.55, 0.82), (0.86, 0.56, 0.30), (0.42, 0.72, 0.52), (0.80, 0.42, 0.45), (0.62, 0.52, 0.80), (0.82, 0.74, 0.38), (0.35, 0.70, 0.74)]
 try:
     import trimesh
@@ -5536,6 +5690,15 @@ try:
                 'size': [round(float(side), 3) for side in mesh.extents] if len(mesh.faces) else [0, 0, 0],
                 'watertight': bool(mesh.is_watertight), 'volume': round(abs(float(mesh.volume)), 3) if mesh.is_watertight else None
             })
+        named = [stl for stl in stls if os.path.basename(stl) == NAME + '.stl'] or stls[:1]
+        if named:
+            looked = trimesh.load(named[0], force='mesh')
+            if 0 < len(looked.faces) <= 400000:
+                try:
+                    facts['views'] = views(looked)
+                    picture(looked, 'cad-views.png')
+                except Exception as problem:
+                    facts['note'] += 'Its views could not be drawn (%s). ' % str(problem)[:120]
     pieces = []
     for stl in shown:
         mesh = trimesh.load(stl, force='mesh')
@@ -5647,11 +5810,20 @@ const buildCad = async (given, input, context, mode) => {
     }
     const number = (value) => Number(value).toLocaleString('en-GB', { maximumFractionDigits: 2 });
     const measured = (facts?.models || []).map((one) => `${one.file}: ${one.bodies === 1 ? '1 body' : `${one.bodies} separate bodies`}, ${one.size.map(number).join(' × ')} (x × y × z), ${one.volume === null ? 'no volume, because it is NOT watertight' : `volume ${number(one.volume)}, watertight`}, ${number(one.triangles)} triangles.`);
+    const plan = mode === 'model' ? chatFigures.get(programKey(userId, chat))?.cadPlan : null;
+    const main = (facts?.models || []).find((one) => one.file === `${name}.stl`) || facts?.models?.[0];
     const faults = (facts?.models || []).flatMap((one) => [
         one.triangles === 0 && `${one.file} is empty: nothing was exported into it.`,
         one.triangles > 0 && !one.watertight && `${one.file} is not watertight: it has open edges, so it cannot be printed or measured. A fillet or a cut that failed, or faces that only touch, leave it so.`,
         one.triangles > 0 && one.watertight && one.volume === 0 && `${one.file} has no volume: it is a flat face, not a solid.`
-    ].filter(Boolean));
+    ].filter(Boolean)).concat(plan && main?.triangles > 0 ? [
+        sizeFault(main.size, plan.size),
+        main.bodies !== plan.pieces && `It is ${main.bodies === 1 ? 'one solid piece' : `${main.bodies} separate pieces`}, but the plan says ${plan.pieces === 1 ? 'one' : plan.pieces}: ${main.bodies > plan.pieces ? 'parts that should be joined do not touch, or touch only at an edge. Make each overlap the part it joins' : 'parts that should be apart are joined'}.`
+    ].filter(Boolean) : []);
+    // What it looks like, for every model: text views anyone can read, and a picture for a model that can see.
+    const viewsText = facts?.views ? `What it looks like (# nearest, + middle, . farthest; one character is about ${number(Math.max(...(main?.size || [1])) / 35)} mm across and twice that down):\n${facts.views}\nCompare these outlines with the real object: does each part show, the right shape and the right way round?` : '';
+    const viewsPicture = (answer.files || []).find((file) => file.path === 'cad-views.png');
+    const pictured = viewsPicture ? { images: [viewsPicture.buffer.toString('base64')] } : {};
     const before = kept?.get('cad_build') || 0;
     kept?.set('cad_build', before + 1);
     const showing = `Model ${name}`;
@@ -5659,14 +5831,14 @@ const buildCad = async (given, input, context, mode) => {
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Model3D format="obj" fileName="${name}.obj">`, text, '</Model3D>', '```'].join('\n') : null;
     if (faults.length > 0 && before === 0) {
         if (block) kept?.set('unshown', { block, key: showing });
-        return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, ...measured, mend].join('\n'), failed: 'failed' };
+        return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, ...measured, viewsText, mend].filter(Boolean).join('\n'), failed: 'failed', ...pictured };
     }
     kept?.delete('unshown');
     if (block) show(block, showing);
     const saved = await saveOrOffer({ fn: mode === 'model' ? 'cad_build' : 'mech_run', folder, made, context });
     const drawn = block ? `showed it to the user in the chat's 3D viewer${mode === 'mechanism' ? `, ${facts.parts} parts at the home pose` : ''}` : 'could not draw it in the chat';
     const head = mode === 'mechanism' ? `Ran ${name} and ${drawn}. The summary:` : `Built ${name} and ${drawn}${faults.length > 0 ? `, with ${faults.length} still to fix` : ''}.`;
-    return { content: [head, mode === 'mechanism' ? printed : [...faults, ...measured].join('\n'), mode === 'model' && printed && `It printed:\n${bothEnds(printed, 2000)}`, mode === 'mechanism' && answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2000)}`, facts?.note, saved, 'You cannot see the viewer from here.'].filter(Boolean).join('\n\n') };
+    return { content: [head, mode === 'mechanism' ? printed : [...faults, ...measured].join('\n'), viewsText, mode === 'model' && printed && `It printed:\n${bothEnds(printed, 2000)}`, mode === 'mechanism' && answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2000)}`, facts?.note, saved, viewsPicture ? 'The three views are attached as a picture too.' : 'You cannot see the viewer from here.'].filter(Boolean).join('\n\n'), ...pictured };
 };
 const exportCad = async (input, context) => {
     const { chat, userId } = context;
@@ -6411,6 +6583,28 @@ const skillOwners = (chat, withFiles) => {
 };
 // The functions that start a skill's work. Each needs its skill's page read first; changes, reads and lookups do not.
 const FIRST_BUILDS = new Set(['hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
+// A first build that is one of the skill's own examples with little changed (a "door" that was the lever example, a
+// plank on a pivot) is sent back once without running: the example shows the calls, not the object asked for. When the
+// request names the example's own object (a pipe clamp from pipe-clamp.py), reusing it is right and nothing is said.
+const exampleLines = (text) => new Set(String(text || '').split('\n').map((line) => line.trim().replace(/\s+/g, ' '))
+    .filter((line) => line.length >= 12 && !/^(\/\/|#|\*|\/\*)/.test(line)));
+const namedIn = (file, asked) => {
+    const words = file.replace(/^.*\//, '').replace(/\.\w+$/, '').split(/[-_]/).filter((word) => word.length >= 3);
+    const text = String(asked || '').toLowerCase();
+    return words.length > 0 && words.filter((word) => text.includes(word.replace(/s$/, ''))).length / words.length >= 0.5;
+};
+export const copiedExample = (skill, code, asked = '') => {
+    const mine = exampleLines(code);
+    if (mine.size < 8) return null;
+    let best = null;
+    for (const file of (skill?.files || []).filter((one) => /^examples\/.+\.(js|mjs|py)$/.test(one.path))) {
+        const theirs = exampleLines(skillFileText(skill, file.path));
+        const share = [...mine].filter((line) => theirs.has(line)).length / mine.size;
+        if (share >= 0.6 && !namedIn(file.path, asked) && (!best || share > best.share)) best = { file: file.path, share };
+    }
+    return best;
+};
+const COPIED_EXAMPLE = (found) => `Nothing was built: ${Math.round(found.share * 100)}% of this script's lines are ${found.file} as it is. That example shows how a script is written; it draws its own object, not the one asked for. List the parts the requested object really has, with their sizes and how they move or join, then write each of those parts, using the example's calls only where they fit.`;
 // The chat's skill that owns a function, when none of the skills that own it has been opened yet.
 const unreadOwner = (chat, fn, opened) => {
     const owners = skillsOf(chat).filter((skill) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === fn));
@@ -8546,7 +8740,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const withFiles = facts.capabilities.includes('tools') ? skillsOf(chat).filter((skill) => (skill.files || []).length > 0 && (Array.isArray(chat.skills) || skill.default !== 'tools' || !listed.includes(skill))) : [];
         const habits = habitsOf(chat.model);
         const light = facts.capabilities.includes('tools') && (capacityFor(chat, facts) < LIGHT_ROOM || habits.few);
-        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat), requestOf(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
+        const everyTool = facts.capabilities.includes('tools') ? [...(draws ? [openComponentTool()] : []), ...(withFiles.length > 0 ? [skillFileTool(withFiles)] : []), ...skillFunctionsFor(chat), ...(listed.length > 0 ? [openSkillTool(listed, others, capacityFor(chat, facts), light, chatMatches.get(chat))] : []), ...(others.length > 0 ? [findSkillTool(others)] : []), ...(chat.arena || habits.noAsking ? [] : [askUserTool(chat)]), noteTool(chat), ...(searchOn && memoryStart(chat) > 0 ? [earlierTool(chat)] : []), ...(fileSearchOn(live.roles) && !chat.arena ? [indexFolderTool(userId), findInFilesTool(userId)] : []), compressTool(), ...(process.env.FILESYSTEM_ONE_URL && !chat.arena ? [listFilesTool(), readFileTool(), saveToFilesTool()] : []), ...(await toolsForChat(chat, userId)).filter((tool) => !(searching && tool.fn === 'read_web_page'))] : [];
         // A chat that plans with skills alone is offered only what opens and works its skills.
         const ownFunctions = new Set(skillFunctionsFor(chat).map((tool) => tool.fn));
         const plainRoute = routeOf(chat) === 'plain';
@@ -8645,6 +8839,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         let sentRoom = REPLY_SENT_CHARS;
         // Calls that failed, so one made again and again with the same input is not run without end.
         const failures = new Map();
+        const copyWarned = new Set();
         // An earlier version of a program is no use once a later one has been sent: the last one stays as it was.
         const putProgramsAway = () => {
             const calls = messages.flatMap((message) => message.tool_calls || []);
@@ -9194,9 +9389,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const same = `${mine ? mine.fn : name}\n${JSON.stringify(given ?? input)}${mine?.fn === 'change_program' ? `\n${chatPrograms.get(programKey(userId, chat))?.code ?? ''}` : FIGURE_KINDS[mine?.fn] && /_change$/.test(mine.fn) ? `\n${keptFigure(userId, chat, FIGURE_KINDS[mine.fn])}` : ''}`;
                     if (PROGRAM_CALLS.has(mine?.fn)) programming = true;
                     const failedBefore = failures.get(same);
+                    const ownerOf = !reader && FIRST_BUILDS.has(mine?.fn) ? skillsOf(chat).find((skill) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === mine.fn)) : null;
+                    const copied = buildPlans && ownerOf && !copyWarned.has(mine.fn) ? copiedExample(ownerOf, sentText(given), requestOf(chat)) : null;
+                    if (copied) copyWarned.add(mine.fn);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
-                    const outcome = results.has(same) && awayKeys.has(same) ? { content: results.get(same) } : results.has(same) ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
+                    const outcome = copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) ? { content: results.get(same) } : results.has(same) ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
                         mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
                             : offered.includes(name) ? runSearchTool(name, input)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
