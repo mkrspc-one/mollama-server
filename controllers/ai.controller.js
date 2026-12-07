@@ -3257,6 +3257,31 @@ export const readTextCalls = (text, tools) => {
     const before = source.slice(0, ordered[first].start).replace(/(?:\s|\[|<\/?(?:tool_calls?|function_calls?|tools?)>|```[\w-]*|\[TOOL_CALLS\]|<\|[\w/]+\|>|<｜[^｜>]{1,40}｜>)+$/i, '');
     return { calls: ordered.slice(first, last + 1).map((one) => one.call), text: before };
 };
+// A build script written out as a code block instead of sent to its build function (Mistral and GPT-OSS in round 5:
+// the script shown, then "shall I build it?"). The person never sees a script they cannot run: it is built.
+const SCRIPT_BUILDS = [
+    { fn: 'cad_build', language: /^(?:python|py)?$/i, code: /\bfrom\s+(?:build123d|cadquery)\s+import\b|\bimport\s+(?:build123d|cadquery)\b/ },
+    { fn: 'hairline_build', language: /^(?:js|javascript|mjs)?$/i, code: /\bhairline\s*\(\s*\{/ },
+    { fn: 'anatomy_build', language: /^(?:js|javascript|mjs)?$/i, code: /iso-kit\.mjs/ }
+];
+export const scriptAsBuild = (text, tools) => {
+    const source = String(text ?? '');
+    const known = new Set((tools || []).map((tool) => tool.function.name));
+    const blocks = [...source.matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)\n[ \t]*```/g)];
+    for (const block of blocks.reverse()) {
+        const kind = SCRIPT_BUILDS.find((one) => known.has(one.fn) && one.language.test(block[1]) && one.code.test(block[2]));
+        if (!kind) continue;
+        const code = block[2];
+        const args = { code };
+        if (kind.fn === 'cad_build') args.name = (code.match(/output\/([\w-]+)\.(?:step|stl)/i)?.[1] || 'model').toLowerCase();
+        // A parts list written before the script is its plan.
+        const before = source.slice(0, block.index);
+        const parts = [...before.matchAll(/^[ \t]*(?:[-*•]|\d+[.)])\s+(.{6,200})$/gm)].map((one) => one[1].replace(/\*\*/g, '').trim()).slice(-12);
+        if (parts.length >= 2 && ['cad_build', 'hairline_build'].includes(kind.fn)) args.parts = parts.join('\n');
+        return { calls: [{ function: { name: kind.fn, arguments: args } }], text: before.replace(/\s+$/, '') };
+    }
+    return { calls: [], text: source };
+};
 // The same, for the two search functions alone.
 export const writtenToolCalls = (text) => readTextCalls(text, SEARCH_TOOLS);
 // Call-shaped text no offered function could be made of (a function that does not exist, input that does not fit, a
@@ -3764,7 +3789,7 @@ const companionsOf = (skill, others) => {
     return [
         `\n\nGOES WITH`,
         ...(on.length > 0 ? [`On in this chat, open with open_skill when the request needs it: ${on.join(', ')}.`] : []),
-        ...(away.length > 0 ? [`In the library, not on: ${away.join(', ')}. When one would help, tell the user its name; they turn it on under Skills.`] : [])
+        ...(away.length > 0 ? [`In the library, not on: ${away.join(', ')}. When one is needed, ask the user with ask_user to turn it on (choices "Turn on <name>" and "Go on without it").`] : [])
     ].join('\n');
 };
 // A model often names a skill by part of its name ("hairline" for Hairline Create): taken when only one skill fits.
@@ -3814,7 +3839,11 @@ const openSkillTool = (listedAll, others = [], capacity = Infinity, light = fals
                 const answer = skillInParts(skill, capacity, input?.part);
                 return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
             }
-            return skill ? { content: `${skill.text}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` } : { content: `There is no skill by that name in this chat. The skills are: ${listed.map((one) => one.name).join(', ')}.`, failed: 'failed' };
+            if (skill) return { content: `${skill.text}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
+            const named = String(input?.skill ?? '').trim().toLowerCase();
+            const off = named ? others.find((one) => one.name.toLowerCase() === named || one.id === named) : null;
+            if (off) return { content: `${off.name} is not turned on in this chat. Ask the user to turn it on: call ask_user with the question "${off.name} would help with this. Turn it on?" and the choices "Turn on ${off.name}" and "Go on without it", and end there.`, failed: 'failed' };
+            return { content: `There is no skill by that name in this chat. The skills are: ${listed.map((one) => one.name).join(', ')}.`, failed: 'failed' };
         }
     };
 };
@@ -3996,8 +4025,10 @@ const askUserTool = (chat) => ({
         const plain = (text, most) => clip(String(text ?? '').replace(/[`<>"]/g, '').replace(/\s+/g, ' ').trim(), most);
         const question = plain(input?.question, 300);
         if (!question) return { content: 'Nothing was asked. Give the question.', failed: 'failed' };
-        if (said && !String(said() ?? '').trim() && !ASK_ME.test(requestOf(chat || {}))) return { content: ASK_FIRST, failed: 'failed' };
         const given = Array.isArray(input?.choices) ? input.choices : String(input?.choices ?? '').split(/\n|;|\|/);
+        // Asking to turn a skill on is the one question that may come first.
+        const turning = given.some((choice) => turnOnNamed(chat?.owner, choice));
+        if (said && !turning && !String(said() ?? '').trim() && !ASK_ME.test(requestOf(chat || {}))) return { content: ASK_FIRST, failed: 'failed' };
         const choices = [...new Set(given.map((choice) => plain(choice, 60)).filter(Boolean))].slice(0, 4);
         show([question, ...(choices.length > 0 ? ['', '```component', '<ButtonGroup>', ...choices.map((choice) => `<Button send="${choice}" size="sm">${choice}</Button>`), '</ButtonGroup>', '```'] : [])].join('\n'));
         return { content: 'The question is now shown to the user. Your reply ends here; their answer will be the next message.', ends: true };
@@ -4319,19 +4350,19 @@ const colourFaults = (page) => {
 // Long figures and scripts may be sent in parts: what there is so far is kept, and a change adds to it.
 const PART_ADD = { type: 'string', description: 'Text put after the last line, to go on with one that is not finished' };
 const PART_UNFINISHED = { type: 'boolean', description: 'True when more is still to come, so what there is is kept and nothing is built yet' };
-const CHANGES = { type: 'array', items: { type: 'object', properties: { lines: { type: 'string', description: 'The lines to replace, such as 40-55, numbered from 1 as show and error messages number them. Easier than find.' }, find: { type: 'string', description: 'Or: text in it, copied exactly, that occurs once' }, replace: { type: 'string', description: 'What takes its place' }, all: { type: 'boolean', description: 'With find: true to replace every place it occurs, such as a colour' } }, required: ['replace'] }, description: 'The pieces to replace: each by its lines or by its find text' };
-const CAD_NAME = { type: 'string', description: 'A short file name for it without an ending, in lower case, such as bracket' };
+const CHANGES = { type: 'array', items: { type: 'object', properties: { lines: { type: 'string', description: 'The lines to replace, as first-last, numbered from 1 as show and error messages number them. Easier than find.' }, find: { type: 'string', description: 'Or: text in it, copied exactly, that occurs once' }, replace: { type: 'string', description: 'What takes its place' }, all: { type: 'boolean', description: 'With find: true to replace every place it occurs, such as a colour' } }, required: ['replace'] }, description: 'The pieces to replace: each by its lines or by its find text' };
+const CAD_NAME = { type: 'string', description: 'A short file name for the object, in lower case, without an ending' };
 const CAD_SAVE = { type: 'string', description: 'The FilesystemOne folder for the files it makes. Left out, a CadSmith folder in the user\'s own folder.' };
-const PLAN_PARTS = { type: 'string', description: 'Needed on the first build of an object in a chat: the parts the real object has, one line each, as name: size in mm, where it sits, how it joins or moves. Such as "movable jaw: 30 × 12 × 10, at the head, slides along the hook". Use look_up_object first if you are not sure what it has.' };
-const PLAN_SIZE = { type: 'string', description: 'With parts: the finished object\'s overall size, width × depth × height in mm, such as 70 × 80 × 120' };
+const PLAN_PARTS = { type: 'string', description: 'Write this first, before the code. Each part the real object has, one per line: name: size in mm, where it sits, how it joins or moves. On a later build of the same object, write: same.' };
+const PLAN_SIZE = { type: 'string', description: 'With parts: the finished object\'s overall size, width × depth × height in mm' };
 const PLAN_PIECES = { type: 'integer', description: 'With parts: how many separate solid pieces it is made of, usually 1' };
 const CAD_BUILD = {
     name: 'cad_build',
     label: 'CadSmith build',
     doing: 'Building the model…',
     ready: () => sandboxReady(),
-    description: 'Does what `python ./output/<name>.py` does in the CadSmith skills, then shows the model to the user in the chat\'s 3D viewer. Your build123d or CadQuery script is saved as output/<name>.py on this chat\'s computer and run there; what it exported is measured (separate bodies, size, volume, whether it is watertight), and the .py, .step and .stl files are offered to the user to save. The script must export to ./output/<name>.step and ./output/<name>.stl. Give the whole script. The viewer in the chat takes the place of the skill\'s Three.js previewer, its manifest and its reviewer, none of which can run here, so judge the model by the measurements. When it returns things to fix, mend them with cad_change. Use this for a model instead of run_program.',
-    parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole script as you would save it in output/<name>.py' }, unfinished: PART_UNFINISHED, name: CAD_NAME, save_to: CAD_SAVE, parts: PLAN_PARTS, size: PLAN_SIZE, pieces: PLAN_PIECES }, required: ['code', 'name'] },
+    description: 'Builds a 3D part from your build123d or CadQuery script and shows it to the user in the chat.\nGive: name, the plan (parts, size, pieces), then the whole script. It must export ./output/<name>.step and ./output/<name>.stl. It runs here: the user runs nothing.\nBack: the measured size, bodies and three views. If they do not match your plan, fix it with cad_change.',
+    parameters: { type: 'object', properties: { name: CAD_NAME, parts: PLAN_PARTS, size: PLAN_SIZE, pieces: PLAN_PIECES, code: { type: 'string', description: 'The whole script as you would save it in output/<name>.py' }, unfinished: PART_UNFINISHED, save_to: CAD_SAVE }, required: ['name', 'code'] },
     run: async (input, context) => {
         if (input?.unfinished === true) return keepPart('cad', input.code, { name: cadName(input?.name, 'model'), mode: 'model', folder: inHome(String(input?.save_to ?? '').trim() || 'CadSmith') }, context, 'cad_change');
         const planned = planFor('cad', input, context, input?.code);
@@ -4343,7 +4374,7 @@ const MECH_RUN = {
     label: 'CadSmith mechanism',
     doing: 'Running the mechanism…',
     ready: () => sandboxReady(),
-    description: 'Does what `uv run mech run output/<name>.py` does in CadSmith Make Mechanism, then shows the mechanism at its home pose in the chat\'s 3D viewer, each part in its own colour. Your script is saved as output/<name>.py on this chat\'s computer, the full analysis is run, and its summary comes back to you word for word: PASS, WARN, FAIL or INVALID with every issue line, and Δprev against the run before. Give the whole script, ending with run(build()). Then change one thing at a time with cad_change, as the skill says. `mech shot` and the skill\'s own viewer cannot run here.',
+    description: 'Builds and checks a moving mechanism from your script and shows it at its home pose to the user in the chat.\nGive: name, then the whole script, ending with run(build()). It runs here: the user runs nothing.\nBack: the analysis, PASS, WARN, FAIL or INVALID with every issue line. Change one thing at a time with cad_change.',
     parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole script as you would save it in output/<name>.py' }, unfinished: PART_UNFINISHED, name: CAD_NAME, params: { type: 'string', description: 'Parameters to try without editing, as after -p, such as crank=35 gap=0.4' }, save_to: CAD_SAVE }, required: ['code', 'name'] },
     run: async (input, context) => (input?.unfinished === true ? keepPart('cad', input.code, { name: cadName(input?.name, 'mechanism'), mode: 'mechanism', folder: inHome(String(input?.save_to ?? '').trim() || 'CadSmith') }, context, 'cad_change') : buildCad(String(input?.code ?? ''), input, context, 'mechanism'))
 };
@@ -4685,8 +4716,8 @@ const LOOK_UP_OBJECT = {
     name: 'look_up_object',
     label: 'Object lookup',
     doing: 'Looking the object up…',
-    description: 'Reads what a real object is before you draw or model it: its encyclopedia article (what it is, the parts it has, how it works, its usual size) and, for a model that can see, a photograph of it. Call it before the first build of any real object, then plan its parts from what it says.',
-    parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object in a few words, such as pipe wrench' } }, required: ['name'] },
+    description: 'Call this first for any real object you will build or draw.\nGive: the object asked for.\nBack: its encyclopedia article (its parts, how it works, its usual size) and, for a model that can see, a photograph. Then write the parts plan from it and build.',
+    parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object asked for, in a few words' } }, required: ['name'] },
     run: async (input) => {
         const words = medicalTerm(input?.name, 120);
         if (!words) return { content: 'Nothing was looked up. Give the name of the object.', failed: 'failed' };
@@ -4739,7 +4770,7 @@ const planFor = (kind, input, context, code) => {
     const { userId, chat } = context;
     if (!buildPlans) return { plan: null };
     const held = chatFigures.get(programKey(userId, chat)) || {};
-    const given = planLines(input?.parts);
+    const given = /^\s*same\W*$/i.test(String(input?.parts ?? '')) ? [] : planLines(input?.parts);
     const plan = given.length > 0 ? { parts: given, size: planSize(input?.size), pieces: Number.isInteger(input?.pieces) && input.pieces > 0 ? input.pieces : 1, said: false } : held[`${kind}Plan`];
     if (!plan) {
         if (held[kind]) return { plan: null };
@@ -4778,8 +4809,8 @@ const SKILL_FUNCTIONS = {
         name: 'hairline_build',
         label: 'Hairline build',
         doing: 'Building the figure…',
-        description: 'Does what `node build.mjs <name>.js` and `node validate.mjs` do in the Hairline skill, without Node: makes the checks validate.mjs makes on your figure and returns what it would print, then puts the figure on the bench (bench.html with kernel.js and the figure in their two slots, nothing else changed) and shows the finished page to the user in the chat. Give the whole figure file. When it returns things to fix, mend them with hairline_change. Use this instead of asking the user to run anything. The look (look.mjs) needs a browser, which you do not have here: when you are done, say in one sentence that you have not seen the figure drawn.',
-        parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole figure file as you would save it in <name>.js, ending with its hairline({ ... }) call' }, unfinished: PART_UNFINISHED, parts: PLAN_PARTS }, required: ['code'] },
+        description: 'Builds a Hairline figure from your figure file, checks it and shows it to the user in the chat.\nGive: the plan (parts), then the whole figure file, ending with its hairline({ ... }) call. It runs here: the user runs nothing.\nBack: what the checks found. Fix each with hairline_change. You cannot see the figure, so do not say how it looks.',
+        parameters: { type: 'object', properties: { parts: PLAN_PARTS, code: { type: 'string', description: 'The whole figure file as you would save it in <name>.js, ending with its hairline({ ... }) call' }, unfinished: PART_UNFINISHED }, required: ['code'] },
         run: async (input, context) => {
             if (input?.unfinished === true) return keepPart('hairline', input.code, null, context, 'hairline_change');
             const planned = planFor('hairline', input, context, input?.code);
@@ -4816,7 +4847,7 @@ const SKILL_FUNCTIONS = {
         label: 'Anatomy build',
         doing: 'Building the figure…',
         ready: () => sandboxReady(),
-        description: 'Does what `node examples/<name>/build.mjs` does in the Anatomy skill, then shows the page to the user in the chat. Your build script is run in the skill\'s own folder as examples/figure/build.mjs, so it imports the kit as the examples do ("../../kit/iso-kit.mjs", "../../scripts/inline-kit.mjs"), and it must write one .html page next to itself. The page is then opened in a browser with the pointer moved across it, and the skill\'s line check (scripts/lines.mjs) is run on it. Give the whole build script. When it returns things to fix, mend them with anatomy_change. The page is shown in the app\'s colours, light or dark, so --light is not needed; the kit\'s tones (hi, mid, lo, faint, lit) are all the colour a figure needs, and a colour of your own does not follow the theme. Use this for an Anatomy figure instead of run_program or a page of your own. You cannot see the page from here.',
+        description: 'Builds an Anatomy figure from your build script, checks it in a browser and shows it to the user in the chat.\nGive: the whole build script. It runs in the skill\'s folder as examples/figure/build.mjs, imports the kit as the examples do ("../../kit/iso-kit.mjs", "../../scripts/inline-kit.mjs") and writes one .html page next to itself. Use the kit\'s tones only: the page follows the app\'s theme. It runs here: the user runs nothing.\nBack: what the checks found. Fix each with anatomy_change. You cannot see the page.',
         parameters: { type: 'object', properties: { code: { type: 'string', description: 'The whole build script as you would save it in examples/<name>/build.mjs' }, unfinished: PART_UNFINISHED }, required: ['code'] },
         run: async (input, context) => (input?.unfinished === true ? keepPart('anatomy', input.code, null, context, 'anatomy_change') : buildAnatomy(String(input?.code ?? ''), context))
     }, {
@@ -6305,6 +6336,11 @@ const nearLines = (code, find) => {
 // A change may name lines instead of quoting them ("40-55", as show numbers them, from 1): small models seldom copy text
 // exactly. Line changes refer to the text as it was before the call and are made from the bottom up, so they do not
 // move each other; changes by find text come after them.
+// Replacement text written on one line with \n marks where its lines break, as small models write it.
+const unescaped = (text) => {
+    const given = String(text ?? '');
+    return !given.includes('\n') && (given.match(/\\n/g) || []).length >= 2 && /\\n(?:[ \t]{2,}|(?=[A-Za-z_#@}\])]))/.test(given) ? given.replace(/(?:\\r)?\\n/g, '\n').replace(/\\t/g, '\t') : given;
+};
 const lineSpan = (text) => {
     const match = String(text ?? '').match(/^\s*(\d+)\s*(?:(?:-|–|to)\s*(\d+))?\s*$/);
     return match ? [Number(match[1]), Number(match[2] || match[1])] : null;
@@ -6315,24 +6351,25 @@ export const applyChanges = (given, change) => {
     const byLines = all.map((one, at) => ({ one, at, span: one.lines !== undefined && one.lines !== null && String(one.lines).trim() ? lineSpan(one.lines) : null, named: one.lines !== undefined && one.lines !== null && String(one.lines).trim() !== '' }));
     const rows = code.split('\n');
     for (const { at, span, named } of byLines.filter((edit) => edit.named)) {
-        if (!span || span[0] < 1 || span[1] < span[0] || span[1] > rows.length) return { problem: `The lines of change ${at + 1} are not lines of it: give them as 40-55, from 1 to ${rows.length}.` };
+        if (!span || span[0] < 1 || span[1] < span[0] || span[1] > rows.length) return { problem: `The lines of change ${at + 1} (${String(byLines[at].one.lines).slice(0, 40)}) are not lines of it: it has lines 1 to ${rows.length}. Give the first and last line of the part to replace, joined by a dash.` };
     }
     const spans = byLines.filter((edit) => edit.span).sort((a, b) => b.span[0] - a.span[0]);
     for (const [index, edit] of spans.entries()) {
         if (index > 0 && edit.span[1] >= spans[index - 1].span[0]) return { problem: `Changes ${edit.at + 1} and ${spans[index - 1].at + 1} name the same lines. Give each line once.` };
     }
-    for (const { one, span } of spans) rows.splice(span[0] - 1, span[1] - span[0] + 1, ...String(one.replace ?? '').split('\n'));
+    for (const { one, span } of spans) rows.splice(span[0] - 1, span[1] - span[0] + 1, ...unescaped(one.replace).split('\n'));
     if (spans.length > 0) code = rows.join('\n');
     const edits = byLines.filter((edit) => !edit.named).map((edit) => edit.one);
     for (const [at, one] of edits.entries()) {
         const find = String(one.find ?? '');
-        const times = find ? code.split(find).length - 1 : 0;
+        if (!find) return { problem: `Change ${at + 1} has neither lines nor find text, so nothing was changed. Give the lines it replaces (the script has lines 1 to ${code.split('\n').length}), or text copied exactly from it.` };
+        const times = code.split(find).length - 1;
         if (one.all === true && times > 0) {
-            code = code.split(find).join(String(one.replace ?? ''));
+            code = code.split(find).join(unescaped(one.replace));
             continue;
         }
-        if (times !== 1) return { problem: times === 0 ? `The find text of change ${at + 1} is not in it. Copy it exactly, or give lines instead of find (such as 40-55); show returns its lines.${nearLines(code, find)}` : `The find text of change ${at + 1} occurs ${times} times. Give more of the lines around it, so it occurs once, or give lines instead of find.` };
-        code = code.replace(find, () => String(one.replace ?? ''));
+        if (times !== 1) return { problem: times === 0 ? `The find text of change ${at + 1} is not in it. Give the lines it replaces instead (the script has lines 1 to ${code.split('\n').length}), or copy the text exactly.${nearLines(code, find)}` : `The find text of change ${at + 1} occurs ${times} times. Give more of the lines around it, so it occurs once, or give lines instead of find.` };
+        code = code.replace(find, () => unescaped(one.replace));
     }
     return { code };
 };
@@ -6458,7 +6495,7 @@ const learnedWordy = new Set();
 export const forgetWordy = () => learnedWordy.clear();
 const functionWords = (tools) => ['FUNCTIONS', 'You can call the functions listed below. To call one, write it exactly like this and then stop; what it returns is given to you in the next message:',
     '<call name="open_skill">\n<arg name="skill">Anatomy</arg>\n</call>',
-    'What is between the arg marks is taken as it is: write code and text there without quoting or escaping. A list of changes is written as <arg name="change"><change><find>old text</find><replace>new text</replace></change></arg>, or by line numbers as <change><lines>40-55</lines><replace>new text</replace></change>; any other list or object as JSON. Never write what a function returns yourself. Do not describe a call: make it.',
+    'What is between the arg marks is taken as it is: write code and text there without quoting or escaping. A list of changes is written as <arg name="change"><change><find>old text</find><replace>new text</replace></change></arg>, or by line numbers as <change><lines>FIRST-LAST</lines><replace>new text</replace></change>; any other list or object as JSON. Never write what a function returns yourself. Do not describe a call: make it.',
     ...tools.map(({ function: one }) => {
         const given = one.parameters?.properties || {};
         const needed = new Set(one.parameters?.required || []);
@@ -6945,7 +6982,14 @@ const rerankSkills = async (request, ranked) => {
 };
 
 // The request a reply answers: the newest message from the person.
-const requestOf = (chat) => [...(chat.messages || [])].reverse().find((message) => message.role === 'user')?.content || '';
+// "Turn on <skill>", the answer a button sends when a model asks for a skill that is off: the server turns it on, and
+// the request the model works on stays the one before it.
+const TURN_ON = /^\s*turn on (?:the )?(.{2,80}?)(?: skill)?[.!]?\s*$/i;
+export const turnOnNamed = (owner, content) => {
+    const named = String(content ?? '').match(TURN_ON)?.[1]?.trim().toLowerCase();
+    return named ? skillsFor(owner).find((skill) => skill.name.toLowerCase() === named || skill.id === named) || null : null;
+};
+const requestOf = (chat) => [...(chat.messages || [])].reverse().find((message) => message.role === 'user' && !turnOnNamed(chat.owner, message.content))?.content || '';
 // The skills turned on in a chat that match its newest request, worked out once per reply and read wherever the prompt
 // and the functions are built. Absent when search is off or nothing could be searched.
 const chatMatches = new WeakMap();
@@ -7230,6 +7274,9 @@ export const requestNotes = (chat) => {
     const notes = [];
     const language = spokenLanguage(asked);
     if (language && language !== 'English') notes.push(`The person wrote in ${language}: reply in ${language}.`);
+    const last = [...(chat.messages || [])].reverse().find((message) => message.role === 'user');
+    const turned = last && turnOnNamed(chat.owner, last.content);
+    if (turned) notes.push(`The person turned on ${turned.name}. Do their request before it now, with that skill: open it first.`);
     const flag = redFlagIn(asked);
     if (flag) notes.push(`"${flag}" can be a sign of an emergency: say so first and tell them to get urgent care now.`);
     return notes;
@@ -7878,7 +7925,7 @@ const findSkillTool = (others) => ({
         type: 'function',
         function: {
             name: 'find_skill',
-            description: `Search the library of ${others.length} skills for one that is not turned on in this chat. A skill is a set of expert instructions for one kind of work, such as writing a cold email, reviewing a contract or planning a launch. Returns matching skills by name and description. You cannot turn a skill on yourself: when one would help, tell the user its name and that they can turn it on under Skills.`,
+            description: `Search the library of ${others.length} skills for one that is not turned on in this chat. A skill is a set of expert instructions for one kind of work, such as writing a cold email, reviewing a contract or planning a launch. Returns matching skills by name and description. You cannot turn a skill on yourself: when one is needed, ask the user to turn it on with ask_user, as the result says.`,
             parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few words for the kind of work' } }, required: ['query'] }
         }
     },
@@ -7903,7 +7950,7 @@ const findSkillTool = (others) => ({
         }
         const line = (skill) => `- ${skill.name} (${SKILL_SOURCES[skill.source]?.name || skill.source}): ${skill.description}`;
         const lines = [...found.map(line), ...along.map((one) => `${line(one.skill)} Goes with ${one.with}.`)];
-        return { content: ['These skills are not turned on in this chat. Tell the user by name which one would help and that they can turn it on under Skills, then answer as well as you can without it.', ...lines, ...connect].join('\n') };
+        return { content: ['These skills are not turned on in this chat. When one is needed for this request, ask the user to turn it on: call ask_user with the question "<name> would help with this. Turn it on?" and the choices "Turn on <name>" and "Go on without it", and end there. When none is needed, answer without them.', ...lines, ...connect].join('\n') };
     }
 });
 // A skill may end with a reminder, which is put last so it is the last thing the model reads.
@@ -8579,6 +8626,11 @@ const changeTurn = (chat, body) => {
         attachment.sent = true;
     });
     chat.messages.push({ role: 'user', content: body.content, attachmentIds: waiting.map((attachment) => attachment._id) });
+    const asked = turnOnNamed(chat.owner, body.content);
+    if (asked) {
+        const on = Array.isArray(chat.skills) ? chat.skills : skillsOf(chat).map((skill) => skill.id);
+        if (!on.includes(asked.id)) chat.skills = [...on, asked.id].slice(-MAX_CHAT_SKILLS);
+    }
     return null;
 };
 
@@ -9096,7 +9148,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 }
                 if (functions.length > 0 && calls.length === 0 && !cutCall && !gone) {
                     const inMarks = readWordCalls(said, functions, inWords && endedBy === 'length');
-                    const written = inMarks.calls.length > 0 || inMarks.cut ? inMarks : readTextCalls(said, functions);
+                    const asText = inMarks.calls.length > 0 || inMarks.cut ? inMarks : readTextCalls(said, functions);
+                    const written = asText.calls.length > 0 || asText.cut ? asText : scriptAsBuild(said, functions);
+                    if (written !== asText && written.calls.length > 0) write({ type: 'note', text: 'The model wrote its script out instead of building it. Building it now…' });
                     if (written.calls.length > 0 || written.cut) {
                         calls.push(...written.calls);
                         cutCall = written.cut;
@@ -9295,7 +9349,10 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const bracket = !copied && placeholderIn(said, asked);
                     const language = spokenLanguage(asked);
                     const answered = spokenLanguage(said);
-                    const flag = redFlagIn(asked);
+                    const last = [...(chat.messages || [])].reverse().find((message) => message.role === 'user');
+    const turned = last && turnOnNamed(chat.owner, last.content);
+    if (turned) notes.push(`The person turned on ${turned.name}. Do their request before it now, with that skill: open it first.`);
+    const flag = redFlagIn(asked);
                     const claim = claimedUndone(said, reply.steps);
                     const fault = copied ? { why: 'Words copied from its instructions', note: 'Asking it to answer in its own words…', ask: `Your reply repeats words meant only for you ("${copied}…"). Write it again for the person in your own words, without them. Do not mention this note.` }
                         : onlyAsks(said, asked) ? { why: 'Questions in place of the work', note: 'Asking it to do the task…', ask: 'The request gives enough to start. Do not ask first: assume what is missing, say the assumption in one line, and do the task now. Do not mention this note.' }
