@@ -544,11 +544,31 @@ const trainingSchema = new mongoose.Schema({
     after: { type: trainScoreSchema, default: undefined },
     seconds: { type: Number, default: null },
     detail: { type: String, default: null },
+    // The computer kept what this run learned (its adapter), so it can be merged with another run of the same original.
+    adapter: { type: Boolean, default: false },
+    // A merge of two trained models: their names.
+    merged: { type: [String], default: undefined },
     finishedAt: { type: Date, default: null }
 }, { timestamps: true });
 export const Training = mongoose.models.Training || mongoose.model('Training', trainingSchema);
+// A person's own Hugging Face key, for downloading a model whose makers let in only those who agreed to their terms.
+// Sealed, never sent back, and used only for checking access and for that download.
+const hubKeySchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    account: { type: String, default: null },
+    sealed: { type: String, required: true, select: false }
+}, { timestamps: true });
+hubKeySchema.index({ service: 1, owner: 1 }, { unique: true });
+export const HubKey = mongoose.models.HubKey || mongoose.model('HubKey', hubKeySchema);
 export const trainingSchemas = {
     trainingId: Joi.object({ id: Joi.objectId().required() }),
+    merge: Joi.object({
+        first: Joi.objectId().required(),
+        second: Joi.objectId().required(),
+        name: Joi.string().trim().lowercase().pattern(/^[a-z0-9][a-z0-9-]{1,38}$/).required().messages({ 'string.pattern.base': 'Name the model with 2 to 39 small letters, digits and hyphens.' })
+    }),
+    hubKey: Joi.object({ key: Joi.string().trim().pattern(/^hf_[A-Za-z0-9]{20,80}$/).required().messages({ 'string.pattern.base': 'A Hugging Face key starts with hf_. Copy it from Settings, Access Tokens on Hugging Face.' }) }),
     base: Joi.object({ device: Joi.objectId().required(), source: Joi.string().trim().max(220).required(), kind: Joi.string().valid('habits', 'facts').default('habits') }),
     models: Joi.object({ device: Joi.objectId().required(), kind: Joi.string().valid('habits', 'facts').default('habits') }),
     start: Joi.object({
@@ -785,7 +805,9 @@ const labLessonSchema = new mongoose.Schema({
     from: { type: String, default: 'book', maxlength: 40 },
     // Kept out of the training and asked in the exam instead.
     held: { type: Boolean, default: false },
-    edited: { type: Boolean, default: false }
+    edited: { type: Boolean, default: false },
+    // Read and passed by the person: every card of an exercise whose lessons must be checked (Safety first) needs it.
+    checked: { type: Boolean, default: false }
 });
 const labSchema = new mongoose.Schema({
     service: { type: String, default: SERVICE, immutable: true, index: true },
@@ -800,7 +822,7 @@ const labSchema = new mongoose.Schema({
     lessons: { type: [labLessonSchema], default: [] },
     writing: { type: new mongoose.Schema({ status: { type: String, enum: ['idle', 'writing', 'done', 'failed', 'stopped'], default: 'idle' }, from: String, done: Number, of: Number, detail: String }, { _id: false }), default: () => ({}) },
     training: { type: mongoose.Schema.Types.ObjectId, ref: 'Training', default: null },
-    exam: { type: new mongoose.Schema({ status: { type: String, enum: ['idle', 'running', 'done', 'failed'], default: 'idle' }, stage: String, percent: Number, detail: String, tests: { type: [mongoose.Schema.Types.Mixed], default: [] } }, { _id: false }), default: () => ({}) },
+    exam: { type: new mongoose.Schema({ status: { type: String, enum: ['idle', 'running', 'done', 'failed'], default: 'idle' }, stage: String, percent: Number, detail: String, tests: { type: [mongoose.Schema.Types.Mixed], default: [] }, blind: { type: [mongoose.Schema.Types.Mixed], default: [] } }, { _id: false }), default: () => ({}) },
     result: { type: String, enum: ['none', 'kept', 'thrown'], default: 'none' }
 }, { timestamps: true, minimize: false });
 labSchema.index({ service: 1, owner: 1, updatedAt: -1 });
@@ -808,6 +830,7 @@ export const Lab = mongoose.models.Lab || mongoose.model('Lab', labSchema);
 export const labSchemas = {
     id: Joi.object({ id: Joi.objectId().required() }),
     lesson: Joi.object({ id: Joi.objectId().required(), lesson: Joi.objectId().required() }),
+    helper: Joi.object({ device: Joi.objectId().required(), model: Joi.string().trim().min(1).max(200).required() }),
     create: Joi.object({
         device: Joi.objectId().required(),
         model: Joi.string().trim().max(200).required(),
@@ -823,6 +846,7 @@ export const labSchemas = {
     }).min(1),
     book: Joi.object({ name: Joi.string().trim().min(1).max(200).required() }),
     write: Joi.object({ from: Joi.string().trim().max(40).pattern(/^[a-z]+$/).required() }),
-    editLesson: Joi.object({ question: Joi.string().trim().min(1).max(4000).required(), answer: Joi.string().trim().min(1).max(8000).required() }),
+    editLesson: Joi.object({ question: Joi.string().trim().min(1).max(4000), answer: Joi.string().trim().min(1).max(8000), checked: Joi.boolean() }).and('question', 'answer').or('question', 'checked'),
+    pick: Joi.object({ at: Joi.number().integer().min(0).max(40).required(), pick: Joi.string().valid('first', 'second').required() }),
     result: Joi.object({ keep: Joi.boolean().required() })
 };

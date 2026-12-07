@@ -20,16 +20,20 @@ router.validRoutes = [
     '/api/v1/trainings/base',
     '/api/v1/trainings/plan',
     '/api/v1/trainings/models',
+    '/api/v1/trainings/hub-key',
+    '/api/v1/trainings/merge',
     '/api/v1/trainings/:id',
     '/api/v1/trainings/:id/stop',
     '/api/v1/lab',
     '/api/v1/lab/book',
+    '/api/v1/lab/helper-terms',
     '/api/v1/lab/:id',
     '/api/v1/lab/:id/write',
     '/api/v1/lab/:id/write/stop',
     '/api/v1/lab/:id/lessons/:lesson',
     '/api/v1/lab/:id/train',
     '/api/v1/lab/:id/exam',
+    '/api/v1/lab/:id/exam/pick',
     '/api/v1/lab/:id/result',
     '/api/v1/rentals',
     '/api/v1/rentals/cards',
@@ -249,8 +253,12 @@ router.put('/providers/:id/cloud', ...signedIn, withProviderId, validateRequest(
 const withTrainingId = validateRequest(trainingSchemas.trainingId, 'params');
 router.get('/trainings', ...signedIn, aiController.listTrainings);
 router.get('/trainings/models', ...signedIn, validateRequest(trainingSchemas.models, 'query'), aiController.listTrainable);
+router.get('/trainings/hub-key', ...signedIn, aiController.getHubKey);
+router.put('/trainings/hub-key', ...signedIn, validateRequest(trainingSchemas.hubKey), aiController.saveHubKey);
+router.delete('/trainings/hub-key', ...signedIn, aiController.removeHubKey);
 router.get('/trainings/base', ...signedIn, validateRequest(trainingSchemas.base, 'query'), aiController.checkTrainingBase);
 router.post('/trainings/plan', ...signedIn, validateRequest(trainingSchemas.plan), aiController.planTraining);
+router.post('/trainings/merge', ...signedIn, validateRequest(trainingSchemas.merge), aiController.mergeTrainings);
 router.post('/trainings', ...signedIn, validateRequest(trainingSchemas.start), aiController.startTraining);
 router.post('/trainings/:id/stop', ...signedIn, withTrainingId, aiController.stopTraining);
 router.delete('/trainings/:id', ...signedIn, withTrainingId, aiController.removeTraining);
@@ -260,6 +268,7 @@ const withLabLesson = validateRequest(labSchemas.lesson, 'params');
 router.get('/lab', ...signedIn, aiController.listLabs);
 router.post('/lab', ...signedIn, validateRequest(labSchemas.create), aiController.createLab);
 router.post('/lab/book', ...signedIn, aiController.receiveUpload, aiController.readLabBook);
+router.get('/lab/helper-terms', ...signedIn, validateRequest(labSchemas.helper, 'query'), aiController.checkHelperTerms);
 router.get('/lab/:id', ...signedIn, withLabId, aiController.getLab);
 router.put('/lab/:id', ...signedIn, withLabId, validateRequest(labSchemas.update), aiController.updateLab);
 router.delete('/lab/:id', ...signedIn, withLabId, aiController.deleteLab);
@@ -269,6 +278,7 @@ router.put('/lab/:id/lessons/:lesson', ...signedIn, withLabLesson, validateReque
 router.delete('/lab/:id/lessons/:lesson', ...signedIn, withLabLesson, aiController.removeLabLesson);
 router.post('/lab/:id/train', ...signedIn, withLabId, aiController.trainLab);
 router.post('/lab/:id/exam', ...signedIn, withLabId, aiController.examineLab);
+router.post('/lab/:id/exam/pick', ...signedIn, withLabId, validateRequest(labSchemas.pick), aiController.pickLabBlind);
 router.post('/lab/:id/result', ...signedIn, withLabId, validateRequest(labSchemas.result), aiController.decideLab);
 
 router.get('/rentals', ...signedIn, aiController.listRentals);
