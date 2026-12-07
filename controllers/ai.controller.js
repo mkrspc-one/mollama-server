@@ -3450,7 +3450,7 @@ export const dropScripts = (text, steps, asked = '') => {
 // taken out of a finished reply: the person asked for an answer, not for how it was made (r8: "I'm sorry for the
 // confusion earlier. Let me check using the Drug Interaction Checker skill. Please hold on"). A request that itself
 // speaks of skills, tools or functions keeps them, and code blocks are left alone.
-const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up)\b)/i;
+const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up)\b|i(?:'ll| will) (?:now )?(?:fix|mend|correct) the (?:script|code|error|issue)\b)/i;
 const NAMED_SKILL = /\b(?:the|my|this|our|a|an) [A-Z][\w-]+(?: [A-Z][\w-]+){0,4} skill\b/;
 export const dropWorkTalk = (text, asked = '') => {
     const source = String(text ?? '');
@@ -6173,6 +6173,35 @@ export const slipFixes = (code, errors) => {
     if (word) {
         const fixed = String(code).replace(new RegExp(`\\b${keyword[1]}\\(\\s*(-?[\\d.]+|[A-Za-z_]\\w*)\\s*([,)])`, 'g'), `${keyword[1]}(${word}=$1$2`);
         if (fixed !== code) return { code: fixed, fix: `${keyword[1]}(…) → ${keyword[1]}(${word}=…)` };
+    }
+    // A shape called by a name build123d does not have, with the same inputs under its real name.
+    const shape = text.match(/NameError: name '(Oval|Rect)' is not defined/);
+    if (shape) {
+        const real = { Oval: 'Ellipse', Rect: 'Rectangle' }[shape[1]];
+        const fixed = String(code).replace(new RegExp(`(?<![.\\w])${shape[1]}\\(`, 'g'), `${real}(`);
+        if (fixed !== code) return { code: fixed, fix: `${shape[1]} → ${real}` };
+    }
+    // A function that builds a part in a BuildPart block and ends with no return hands back nothing, and the line
+    // that uses it fails on NoneType: the part is returned at its end.
+    if (/NoneType/.test(text)) {
+        const lines = String(code).split('\n');
+        const fixes = [];
+        for (let at = 0; at < lines.length; at += 1) {
+            const def = lines[at].match(/^def (\w+)\(.*\):\s*$/);
+            if (!def) continue;
+            let end = at + 1;
+            while (end < lines.length && (!lines[end].trim() || /^\s/.test(lines[end]))) end += 1;
+            const body = lines.slice(at + 1, end);
+            const part = body.map((line) => line.match(/^ {4}with BuildPart\(.*\) as (\w+):/)).find(Boolean);
+            if (!part || body.some((line) => /^\s+return\b/.test(line))) continue;
+            let last = end - 1;
+            while (last > at && !lines[last].trim()) last -= 1;
+            fixes.push({ after: last, line: `    return ${part[1]}.part`, name: def[1] });
+        }
+        if (fixes.length > 0) {
+            for (const one of fixes.reverse()) lines.splice(one.after + 1, 0, one.line);
+            return { code: lines.join('\n'), fix: `${fixes.map((one) => one.name).join(', ')}: added the missing return` };
+        }
     }
     return null;
 };
