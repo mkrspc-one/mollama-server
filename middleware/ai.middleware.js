@@ -2995,6 +2995,11 @@ const centsOf = (dollars) => Number(dollars) * 100;
 const RUNPOD_API = 'https://api.runpod.io/v2';
 const RUNPOD_IMAGE = 'ubuntu:24.04';
 const RUNPOD_DISK_GB = 80;
+// The cards one rented machine may have. Ollama puts a model on one card when it fits and spreads it over all of them
+// when it does not, by itself: no setting is needed on the machine.
+export const MACHINE_CARD_COUNTS = [1, 2, 4, 8];
+// Each card's models need room on the disk too, up to 400 GB.
+const runpodDisk = (count) => Math.min(400, RUNPOD_DISK_GB * count);
 let runpodFetch = realFetch;
 let runpodKept = null;
 export const setRunpodFetch = (replacement) => {
@@ -3062,21 +3067,23 @@ export const runpod = {
         logger.info('[Rental] RunPod catalogue', {
             cards: (data?.gpus || []).map((gpu) => `${gpu.id} ${gpu.availability || '?'} ${priceOf(gpu) ? `USD ${priceOf(gpu)}` : 'no-price'}${gpu.secure === false ? ' not-secure' : ''}`).join('; ')
         });
+        // A machine with 2, 4 or 8 of a card is offered as well where RunPod says it has that many in one machine.
+        const mostOf = (gpu) => Number(gpu.maxGpuCountSecureCloud ?? gpu.maxGpuCount) || 1;
         const cards = (data?.gpus || [])
             .filter((gpu) => gpu.secure !== false && priceOf(gpu) > 0)
-            .map((gpu) => ({
+            .flatMap((gpu) => MACHINE_CARD_COUNTS.filter((count) => count <= mostOf(gpu)).map((count) => ({
                 flavor: gpu.id,
                 gpu: gpu.name || gpu.id,
-                count: 1,
-                memoryMb: (Number(gpu.memory) || 0) * 1024,
-                cpu: gpu.minVcpuCount || null,
-                ramGb: gpu.minRam || null,
-                diskGb: RUNPOD_DISK_GB,
+                count,
+                memoryMb: (Number(gpu.memory) || 0) * 1024 * count,
+                cpu: gpu.minVcpuCount ? gpu.minVcpuCount * count : null,
+                ramGb: gpu.minRam ? gpu.minRam * count : null,
+                diskGb: runpodDisk(count),
                 region: (gpu.dataCenters || []).find((place) => place.availability && place.availability !== 'NONE')?.id || null,
                 spot: false,
-                cost: centsOf(priceOf(gpu)),
+                cost: centsOf(priceOf(gpu)) * count,
                 available: Boolean(gpu.availability) && gpu.availability !== 'NONE'
-            }));
+            })));
         runpodKept = { at: Date.now(), cards };
         return cards;
     },
@@ -3085,13 +3092,13 @@ export const runpod = {
         const credit = Math.floor(centsOf(data?.balanceAmount || 0));
         return { credit, canCreate: credit > 0 };
     },
-    async create({ name, flavor, script }) {
+    async create({ name, flavor, count = 1, script }) {
         const made = await askRunpod('POST', '/pods', {
             name,
             image: RUNPOD_IMAGE,
-            gpu: { id: flavor, count: 1 },
+            gpu: { id: flavor, count },
             cloud: 'SECURE',
-            disk: RUNPOD_DISK_GB,
+            disk: runpodDisk(count),
             env: { MOLLAMA_START: Buffer.from(script).toString('base64') },
             cmd: ['bash', '-c', 'echo "$MOLLAMA_START" | base64 -d > /mollama-start.sh && exec bash /mollama-start.sh']
         });
@@ -3166,6 +3173,7 @@ export const hyperstack = {
         const whyNot = (flavor) => [
             flavor.region_name !== region && 'other region',
             !(flavor.gpu && flavor.gpu_count > 0) && 'no graphics card',
+            flavor.gpu_count > 0 && !MACHINE_CARD_COUNTS.includes(flavor.gpu_count) && `${flavor.gpu_count} cards in one machine`,
             !flavor.stock_available && 'not in stock',
             !(priceOf.get(flavor.gpu) > 0) && 'no price found'
         ].filter(Boolean);
@@ -3192,7 +3200,7 @@ export const hyperstack = {
         // another region, or out of stock everywhere. One line per type.
         const rentable = new Set(cards.map((card) => card.flavor));
         const elsewhere = new Map();
-        for (const flavor of all.filter((one) => one.gpu && one.gpu_count > 0 && priceOf.get(one.gpu) > 0 && !rentable.has(one.name))) {
+        for (const flavor of all.filter((one) => one.gpu && MACHINE_CARD_COUNTS.includes(one.gpu_count) && priceOf.get(one.gpu) > 0 && !rentable.has(one.name))) {
             const known = elsewhere.get(flavor.name);
             if (known?.why !== 'Out of stock' && known) continue;
             if (flavor.stock_available) elsewhere.set(flavor.name, { ...cardOf(flavor), why: `Only in ${flavor.region_name}` });

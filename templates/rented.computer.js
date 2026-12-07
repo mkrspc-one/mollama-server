@@ -54,7 +54,9 @@ const readHardware = async () => {
         cpuThreads: cpus.length,
         memoryMb: Math.round(os.totalmem() / MB),
         gpus,
-        gpuMemoryMb: gpus.reduce((largest, gpu) => Math.max(largest, gpu.memoryMb), 0),
+        // Every card, and their memory together: Ollama spreads a model over all the cards of this machine.
+        cards: gpus.map(({ name, memoryMb }) => ({ name, memoryMb, shared: false, usable: true, why: null })),
+        gpuMemoryMb: gpus.reduce((sum, gpu) => sum + gpu.memoryMb, 0),
         ...disk,
         modelsPath: modelsFolder(),
         detectedAt: new Date().toISOString()
@@ -62,9 +64,9 @@ const readHardware = async () => {
 };
 
 const readFreeMemory = async () => {
-    const card = (await run('nvidia-smi', ['--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits']))
-        .split(/\r?\n/).map((line) => line.split(',').map(Number)).filter(([total, free]) => total > 0 && free >= 0).sort((a, b) => b[0] - a[0])[0];
-    return { freeMb: Math.round(os.freemem() / MB), gpuFreeMb: card ? card[1] : null };
+    const cards = (await run('nvidia-smi', ['--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits']))
+        .split(/\r?\n/).map((line) => line.split(',').map(Number)).filter(([total, free]) => total > 0 && free >= 0);
+    return { freeMb: Math.round(os.freemem() / MB), gpuFreeMb: cards.length ? cards.reduce((sum, [, free]) => sum + free, 0) : null };
 };
 
 const ANSWERS = { hardware: readHardware, disk: readDisk, memory: readFreeMemory };
