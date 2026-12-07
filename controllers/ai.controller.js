@@ -4252,7 +4252,7 @@ const saveToFilesTool = () => ({
 // A question for the person, shown with choices they can press. Asking ends the reply: their answer is the next message.
 // Round 1 of Stage 6B found most models asking instead of answering, so a question is never the first thing in a reply.
 const ASK_STEP = 'Question';
-const ASK_FIRST = 'Nothing was asked: a question is never the first thing in a reply. Answer the request now with what you have, assuming what is sensible and saying so in a few words (for a piece of writing, a draft with placeholders). If it truly cannot be answered without the user, ask in one short sentence in your reply instead.';
+const ASK_FIRST = 'Not asked yet: do the work first. Write the answer now from what you were given; where a name or a fact is missing, word it so that it needs none, and invent nothing. Then, if a missing fact would make it better, ask for it with ask_user as the last thing in your reply.';
 const askUserTool = (chat) => ({
     fn: 'ask_user',
     label: ASK_STEP,
@@ -4274,7 +4274,7 @@ const askUserTool = (chat) => ({
         const given = Array.isArray(input?.choices) ? input.choices : String(input?.choices ?? '').split(/\n|;|\|/);
         // Asking to turn a skill on is the one question that may come first.
         const turning = given.some((choice) => turnOnNamed(chat?.owner, choice));
-        if (said && !turning && !String(said() ?? '').trim() && !ASK_ME.test(requestOf(chat || {}))) return { content: ASK_FIRST, failed: 'failed' };
+        if (said && !turning && !String(said() ?? '').trim() && !ASK_ME.test(requestOf(chat || {}))) return { content: ASK_FIRST, failed: 'declined' };
         const choices = [...new Set(given.map((choice) => plain(choice, 60)).filter(Boolean))].slice(0, 4);
         show([question, ...(choices.length > 0 ? ['', '```component', '<ButtonGroup>', ...choices.map((choice) => `<Button send="${choice}" size="sm">${choice}</Button>`), '</ButtonGroup>', '```'] : [])].join('\n'));
         return { content: 'The question is now shown to the user. Your reply ends here; their answer will be the next message.', ends: true };
@@ -9425,8 +9425,20 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const cleanBuilds = new Map();
         const closeFigure = (kind, why) => { if (!closed.has(kind)) closed.set(kind, why); };
         const closedFns = () => new Set([...closed.keys()].flatMap((kind) => [MEND_BUILDS[kind], MEND_CHANGES[kind], ...(kind === 'cad' ? ['mech_run'] : [])]));
+        // The same call sent again and again (r8: one skill opened 27 times, never a build): the second time it is told what
+        // to do next, and from the third that function is no longer offered in this reply.
+        const repeats = new Map();
+        const shutFns = new Set();
+        const repeatAnswer = (fn, same) => {
+            const times = (repeats.get(same) || 0) + 1;
+            repeats.set(same, times);
+            if (times >= 2) shutFns.add(fn);
+            const build = buildsOpen().flatMap((skill) => (SKILL_FUNCTIONS[skill.id] || []).map((entry) => entry.name)).find((one) => FIRST_BUILDS.has(one));
+            const next = fn === 'open_skill' && build ? `The skill is open and its page is above. Call ${build} now with your whole script.` : 'Use it and write your answer now.';
+            return `Not run again: you already called ${fn} with the same input in this reply, and what it gave you is above. ${next}`;
+        };
         const offeredTools = () => {
-            const shut = closedFns();
+            const shut = new Set([...closedFns(), ...shutFns]);
             return (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools()).filter((tool) => !shut.has(tool.fn));
         };
         const searchFunctions = () => (!searching ? [] : buildsOpen().length === 0 ? SEARCH_TOOLS : SEARCH_WANTED.test(String(requestOf(chat) ?? '')) ? SEARCH_TOOLS.filter((tool) => tool.function.name === 'web_search') : []);
@@ -10102,7 +10114,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const ranFigure = figure && !copied && !refusedMend && !results.has(same) && !(failedBefore?.times >= 2);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
-                    const outcome = refusedMend ? refusedMend : copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) && mine?.fn !== 'open_component' ? { content: results.get(same) } : results.has(same) && mine?.fn !== 'open_component' ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
+                    const outcome = refusedMend ? refusedMend : copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) && !repeats.has(same) && mine?.fn !== 'open_component' ? (repeats.set(same, 1), { content: results.get(same) }) : results.has(same) && mine?.fn !== 'open_component' ? { content: repeatAnswer(mine ? mine.fn : name, same) } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
                         mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
                             : offered.includes(name) ? runSearchTool(name, input)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
