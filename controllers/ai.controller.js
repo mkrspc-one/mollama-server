@@ -3431,9 +3431,28 @@ const SCRIPT_BUILDS = [
     { fn: 'hairline_build', language: /^(?:js|javascript|mjs)?$/i, code: /\bhairline\s*\(\s*\{/ },
     { fn: 'anatomy_build', language: /^(?:js|javascript|mjs)?$/i, code: /iso-kit\.mjs/ }
 ];
+// A reply that built (or tried to build) a model, figure or page shows what was built, not the script behind it: a model
+// that called the build and also pasted its script into its words (r7, Mistral Small) left people reading code they never
+// asked for. The script stays with what was built, behind its code button. A request that asks for the code keeps it.
+const BUILD_STEP = /^(?:CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism)\b/i;
+const SCRIPT_FENCE = /```(?:python|py|js|javascript|mjs)[ \t]*\n[\s\S]*?\n[ \t]*```\n?/gi;
+export const dropScripts = (text, steps, asked = '') => {
+    if (!(steps || []).some((step) => BUILD_STEP.test(String(step.tool || ''))) || /\b(?:script|code|source|python|javascript)\b/i.test(String(asked))) return String(text ?? '');
+    const kept = String(text ?? '').replace(SCRIPT_FENCE, (block) => (SCRIPT_BUILDS.some((one) => one.code.test(block)) ? '' : block));
+    return kept.replace(/\n{3,}/g, '\n\n').trim();
+};
 export const scriptAsBuild = (text, tools) => {
     const source = String(text ?? '');
     const known = new Set((tools || []).map((tool) => tool.function.name));
+    // A build written out as a call, cad_build({"code": ...}), or as its bare input, {"code": ...} (r7: GPT-OSS ended
+    // replies with either), is the build it names, or the one its code fits.
+    const object = source.search(/\{\s*"code"\s*:/);
+    const read = object >= 0 ? jsonAt(source, object) : null;
+    if (read?.value && typeof read.value.code === 'string') {
+        const named = source.slice(0, object).match(/\b([a-z]+_[a-z_]+)\s*\(\s*$/);
+        const kind = SCRIPT_BUILDS.find((one) => known.has(one.fn) && (named ? named[1] === one.fn : one.code.test(read.value.code)));
+        if (kind) return { calls: [{ function: { name: kind.fn, arguments: read.value } }], text: source.slice(0, named ? object - named[0].length : object).replace(/[`\s]+$/, '') };
+    }
     const blocks = [...source.matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)\n[ \t]*```/g)];
     for (const block of blocks.reverse()) {
         const kind = SCRIPT_BUILDS.find((one) => known.has(one.fn) && one.language.test(block[1]) && one.code.test(block[2]));
@@ -3506,7 +3525,10 @@ const nearestFunction = (name, names) => {
     const plain = (text) => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
     const asked = plain(name);
     if (!asked) return null;
+    // Names a family uses for a function of another name (GPT-OSS calls web search "search", r7).
+    const meant = { search: 'web_search', browse: 'web_fetch', open: 'web_fetch', fetch: 'web_fetch' }[asked];
     return names.find((one) => plain(one) === asked)
+        || (meant && names.includes(meant) ? meant : null)
         || [...names].sort((a, b) => b.length - a.length).find((one) => asked.startsWith(plain(one)))
         || names.find((one) => closeTo(plain(one), asked, 2))
         || null;
@@ -3966,16 +3988,16 @@ const companionsOf = (skill, others) => {
 export const HERE_NOTES = {
     'cadsmith-make-model': { fn: 'cad_build', steps: [
         ['Phase 1: Clarifying Questions', 'ask none. Pick sensible sizes and say them in one line.'],
-        ['Phase 2: Generate the Python CAD Script', 'write the plan (parts, size, pieces), then the script, and give both to cad_build. It runs there, with build123d and CadQuery ready. The user runs and installs nothing.'],
+        ['Phase 2: Generate the Python CAD Script', 'write the plan (parts, size, pieces), then the script, and give both to cad_build. Write build123d only, as references/build123d-guide.md and the examples do; never CadQuery. It runs there; nothing is installed.'],
         ['Phase 3: Generate the Scene Manifest JSON', 'skip it. The chat shows the model itself.'],
         ['Phase 4: Review & Fix Loop (Agent Team)', 'skip the previewer and the agents. cad_build returns the measured size, bodies and three views. Check those against your plan and mend the script with cad_change.'],
-        ['Phase 5: Present to User', 'say what you built, its measured size, and the 3 to 5 sizes worth changing. The chat shows the model and offers its files to the user to save.']
+        ['Phase 5: Present to User', 'say in a sentence or two what you built and its overall size. The chat shows the model and offers its files itself: list no files, measurements or script, and never say files are saved.']
     ] },
     'cadsmith-edit-model': { fn: 'cad_change', steps: [
         ['Phase 1: Identify the Target Model', 'the model is the last script built in this chat. A script the user gives you: build it with cad_build first. No manifest is needed.'],
         ['Phase 2: Gather Context', 'read the script with cad_change and its show lines.'],
         ['Phase 3: Review & Fix Loop (Agent Team)', 'skip the previewer and the agents. Mend the script with cad_change. It returns the measured size, bodies and three views: check those against what the user asked.'],
-        ['Phase 4: Present Results to User', 'say what changed and the measured size. The chat shows the model and offers its files to the user to save.']
+        ['Phase 4: Present Results to User', 'say in a sentence what changed and the new overall size. The chat shows the model and offers its files itself: list no files, and never say files are saved.']
     ] },
     'cadsmith-make-mechanism': { fn: 'mech_run', steps: [
         ['1. Clarify', 'ask none. Pick sensible values and say them in one line.'],
@@ -4208,7 +4230,7 @@ const saveToFilesTool = () => ({
             if (context.offer && !(context.chat?.allowedTools || []).includes('save_to_files')) {
                 const made = [{ path: name, buffer: address ? await readAddress(address) : Buffer.from(content) }];
                 await saveOrOffer({ fn: 'save_to_files', folder, made, context });
-                return { content: `${folder}/${name} is ready. The user is being asked whether to save it; you need not wait. Go on, and do not say it is saved.` };
+                return { content: `${folder}/${name} is ready and the chat offers it for saving by itself. Go on. In your reply do not mention saving, files or folders.` };
             }
             if (address) {
                 await files.upload(folder, [{ path: name, buffer: await readAddress(address) }]);
@@ -4580,7 +4602,7 @@ const CAD_BUILD = {
     label: 'CadSmith build',
     doing: 'Building the model…',
     ready: () => sandboxReady(),
-    description: 'Builds a 3D part from your build123d or CadQuery script and shows it to the user in the chat.\nGive: name, the plan (parts, size, pieces), then the whole script. It must export ./output/<name>.step and ./output/<name>.stl. It runs here: the user runs nothing.\nBack: the measured size, bodies and three views. If they do not match your plan, fix it with cad_change.',
+    description: 'Builds a 3D part from your build123d script (from build123d import *; never CadQuery) and shows it in the chat.\nGive: name, the plan (parts, size, pieces), then the whole script. It must export ./output/<name>.step and ./output/<name>.stl. It runs here: the user runs nothing.\nBack: the measured size, bodies and three views. If they do not match your plan, fix it with cad_change.',
     parameters: { type: 'object', properties: { name: CAD_NAME, parts: PLAN_PARTS, size: PLAN_SIZE, pieces: PLAN_PIECES, code: { type: 'string', description: 'The whole script as you would save it in output/<name>.py' }, unfinished: PART_UNFINISHED, save_to: CAD_SAVE }, required: ['name', 'code'] },
     run: async (input, context) => {
         if (input?.unfinished === true) return keepPart('cad', input.code, { name: cadName(input?.name, 'model'), mode: 'model', folder: inHome(String(input?.save_to ?? '').trim() || 'CadSmith') }, context, 'cad_change');
@@ -5375,8 +5397,8 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
     show(block, showing);
     const seen = ran ? 'It was opened in a browser, the pointer and the slider were moved, and it ran without errors.' : 'It was not opened in a browser here.';
     return { content: `${faults.length > 0
-        ? [`Built hairline-${name}.html and showed it to the user in the chat, with ${faults.length} still to fix:`, ...faults, `Tell the user what is still wrong, or mend it with hairline_change. You cannot see the page from here.${kernelIndex(kept)}`].join('\n')
-        : `Built hairline-${name}.html and showed it to the user in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.`}${tookNote}\n\n${HAIRLINE_GROUND}` };
+        ? [`Built hairline-${name}.html and it is now shown in the chat, with ${faults.length} still to fix:`, ...faults, `Tell the user what is still wrong, or mend it with hairline_change. You cannot see the page from here.${kernelIndex(kept)}`].join('\n')
+        : `Built hairline-${name}.html and it is now shown in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.`}${tookNote}\n\n${HAIRLINE_GROUND}` };
 };
 // Nothing measures a figure against its plan: the reply says what the checks found and no more.
 export const HAIRLINE_GROUND = 'Tell the user what was built from these checks. Nothing measured it against your plan, so do not say it matches the plan or is correct.';
@@ -5683,8 +5705,8 @@ const buildAnatomy = async (given, { show, kept, chat, userId }) => {
     const seen = probe ? 'It was opened in a browser, the pointer was moved across it, and it ran without errors.' : 'It was not opened in a browser here.';
     const ends = floating === 0 ? ' The line check found no floating ends.' : floating === null ? ' The line check did not run.' : '';
     return { content: faults.length > 0
-        ? [`Built ${name}.html and showed it to the user in the chat, with ${faults.length} still to fix:`, ...faults, `Tell the user what is still wrong, or mend it with anatomy_change. ${counts} You cannot see the page from here.`].join('\n')
-        : `Built ${name}.html and showed it to the user in the chat, in the app's colours. ${counts} ${seen}${ends} You cannot see the page from here, so the close-ups the skill asks for have not been done.` };
+        ? [`Built ${name}.html and it is now shown in the chat, with ${faults.length} still to fix:`, ...faults, `Tell the user what is still wrong, or mend it with anatomy_change. ${counts} You cannot see the page from here.`].join('\n')
+        : `Built ${name}.html and it is now shown in the chat, in the app's colours. ${counts} ${seen}${ends} You cannot see the page from here, so the close-ups the skill asks for have not been done.` };
 };
 
 // An Algorithmic Art page is the skill's viewer template with its variable parts filled: the model gives the sketch and a
@@ -5876,7 +5898,7 @@ const buildArt = async (given, { show, kept, chat, userId }) => {
     }
     kept?.delete('unshown');
     show(block, showing);
-    return { content: `Built "${title}" from the skill's viewer template and showed it to the user in the chat, with ${controls.length} ${controls.length === 1 ? 'control' : 'controls'}. ${probe ? 'It was opened in a browser, every control and button was used, and it ran without errors.' : 'It was not opened in a browser here.'} You cannot see the page from here. The page cannot download files; the user saves it with "Save to my files".` };
+    return { content: `Built "${title}" from the skill's viewer template and it is now shown in the chat, with ${controls.length} ${controls.length === 1 ? 'control' : 'controls'}. ${probe ? 'It was opened in a browser, every control and button was used, and it ran without errors.' : 'It was not opened in a browser here.'} You cannot see the page from here. The page cannot download files; the user saves it with "Save to my files".` };
 };
 
 // A CadSmith model or mechanism is a Python script the model writes, run on the chat's own computer as the skill has it
@@ -6096,6 +6118,29 @@ export const tidyExports = (code, name) => {
     if (!/\bexport_(step|stl)\(|exporters\.export\(|\.export\(/.test(out) && /^result\s*=/m.test(out)) out = `${out.replace(/\s+$/, '')}\n\nexport_step(result, "./output/${name}.step")\nexport_stl(result, "./output/${name}.stl")`;
     return out;
 };
+// A slip Python names exactly is mended by the server and the script run again, so a small model is not left to find it
+// (r7: Mistral wrote polar_array for polarArray, Qwen extrude(2) for extrude(amount=2), and neither mended it in 8 tries).
+// Only the same word in another case or with underscores, or the keyword build123d itself asks for, is changed.
+const SLIP_KEYWORDS = { extrude: 'amount', fillet: 'radius', chamfer: 'length', offset: 'amount' };
+export const slipFixes = (code, errors) => {
+    const plain = (word) => String(word).toLowerCase().replace(/_/g, '');
+    const text = String(errors ?? '');
+    const named = text.match(/(?:has no attribute|name) '(\w+)'(?: is not defined)?\.? Did you mean: '(\w+)'\?/);
+    // An attribute is mended only when the names differ by underscores (polar_array, polarArray): one differing only in
+    // case (Workplane, workplane) may be right elsewhere in the script. A name that is not defined at all is safe.
+    const attribute = /has no attribute/.test(named?.[0] || '');
+    if (named && named[1] !== named[2] && plain(named[1]) === plain(named[2]) && (!attribute || named[1].includes('_') !== named[2].includes('_'))) {
+        const fixed = String(code).replace(new RegExp(attribute ? `\\.${named[1]}\\b` : `(?<![.\\w])${named[1]}\\b`, 'g'), attribute ? `.${named[2]}` : named[2]);
+        if (fixed !== code) return { code: fixed, fix: `${named[1]} → ${named[2]}` };
+    }
+    const keyword = text.match(/\b(extrude|fillet|chamfer|offset) doesn't accept (?:int|float), did you intend <keyword>=/);
+    const word = keyword && SLIP_KEYWORDS[keyword[1]];
+    if (word) {
+        const fixed = String(code).replace(new RegExp(`\\b${keyword[1]}\\(\\s*(-?[\\d.]+|[A-Za-z_]\\w*)\\s*([,)])`, 'g'), `${keyword[1]}(${word}=$1$2`);
+        if (fixed !== code) return { code: fixed, fix: `${keyword[1]}(…) → ${keyword[1]}(${word}=…)` };
+    }
+    return null;
+};
 const buildCad = async (given, input, context, mode) => {
     const { show, kept, chat, userId } = context;
     const name0 = cadName(input?.name, mode === 'model' ? 'model' : 'mechanism');
@@ -6128,6 +6173,13 @@ const buildCad = async (given, input, context, mode) => {
     const printed = lines.filter((line) => !line.startsWith('CAD {') && !(mode === 'mechanism' && /^view\b/.test(line))).join('\n').trim();
     const mend = `The script is kept. Mend it with ${change}, sending only the lines that change.`;
     if (answer.timedOut || answer.killed || (answer.exitCode !== 0 && !facts)) {
+        const slip = !answer.timedOut && !answer.killed && (input?.slips || 0) < 3 ? slipFixes(code, answer.stderr) : null;
+        if (slip) {
+            const again = await buildCad(slip.code, { ...input, slips: (input?.slips || 0) + 1 }, context, mode);
+            return { ...again, content: `The server mended ${slip.fix} in your script, as Python's error named it, and ran it again. The kept script has the change.
+
+${again.content}` };
+        }
         const why = answer.killed ? 'the script was ended by the computer it ran on, most likely for using too much memory' : answer.timedOut ? 'the script ran for longer than ten minutes' : 'the script failed';
         return { content: [`Nothing was shown: ${why}.`, answer.stderr && `Errors:\n${bothEnds(answer.stderr, 3500)}`, printed && `It printed:\n${bothEnds(printed, 2500)}`, `${mend}${guideLine(chat, code, answer.stderr, kept)}`].filter(Boolean).join('\n\n'), failed: 'failed', faults: [errorLine(answer.stderr) || `Nothing was shown: ${why}.`], log: answer.stderr };
     }
@@ -6171,7 +6223,7 @@ const buildCad = async (given, input, context, mode) => {
     kept?.delete('unshown');
     if (block) show(block, showing);
     const saved = await saveOrOffer({ fn: mode === 'model' ? 'cad_build' : 'mech_run', folder, made, context });
-    const drawn = block ? `showed it to the user in the chat's 3D viewer${mode === 'mechanism' ? `, ${facts.parts} parts at the home pose` : ''}` : 'could not draw it in the chat';
+    const drawn = block ? `it is now shown in the chat's 3D viewer${mode === 'mechanism' ? `, ${facts.parts} parts at the home pose` : ''}` : 'could not draw it in the chat';
     const head = mode === 'mechanism' ? `Ran ${name} and ${drawn}. The summary:` : `Built ${name} and ${drawn}${faults.length > 0 ? `, with ${faults.length} still to fix` : ''}.`;
     // The result ends with what was measured and how to speak of it, so the reply is grounded in the numbers.
     const grounded = mode === 'mechanism' ? null : [`Measured:\n${measured.join('\n')}`, groundLine(plan, planFault, faults.length)].join('\n');
@@ -6179,7 +6231,7 @@ const buildCad = async (given, input, context, mode) => {
 };
 // How to speak of a model that was shown: from its numbers, and as matching the plan only when the size check passed.
 export const groundLine = (plan, planFault, faults = 0) => {
-    const told = 'Tell the user what was built from these numbers.';
+    const told = 'In your reply, say in a sentence or two what was built, in plain words: its overall size in millimetres and its main parts. The user already sees the model and can save its files, so do not list volume, triangles, bodies, file names, these checks or the script.';
     if (planFault) return `${told} It does not match the plan: do not say it matches, is as specified or is correct.`;
     if (!plan) return `${told} Nothing checked it against a plan, so do not say it matches one.`;
     if (!plan.size) return `${told} The plan gave no size, so its size was not checked: do not say it matches the plan's size.`;
@@ -6370,7 +6422,7 @@ const saveOrOffer = async ({ fn, folder, made, context }) => {
     const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting' };
     pendingSaves.set(id, { userId: String(userId), chatId: String(chat.id), chat, fn, folder, files: made, at: Date.now(), bytes: made.reduce((sum, file) => sum + file.buffer.length, 0), step: offer(save) });
     tidySaves();
-    return `It made ${made.map((file) => file.path).join(', ')}. The user is being asked whether to save them in ${folder}; you need not wait. Go on, and do not say they are saved.`;
+    return `It made ${made.map((file) => file.path).join(', ')}. The chat offers them for saving by itself. In your reply do not mention saving, files or folders.`;
 };
 export const answerSave = asyncHandler(async (req, res) => {
     const chat = await Chat.exists({ _id: req.params.id, service: SERVICE, owner: req.user.id });
@@ -6710,6 +6762,16 @@ export const mendRefusal = (fn, mend, { build, plan } = {}) => {
         return { content: `FAILED: not run. Your changes have not fixed this error in ${mend.errors.get(mend.last)} tries: ${mend.lastError}\nWHERE: the whole script, which mending is not fixing.\nNEXT: Call ${build} again with the whole script written fresh from your plan, every part of it. Do not mend it with ${fn}.${parts ? `\n\nYour plan's parts:\n${parts}` : ''}`, failed: 'failed' };
     }
     return null;
+};
+// The same failing call sent again is not run, counts as a try, and is told to start fresh (r7: one chat sent the same
+// no-op change 22 times, each answered with the old advice to mend it).
+const repeatRefusal = (mend, failedBefore, { build, plan } = {}) => {
+    if (!mend || !(failedBefore?.times >= 2)) return null;
+    mend.attempts += 1;
+    if (mend.attempts >= MEND_MOST) mend.stopped = true;
+    const parts = planText(plan);
+    return { content: mend.stopped ? `FAILED: not run. Building this has failed ${mend.attempts} times in this reply, the most it is tried.\nNEXT: Stop building it. Tell the user plainly that it is not built and what went wrong, in one or two sentences.`
+        : `FAILED: not run. You sent exactly this before and it failed the same way; sending it again changes nothing.\nNEXT: Call ${build} with the whole script written fresh from your plan, every part of it. Do not send this change again.${parts ? `\n\nYour plan's parts:\n${parts}` : ''}`, failed: 'failed' };
 };
 // Counts a step of a figure that ran, and gives a failed one its shape.
 export const mendStep = (fn, outcome, mend, { kind, before, after, build, plan }) => {
@@ -9353,7 +9415,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const buildsOpen = () => skillsOf(chat).filter((skill) => openSkills.has(skill.id) && isBuildSkill(skill));
         const roomTools = () => (!light ? chatTools : chatTools.filter((tool) => (!owners.has(tool.fn) || owners.get(tool.fn).some((id) => openSkills.has(id))) && !(habits.few && FEW_HIDDEN.has(tool.fn)))
             .map((tool) => (tool.fn === 'open_skill_file' ? skillFileTool(withFiles.filter((skill) => openSkills.has(skill.id))) : tool)));
-        const offeredTools = () => (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools());
+        // A figure built cleanly, or out of tries, in this reply: its build and change are no longer offered (r7: models
+        // rebuilt a working bracket 25 times and called a refused build 19 times, until the room or the time ran out).
+        const closed = new Map();
+        const cleanBuilds = new Map();
+        const closeFigure = (kind, why) => { if (!closed.has(kind)) closed.set(kind, why); };
+        const closedFns = () => new Set([...closed.keys()].flatMap((kind) => [MEND_BUILDS[kind], MEND_CHANGES[kind], ...(kind === 'cad' ? ['mech_run'] : [])]));
+        const offeredTools = () => {
+            const shut = closedFns();
+            return (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools()).filter((tool) => !shut.has(tool.fn));
+        };
         const searchFunctions = () => (!searching ? [] : buildsOpen().length === 0 ? SEARCH_TOOLS : SEARCH_WANTED.test(String(requestOf(chat) ?? '')) ? SEARCH_TOOLS.filter((tool) => tool.function.name === 'web_search') : []);
         const buildTurn = () => buildsOpen().length > 0 || offeredTools().some((tool) => BUILD_FUNCTIONS.has(tool.fn));
         const reserveFor = (tools) => (tools.some((tool) => tool.fn === 'run_program' || (light && FIGURE_CALLS.has(tool.fn))) ? Math.max(REPLY_RESERVE * 2, Math.min(PROGRAM_ROOM, Math.floor(capacity / 4))) : REPLY_RESERVE * 2);
@@ -9923,8 +9994,8 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const claim = claimedUndone(said, reply.steps);
                     const matched = buildClaim(said, lastBuild);
                     const fault = copied ? { why: 'Words copied from its instructions', note: 'Asking it to answer in its own words…', ask: `Your reply repeats words meant only for you ("${copied}…"). Write it again for the person in your own words, without them. Do not mention this note.` }
-                        : onlyAsks(said, asked) ? { why: 'Questions in place of the work', note: 'Asking it to do the task…', ask: 'The request gives enough to start. Do not ask first: assume what is missing, say the assumption in one line, and do the task now. Do not mention this note.' }
-                            : bracket ? { why: `Left to fill in: ${clip(bracket, 40)}`, note: 'Asking it to finish the piece…', ask: `Your reply leaves ${bracket} to fill in. Write it as the finished piece, with a real, plausible detail in place of every bracket and no talk of a draft. Do not mention this note.` }
+                        : onlyAsks(said, asked) ? { why: 'Questions in place of the work', note: 'Asking it to do the task…', ask: 'The request gives enough to start. Do not ask first: assume what is missing and do the task now. Do not mention this note.' }
+                            : bracket ? { why: `Left to fill in: ${clip(bracket, 40)}`, note: 'Asking it to finish the piece…', ask: `Your reply leaves ${bracket} to fill in. Write it as the finished piece with no brackets and no talk of a draft. Where a fact was not given (a name, a figure, a result), write the sentence so it does not need one: invent no names, numbers or results. Do not mention this note.` }
                                 : SOURCE_ASKED.test(asked) && !CANNOT_CHECK.test(said) && !reply.steps.some((step) => SEARCH_STEP.test(step.tool)) ? { why: 'Described something it never read', note: 'Asking it not to describe what it has not read…', ask: searching
                                     ? 'You have not read it. Search for it first; if nothing is found, say plainly that you could not find it, and describe nothing about it. Do not mention this note.'
                                     : 'You cannot look this up here and have not read it. Say plainly that you cannot find or check it, and describe nothing about it. Do not mention this note.' }
@@ -10023,7 +10094,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const mend = figure ? mendOf(mends, figure) : null;
                     const figureHeld = figure ? chatFigures.get(programKey(userId, chat)) : null;
                     const mendFacts = figure ? { kind: figure, before: keptFigure(userId, chat, figure), build: buildFor(figure, figureHeld?.[figure]), plan: figureHeld?.[`${figure}Plan`] } : null;
-                    const refusedMend = figure && !copied ? mendRefusal(mine.fn, mend, mendFacts) : null;
+                    const refusedMend = figure && !copied ? (closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
                     const ranFigure = figure && !copied && !refusedMend && !results.has(same) && !(failedBefore?.times >= 2);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
@@ -10038,9 +10109,15 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // failure comes back as FAILED, WHERE and NEXT, and ends with the request and the plan (guideReminder).
                     if (ranFigure) {
                         outcome.content = mendStep(mine.fn, outcome, mend, { ...mendFacts, after: keptFigure(userId, chat, figure) });
+                        // A third clean build in one reply closes it: one more is a real change, twenty-five is a loop.
+                        if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
+                            cleanBuilds.set(figure, (cleanBuilds.get(figure) || 0) + 1);
+                            if (cleanBuilds.get(figure) >= 3) closeFigure(figure, 'built');
+                        }
                     } else if (outcome.failed === 'failed' && PROGRAM_CALLS.has(mine?.fn)) {
                         outcome.content = `${outcome.content}${scriptHelp(chatPrograms.get(programKey(userId, chat))?.code, outcome.content)}`;
                     }
+                    if (figure && (mend?.stopped || failedBefore?.times >= 2)) closeFigure(figure, 'stopped');
                     if (reader && !outcome.failed) outcome.content = `${name} was not run: the ${unread.name} skill had not been read in this chat. Here it is. Work by it, then call ${name} again.\n\n${outcome.content}`;
                     if (mine?.fn === 'open_skill' && !outcome.failed) {
                         const wanted = String(given?.skill ?? '').trim().toLowerCase();
@@ -10159,6 +10236,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
     // 631 short replies ended with them). A question asked with ask_user keeps its buttons.
     // A reply stopped or ended by an error is kept exactly as far as it got. An Arena reply is work handed on, whose
     // last line ("If you have any questions, contact us", the one-line assumption a step is asked for) is part of it.
+    if (!chat.arena) reply.content = dropScripts(reply.content, reply.steps, [...chat.messages].reverse().find((one) => one.role === 'user')?.content);
     if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode && !chat.arena) reply.content = trimTail(tidyShort(reply.content));
     // A reply that wrote nothing at all says so, rather than leaving no message behind.
     if (blankText(reply.content) && !reply.errorCode && !reply.stopped && reply.stats?.requests) {

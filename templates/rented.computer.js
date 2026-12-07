@@ -30,10 +30,18 @@ const run = (command, args) => new Promise((resolve) => {
     execFile(command, args, { timeout: 10000 }, (error, stdout) => resolve(error ? '' : String(stdout)));
 });
 
-const readGpus = async () => (await run('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits']))
-    .split(/\r?\n/).map((line) => line.split(',').map((part) => part.trim()))
-    .map(([name, total]) => ({ name, memoryMb: Number(total) }))
-    .filter((gpu) => gpu.name && gpu.memoryMb > 0);
+// A card shared out in MIG slices reports its memory as [N/A]; each slice's own memory is in its profile name
+// (nvidia-smi -L: "MIG 3g.24gb Device 0: ..."), so the machine is not taken for one with no card.
+const readCards = (query, list) => {
+    const whole = String(query || '').split(/\r?\n/).map((line) => line.split(',').map((part) => part.trim())).filter(([name]) => name)
+        .map(([name, total]) => ({ name, memoryMb: Number(total) }));
+    const slices = [...String(list || '').matchAll(/MIG\s+(\d+g\.(\d+)gb)/gi)].map((match) => ({ profile: match[1], memoryMb: Number(match[2]) * 1024 }));
+    return whole.flatMap((card) => (card.memoryMb > 0 ? [card] : slices.length ? slices.map((slice) => ({ name: `${card.name} (MIG ${slice.profile})`, memoryMb: slice.memoryMb })) : []));
+};
+const readGpus = async () => {
+    const query = await run('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits']);
+    return readCards(query, /N\/A|\[/.test(query) ? await run('nvidia-smi', ['-L']) : '');
+};
 
 const readDisk = async () => {
     try {
