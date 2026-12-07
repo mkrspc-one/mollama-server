@@ -1,5 +1,6 @@
 import logger from '../utils/app.logger.js';
 import Log from '../models/log.model.js';
+import {defineStat} from './stats.controller.js';
 import Theme from '../models/theme.model.js';
 import User from '../models/user.model.js';
 import {hasRight, RIGHTS} from '../config/rights.js';
@@ -586,6 +587,32 @@ const getLogStats = asyncHandler(async (req, res, next) => {
             const found = dailyByDay.get(day);
             return {day, requests: found?.requests || 0, errors: found?.errors || 0, refused: found?.refused || 0, avgResponseTime: found ? Math.round(found.avgResponseTime || 0) : 0};
         });
+
+        // Requests for each weekday and hour over the last 7 days (UTC), Monday first, every cell present, for the admin page's heatmap.
+        const weekHoursFound = await Log.aggregate([
+            createMatchStage({timestamp: {$gte: startOfWeek}}),
+            {$group: {_id: {weekday: {$dayOfWeek: '$timestamp'}, hour: {$hour: '$timestamp'}}, count: {$sum: 1}}}
+        ]);
+        const weekHours = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, index) => {
+            const hours = Array.from({length: 24}, () => 0);
+            const mongoDay = index === 6 ? 1 : index + 2;
+            weekHoursFound.filter((entry) => entry._id.weekday === mongoDay).forEach((entry) => { hours[entry._id.hour] = entry.count; });
+            return {day, hours, total: hours.reduce((sum, count) => sum + count, 0)};
+        });
+
+        // Response times over the last 7 days in fixed buckets, every bucket present, for the admin page's histogram.
+        const histogramEdges = [0, 50, 100, 250, 500, 1000, 2000];
+        const histogramLabels = ['Under 50 ms', '50-100 ms', '100-250 ms', '250-500 ms', '500 ms-1 s', '1-2 s', 'Over 2 s'];
+        const histogramFound = await Log.aggregate([
+            createMatchStage({timestamp: {$gte: startOfWeek}, responseTime: {$type: 'number'}}),
+            {$bucket: {groupBy: '$responseTime', boundaries: histogramEdges, default: 'over', output: {count: {$sum: 1}}}}
+        ]);
+        const responseHistogram = histogramLabels.map((label, index) => ({
+            label,
+            min: histogramEdges[index],
+            max: index < histogramEdges.length - 1 ? histogramEdges[index + 1] : null,
+            count: histogramFound.find((entry) => entry._id === (index < histogramEdges.length - 1 ? histogramEdges[index] : 'over'))?.count || 0
+        }));
 
         // Recent activity (hourly breakdown for last 24 hours)
         const recentActivity = await Log.aggregate([
@@ -1257,6 +1284,8 @@ const getLogStats = asyncHandler(async (req, res, next) => {
                     // Slowest endpoints
                     slowestEndpoints: slowestEndpoints || [],
 
+                    histogram: responseHistogram,
+
                     // Throughput metrics
                     throughput: throughputMetrics[0] || {
                         avgRequestsPerMinute: 0,
@@ -1270,7 +1299,8 @@ const getLogStats = asyncHandler(async (req, res, next) => {
                     peakHours: peakTrafficHours || [],
                     weekendVsWeekday: weekendVsWeekday || [],
                     recentActivity: recentActivity || [],
-                    daily
+                    daily,
+                    weekHours
                 },
 
                 // Security & Anomaly Detection
@@ -2947,3 +2977,14 @@ export {
     deleteTheme,
     forkTheme
 };
+
+defineStat({
+    id: 'logs.requests', label: 'Requests', about: 'Requests the server answered, with those it refused and those that failed.', model: () => Log, at: 'timestamp',
+    owner: 'userId', access: 'both', match: {method: {$exists: true}},
+    measures: {requests: {count: true}, refused: {count: true, when: {$and: [{$gte: ['$statusCode', 400]}, {$lt: ['$statusCode', 500]}]}}, errors: {count: true, when: {$gte: ['$statusCode', 500]}}},
+    groups: {method: 'method', status: 'statusCode'}, chart: 'stacked'
+});
+defineStat({
+    id: 'logs.speed', label: 'Response time', about: 'How long the server took to answer, on average.', model: () => Log, at: 'timestamp',
+    owner: 'userId', access: 'both', match: {method: {$exists: true}}, measures: {ms: {avg: 'responseTime'}}, unit: 'ms', chart: 'line'
+});

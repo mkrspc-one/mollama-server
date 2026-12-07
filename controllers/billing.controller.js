@@ -4,6 +4,7 @@ import logger from '../utils/app.logger.js';
 import {asyncHandler, getNotificationService} from '../middleware/app.middleware.js';
 import CreditLine, {BILLING_SERVICE, Checkout} from '../models/billing.model.js';
 import User from '../models/user.model.js';
+import {defineStat} from './stats.controller.js';
 
 const STRIPE_API = 'https://api.stripe.com/v1';
 // Asked for by name, so a later version of Stripe's API changes nothing here until this line does.
@@ -184,6 +185,57 @@ export const linesOf = async (userId, {before, limit = PAGE} = {}) => {
     return {lines: lines.slice(0, size).map(lineView), more: lines.length > size};
 };
 
+const HISTORY_DAYS = {least: 7, most: 365, usual: 30};
+const WHERE_MOST = 8;
+
+// What a charge was for: its note up to the first colon ("Cloud: a model" is Cloud); a set-aside that was settled is a rented computer.
+const reasonOf = (line) => {
+    if (String(line.key || '').startsWith('settle:')) return 'Rented computers';
+    const text = String(line.about || '').split(':')[0].trim().slice(0, 40);
+    return text || 'Other charges';
+};
+
+/**
+ * One person's credit over the last days (UTC days): for each day the balance at its end (carried over days with no
+ * lines), what was added and what was spent, and what was spent by reason over the whole span. Cents.
+ */
+export const historyOf = async (userId, daysAsked) => {
+    const user = personId(userId);
+    const asked = parseInt(daysAsked, 10);
+    const days = Math.min(Math.max(Number.isFinite(asked) ? asked : HISTORY_DAYS.usual, HISTORY_DAYS.least), HISTORY_DAYS.most);
+    const today = new Date();
+    const first = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()) - (days - 1) * DAY_MS;
+    const [before, lines] = await Promise.all([
+        CreditLine.findOne({...ledger(), user, createdAt: {$lt: new Date(first)}}).sort({seq: -1}).select('balance'),
+        CreditLine.find({...ledger(), user, createdAt: {$gte: new Date(first)}}).sort({seq: 1})
+    ]);
+    const perDay = Array.from({length: days}, (_, index) => ({day: new Date(first + index * DAY_MS).toISOString().slice(0, 10), balance: 0, added: 0, spent: 0, touched: false}));
+    const reasons = new Map();
+    lines.forEach((line) => {
+        const slot = perDay[Math.min(days - 1, Math.max(0, Math.floor((new Date(line.createdAt).getTime() - first) / DAY_MS)))];
+        const change = line.amount + line.held;
+        slot.balance = line.balance;
+        slot.touched = true;
+        if (line.kind === 'charge' && change < 0) {
+            slot.spent -= change;
+            const reason = reasonOf(line);
+            reasons.set(reason, (reasons.get(reason) || 0) - change);
+        } else if (line.kind !== 'hold' && line.kind !== 'charge' && change > 0) {
+            slot.added += change;
+        }
+    });
+    let carried = before?.balance || 0;
+    const series = perDay.map((slot) => {
+        if (slot.touched) carried = slot.balance;
+        return {day: slot.day, balance: carried, added: slot.added, spent: slot.spent};
+    });
+    const ranked = [...reasons.entries()].sort((a, b) => b[1] - a[1]);
+    const where = ranked.slice(0, WHERE_MOST).map(([reason, cents]) => ({reason, cents}));
+    const rest = ranked.slice(WHERE_MOST).reduce((sum, [, cents]) => sum + cents, 0);
+    if (rest > 0) where.push({reason: 'Other', cents: rest});
+    return {days, series, where, added: series.reduce((sum, day) => sum + day.added, 0), spent: series.reduce((sum, day) => sum + day.spent, 0)};
+};
+
 const formFields = (value, prefix = '', out = new URLSearchParams()) => {
     Object.entries(value).forEach(([name, part]) => {
         if (part === undefined || part === null) return;
@@ -267,6 +319,10 @@ const getBilling = asyncHandler(async (req, res) => {
 
 const getLines = guarded(async (req, res) => {
     res.status(200).json({success: true, ...await linesOf(req.user.id, req.query)});
+});
+
+const getHistory = guarded(async (req, res) => {
+    res.status(200).json({success: true, ...await historyOf(req.user.id, req.query.days)});
 });
 
 const startCheckout = guarded(async (req, res) => {
@@ -591,6 +647,7 @@ const refundLine = guarded(async (req, res) => {
 export {
     getBilling,
     getLines,
+    getHistory,
     startCheckout,
     stripeMessage,
     findPeople,
@@ -598,3 +655,8 @@ export {
     adjustPerson,
     refundLine
 };
+
+defineStat({
+    id: 'billing.credit', label: 'Credit', about: 'Credit added and spent, in cents.', model: () => CreditLine, at: 'createdAt',
+    owner: 'user', access: 'both', match: {service: BILLING_SERVICE}, measures: {change: {sum: 'amount'}}, groups: {kind: 'kind'}, unit: 'cents', chart: 'column'
+});

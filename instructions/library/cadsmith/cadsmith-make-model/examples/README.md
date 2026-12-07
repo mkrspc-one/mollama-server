@@ -1,3 +1,7 @@
+START HERE: read techniques/README.md first. It lists what you may need to DO (make it round, hollow it, sweep along a curve, drill a row of holes, repeat round a circle) and the one short script that teaches it, plus the names that do not exist and what to write instead. Take the calls from there.
+
+The scripts below this line are worked scripts showing several techniques together, never to be handed over as the answer. They are not your object: list the real object's features and build each with the technique calls.
+
 Short build123d scripts that show how a part is written: named sizes at the top, BuildPart and BuildSketch, holes, revolves and sweeps, and export_step and export_stl to ./output/<name>.step and .stl at the end.
 They show the calls, not your object. Never copy one and rename it: list the features the real object has, with their sizes, then build each with the calls these show. SIZES.md says how to size a part to a request.
 

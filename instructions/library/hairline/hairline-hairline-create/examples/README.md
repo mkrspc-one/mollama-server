@@ -1,12 +1,28 @@
-# Examples: how a figure script is written
+# How a figure script is written
 
-Each is a whole figure that passes every check. Read one to see how a script is put together: the `HL` list, `mount`, motion, the hit test and the `hairline({...})` call. None of them is the object you were asked for. Never start from one and rename it: list the parts the real object has (a door: frame, panel, hinge knuckles, handle), build each of those, and use the calls an example shows only where your object needs them.
+There are no figures here to start from. `script-shape.js` shows the sections every script has, in order, drawn with one plain slab that is not a figure of anything. Your figure has the same sections with your object's parts in them.
 
-- `spring-button.js` (2.5 KB): a push button on a coil spring; the pointer presses it. One `spring`, a coil as an `open` path of projected points, a part that moves up and down with `prism`, a hit test with `unproj` on the part's rest-top plane.
-- `lever.js` (2.9 KB): a plank on a fulcrum lifting a block. A part that turns: corners rotated about a pivot, then `hull` and `fillet`; a second part built in the first one's frame so it turns with it; the near end is the hit area.
-- `gears.js` (3.3 KB): two meshing gears turning opposite ways. A toothed outline from a list of points turned by an angle, a second angle worked out from the first, `circ` rings moved to a centre, one spring for the angle.
-- `slider.js` (2.7 KB): a block on a rail between two stops. Pointer x on a static plane becomes the block's target, `clamp` at both ends, the stop it touches takes `hi`, a slider that changes a size (`set`).
-- `terrain.js` (4.5 KB): a field of many pillars, each on its own `spring`, with a falloff by distance from the pointer. Back-to-front painting, redraw only when a value changed, a rest that is a composition.
-- `riffle.js` (8.4 KB): eight cards in a tray, with a stagger. Discrete items, `tween` and `tset` with a delay by distance, `controls` (switch, select, slider), `physics`, `fillet` outlines.
+Before you write:
 
-Every figure shows the same few habits: a `read.textContent` that says `rest` or a few characters, one bright mark at rest that gives way to the stroke the pointer chooses (`hi`), `register` and `B.wake()` for motion, and `bag.add(() => svg.replaceChildren())` in tear-down.
+1. List the parts the real object has, and how each joins or moves (a seesaw: a plank; a pivot under its middle; the plank turns about the pivot). If you are not sure, call `look_up_object`.
+2. Give each part its own solid. A part that turns is drawn from its corners turned about its pivot by the spring's angle; a part that slides is drawn at the spring's offset; a part that stays is put once.
+3. Give each number that moves its own `spring`, and let the pointer set targets only.
+
+What the calls are for (every one is in the kernel's index, which you were given; nothing else exists):
+
+| You need | Calls |
+|---|---|
+| A camera fitted to the figure | `Cam`, `fit`, `proj`, `facing` |
+| A block, plate or post | `rings` for its rounded outline, `prism` between two heights, `solid` and `put` to draw it |
+| A round part (wheel, knob, ring) | `circ` for its outline, then `prism` |
+| A part with its own outline (a blade, a tooth, a wedge) | a list of corner points, `hull` and `fillet`, then `prism` |
+| A line, coil, cord or arc | `open` over projected points, on a `path` made with `mk` |
+| A part that turns about a pivot | turn its corner points by the spring's angle about the pivot before `hull` |
+| A part that slides or lifts | add the spring's value to its position or heights |
+| Smooth motion | `spring` and `stepS` for a value that follows the pointer; `tween` and `tset` for a move with a set time |
+| Knowing where the pointer is on the object | `unproj` onto a plane of fixed height, tested against the part's place at rest |
+| A mark at rest and on the chosen part | `flatDot` and `place`; the class `hi` on the chosen part's `sil` |
+| Limits | `clamp` |
+| Cleaning up | `disposer`, `register`'s `unregister`, `svg.replaceChildren()` |
+
+Every script ends with the `hairline({...})` call, and says `rest` or a few characters in `read.textContent`.

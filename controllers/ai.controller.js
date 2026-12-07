@@ -3804,18 +3804,26 @@ const skillSetup = (skill) => {
 // Library skills that are on in a chat until the person chooses its skills. 'tools' means only for a model that can
 // use tools: such a model is shown just the skill's name and description and opens it when a request fits, where a
 // model that cannot use tools would be sent the whole skill with every message.
+// Whole figures and objects among a skill's examples are kept out of a model's reach (2026-12-07, on the owner's word):
+// small models handed them back renamed (a seesaw that was the spring button). What a model reads is how a script is
+// written (the script shape, the techniques), never a finished thing. The files stay in the library for the checks.
+const HIDDEN_EXAMPLES = {
+    'hairline-hairline-create': /^examples\/(?!README\.md$|script-shape\.js$)/,
+    'cadsmith-make-model': /^examples\/(?!techniques\/|SIZES\.md$)/
+};
 export const DEFAULT_LIBRARY_SKILLS = { 'richmd-rich-md-first': 'tools', 'explainer-visual-explainer': 'tools' };
 const LIBRARY_SKILLS = Object.keys(SKILL_SOURCES).filter((source) => fs.existsSync(path.join(LIBRARY, source))).flatMap((source) => fs.readdirSync(path.join(LIBRARY, source)).filter((file) => file.endsWith('.md')).sort().map((file) => {
     const text = fs.readFileSync(path.join(LIBRARY, source, file), 'utf8').replace(/\r\n/g, '\n');
     const head = text.match(/^---\n([\s\S]*?)\n---\n/);
     const facts = Object.fromEntries((head?.[1] || '').split('\n').map((line) => line.match(/^(\w+):\s*(.*)$/)).filter(Boolean).map((match) => [match[1], match[2].trim()]));
-    const files = skillFilesIn(path.join(LIBRARY, source, file.slice(0, -3)));
+    const onDisk = skillFilesIn(path.join(LIBRARY, source, file.slice(0, -3)));
+    const files = onDisk.filter((one) => !HIDDEN_EXAMPLES[file.slice(0, -3)]?.test(one.path));
     // The mark a skill was given when it was taken in is kept only where it still holds: its files may be here now.
     const asks = skillNeeds(text.slice(head?.[0].length || 0));
     // A named file counts as missing only where the skill ships that folder: a path in another folder is usually the
     // person's own project (docs/..., scripts/... of theirs), not a file of the skill's.
     const shipped = new Set(files.map((one) => one.path.split('/')[0].toLowerCase()));
-    const missing = namedFiles(text).filter((named) => shipped.has(named.split('/')[0].toLowerCase()) && !files.some((one) => one.path === named || one.path.endsWith(`/${named}`)));
+    const missing = namedFiles(text).filter((named) => shipped.has(named.split('/')[0].toLowerCase()) && !onDisk.some((one) => one.path === named || one.path.endsWith(`/${named}`)));
     const needs = (facts.needs || '').split(',').filter((need) => asks.includes(need) && !(need === 'files' && files.length > 0 && missing.length === 0));
     const name = facts.name || file.slice(0, -3);
     return {
@@ -3920,8 +3928,8 @@ const SKILL_STEP = 'Skill';
 // The page a skill says to read before anything is built with it, given with the skill when it fits: a small model opens
 // the skill and goes straight to building. One too long for the room is named instead.
 const FIRST_PAGES = {
-    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { file: 'examples/spring-button.js' }],
-    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/README.md' }, { file: 'examples/bracket.py' }],
+    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { file: 'examples/script-shape.js' }],
+    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/techniques/README.md' }],
     'cadsmith-make-mechanism': [{ file: 'references/mech-api.md' }],
     'anatomy-anatomy': [{ file: 'examples/dial-indicator/build.mjs' }]
 };
@@ -4659,9 +4667,13 @@ const CAD_CHANGE = {
         if (!held) return { content: 'There is no script in this chat to change. Build one with cad_build or mech_run.', failed: 'failed' };
         if (String(input?.show ?? '').trim()) return { content: shownLines(held.code, input.show) };
         const replanned = held.mode === 'model' && figures.cadPlan ? replan(figures.cadPlan, input) : false;
-        const edited = editHeld(held.code, input, replanned || Boolean(String(input?.params ?? '').trim()));
+        let edited = editHeld(held.code, input, replanned || Boolean(String(input?.params ?? '').trim()));
         if (edited.problem) return { content: `Nothing was changed or run. ${edited.problem}`, failed: 'failed' };
-        const broke = input?.unfinished !== true && !indentFault(held.code) && indentFault(edited.code);
+        let broke = input?.unfinished !== true && !indentFault(held.code) && indentFault(edited.code);
+        if (broke) {
+            const fitted = editHeld(held.code, input, true, true);
+            if (!fitted.problem && !indentFault(fitted.code)) { edited = fitted; broke = null; }
+        }
         if (broke) {
             const named = (Array.isArray(input?.change) ? input.change : [input?.change]).map((one) => lineSpan(one?.lines)).filter(Boolean);
             const where = named.map(([from, to]) => shownLines(held.code, `${Math.max(1, from - 2)}-${to + 2}`)).join('\n');
@@ -4696,11 +4708,11 @@ const keepPart = (kind, code, extra, { userId, chat }, change) => {
     keepFigure(userId, chat, extra ? { ...extra, code: text } : text, kind);
     return { content: `Kept, not built yet: ${linesOf(text).length} lines so far. Go on with add in ${change}, and leave unfinished out with the last part.` };
 };
-const editHeld = (code, input, otherwise = false) => {
+const editHeld = (code, input, otherwise = false, fit = false) => {
     const changes = Array.isArray(input?.change) ? input.change : input?.change ? [input.change] : [];
     const add = typeof input?.add === 'string' && input.add.trim() ? input.add.replace(/\r\n/g, '\n') : '';
     if (changes.length === 0 && !add) return { code, problem: otherwise ? null : 'Give the pieces to change.' };
-    const edited = changes.length > 0 ? applyChanges(code, changes) : { code };
+    const edited = changes.length > 0 ? applyChanges(code, changes, fit) : { code };
     if (edited.problem) return edited;
     return { code: add ? `${edited.code.replace(/\s+$/, '')}\n${add.replace(/^\n+/, '')}` : edited.code };
 };
@@ -5422,7 +5434,7 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
         : `Built hairline-${name}.html and it is now shown in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.`}${tookNote}\n\n${HAIRLINE_GROUND}` };
 };
 // Nothing measures a figure against its plan: the reply says what the checks found and no more.
-export const HAIRLINE_GROUND = 'Tell the user what was built from these checks. Nothing measured it against your plan, so do not say it matches the plan or is correct.';
+export const HAIRLINE_GROUND = 'In your reply, say in one or two sentences what the figure shows and what the pointer does to it. The user already sees the figure: do not list the metaphor, rules, tour or checks, do not mention files, and do not say it matches the plan or is correct, since nothing measured that.';
 // The Hairline example already given in this chat, by open_skill (READ BEFORE YOU BUILD) or open_skill_file.
 export const exampleGiven = (kept, chat) => {
     const named = [...(kept?.keys() || [])].map((key) => /^file:hairline-hairline-create\/(examples\/[\w-]+\.js)$/.exec(key)?.[1]).filter(Boolean);
@@ -5430,7 +5442,7 @@ export const exampleGiven = (kept, chat) => {
     const steps = (chat?.messages || []).flatMap((message) => message.steps || []).filter((step) => !step.failed);
     const read = steps.map((step) => (step.tool === SKILL_FILE_STEP ? /^(examples\/[\w-]+\.js)\b/.exec(String(step.input))?.[1] : null)).filter(Boolean);
     if (read.length > 0) return read.at(-1);
-    return steps.some((step) => step.tool === SKILL_STEP && String(step.input).startsWith('Hairline Create')) ? 'examples/spring-button.js' : null;
+    return steps.some((step) => step.tool === SKILL_STEP && String(step.input).startsWith('Hairline Create')) ? 'examples/script-shape.js' : null;
 };
 
 // The Hairline skill's own reading of a drawing the person has, run from the skill's folder in a sandbox.
@@ -6873,7 +6885,19 @@ const lineSpan = (text) => {
     const match = String(text ?? '').match(/^\s*(\d+)\s*(?:(?:-|–|to)\s*(\d+))?\s*$/);
     return match ? [Number(match[1]), Number(match[2] || match[1])] : null;
 };
-export const applyChanges = (given, change) => {
+// A change given by line numbers whose first line is indented differently from the first line it replaces is moved as a
+// block to that line's indent (fit): small models send the right lines at the wrong depth.
+const fitIndent = (replace, rows, span) => {
+    const depth = (line) => line.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;
+    const old = rows.slice(span[0] - 1, span[1]).find((line) => line.trim());
+    const lines = replace.split('\n');
+    const first = lines.find((line) => line.trim());
+    if (old === undefined || first === undefined) return lines;
+    const shift = depth(old) - depth(first);
+    if (shift === 0) return lines;
+    return lines.map((line) => (!line.trim() ? line : shift > 0 ? ' '.repeat(shift) + line : line.slice(Math.min(-shift, depth(line)))));
+};
+export const applyChanges = (given, change, fit = false) => {
     let code = given;
     const all = (Array.isArray(change) ? change : change ? [change] : []).filter((one) => one && typeof one === 'object');
     const byLines = all.map((one, at) => ({ one, at, span: one.lines !== undefined && one.lines !== null && String(one.lines).trim() ? lineSpan(one.lines) : null, named: one.lines !== undefined && one.lines !== null && String(one.lines).trim() !== '' }));
@@ -6885,7 +6909,7 @@ export const applyChanges = (given, change) => {
     for (const [index, edit] of spans.entries()) {
         if (index > 0 && edit.span[1] >= spans[index - 1].span[0]) return { problem: `Changes ${edit.at + 1} and ${spans[index - 1].at + 1} name the same lines. Give each line once.` };
     }
-    for (const { one, span } of spans) rows.splice(span[0] - 1, span[1] - span[0] + 1, ...unescaped(one.replace).split('\n'));
+    for (const { one, span } of spans) rows.splice(span[0] - 1, span[1] - span[0] + 1, ...(fit ? fitIndent(unescaped(one.replace), rows, span) : unescaped(one.replace).split('\n')));
     if (spans.length > 0) code = rows.join('\n');
     const edits = byLines.filter((edit) => !edit.named).map((edit) => edit.one);
     for (const [at, one] of edits.entries()) {
@@ -9447,6 +9471,10 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // rebuilt a working bracket 25 times and called a refused build 19 times, until the room or the time ran out).
         const closed = new Map();
         const cleanBuilds = new Map();
+        const sameFaults = new Map();
+        const figureCalls = new Map();
+        const shownOnce = new Set();
+        let webSearches = 0;
         const closeFigure = (kind, why) => { if (!closed.has(kind)) closed.set(kind, why); };
         const closedFns = () => new Set([...closed.keys()].flatMap((kind) => [MEND_BUILDS[kind], MEND_CHANGES[kind], ...(kind === 'cad' ? ['mech_run'] : [])]));
         // The same call sent again and again (r8: one skill opened 27 times, never a build): the second time it is told what
@@ -9465,7 +9493,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             const shut = new Set([...closedFns(), ...shutFns]);
             return (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools()).filter((tool) => !shut.has(tool.fn));
         };
-        const searchFunctions = () => (!searching ? [] : buildsOpen().length === 0 ? SEARCH_TOOLS : SEARCH_WANTED.test(String(requestOf(chat) ?? '')) ? SEARCH_TOOLS.filter((tool) => tool.function.name === 'web_search') : []);
+        const searchFunctions = () => (!searching || shutFns.has('web_search') ? [] : buildsOpen().length === 0 ? SEARCH_TOOLS : SEARCH_WANTED.test(String(requestOf(chat) ?? '')) ? SEARCH_TOOLS.filter((tool) => tool.function.name === 'web_search') : []);
         const buildTurn = () => buildsOpen().length > 0 || offeredTools().some((tool) => BUILD_FUNCTIONS.has(tool.fn));
         const reserveFor = (tools) => (tools.some((tool) => tool.fn === 'run_program' || (light && FIGURE_CALLS.has(tool.fn))) ? Math.max(REPLY_RESERVE * 2, Math.min(PROGRAM_ROOM, Math.floor(capacity / 4))) : REPLY_RESERVE * 2);
         const sizeFor = (list, extra = 0) => {
@@ -10158,7 +10186,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const mend = figure ? mendOf(mends, figure) : null;
                     const figureHeld = figure ? chatFigures.get(programKey(userId, chat)) : null;
                     const mendFacts = figure ? { kind: figure, before: keptFigure(userId, chat, figure), build: buildFor(figure, figureHeld?.[figure]), plan: figureHeld?.[`${figure}Plan`] } : null;
-                    const refusedMend = figure && !copied ? (closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
+                    const refusedMend = figure && !copied ? (closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : closed.get(figure) === 'shown' ? { content: 'Not run: it is shown to the user as it is, and more changes in this reply are not making it better. Stop changing it. Write your answer to the user: what is shown and what is still off about it, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
                     const ranFigure = figure && !copied && !refusedMend && !results.has(same) && !(failedBefore?.times >= 2);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
@@ -10169,6 +10197,11 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         stopSignal.then(() => ({ content: 'The reply was stopped.', failed: 'stopped' }))
                     ]);
                     spent.tools += (Date.now() - began) / 1000;
+                    // A build that was asked for is not researched on the web: after three searches searching closes.
+                    if (name === 'web_search' && !mine && buildTurn() && /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? '')) && !SEARCH_WANTED.test(String(requestOf(chat) ?? '')) && (webSearches += 1) >= 3) {
+                        shutFns.add('web_search');
+                        outcome.content = `${outcome.content}${String.fromCharCode(10)}Searching is closed for the rest of this reply. Open the skill for what was asked and build it now.`;
+                    }
                     // A script that failed is told where: the lines its error names, from the copy kept of it. A figure's
                     // failure comes back as FAILED, WHERE and NEXT, and ends with the request and the plan (guideReminder).
                     if (ranFigure) {
@@ -10177,7 +10210,15 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
                             cleanBuilds.set(figure, (cleanBuilds.get(figure) || 0) + 1);
                             if (cleanBuilds.get(figure) >= 3) closeFigure(figure, 'built');
+                        } else if (!outcome.failed) {
+                            // Shown with the same fault three times: more changes are not mending it.
+                            const fault = `${figure}:${outcome.planFault || ''}|${(outcome.faults || []).join('|')}`;
+                            sameFaults.set(fault, (sameFaults.get(fault) || 0) + 1);
+                            if (sameFaults.get(fault) >= 3) closeFigure(figure, 'shown');
                         }
+                        figureCalls.set(figure, (figureCalls.get(figure) || 0) + 1);
+                        if (figureCalls.get(figure) >= 16) closeFigure(figure, shownOnce.has(figure) ? 'shown' : 'stopped');
+                        if (!outcome.failed) shownOnce.add(figure);
                     } else if (outcome.failed === 'failed' && PROGRAM_CALLS.has(mine?.fn)) {
                         outcome.content = `${outcome.content}${scriptHelp(chatPrograms.get(programKey(userId, chat))?.code, outcome.content)}`;
                     }

@@ -9,6 +9,7 @@ const router = Router();
 router.validRoutes = [
     '/api/v1/billing',
     '/api/v1/billing/lines',
+    '/api/v1/billing/history',
     '/api/v1/billing/lines/:id/refund',
     '/api/v1/billing/checkout',
     '/api/v1/billing/stripe',
@@ -25,6 +26,7 @@ router.post('/stripe', billingController.stripeMessage);
 
 router.get('/', signedIn, billingController.getBilling);
 router.get('/lines', signedIn, billingController.getLines);
+router.get('/history', signedIn, billingController.getHistory);
 router.post('/checkout', signedIn, billingController.startCheckout);
 
 router.get('/people', admin, billingController.findPeople);

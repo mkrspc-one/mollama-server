@@ -50,7 +50,7 @@ These are all there are: what each draws, its attributes (* must be given) and w
 - ProgressBar: a bar filled to a share of its length. Attributes: value*, max, label, showPercentage, color, size, striped, animated. Holds nothing.
 - CircularProgress: a spinning ring. Attributes: size, color. Holds nothing.
 - Data: a table of records, from Rows you write or from a CSV or JSON file. Attributes: variant, src. Holds: Row tags (any attributes: each is a column) and Column tags (key, as, colors, label).
-- Chart: a chart of numbers. Attributes: kind, x, y, series, title, unit, emphasis, height, src. Holds: Row tags (each attribute a column).
+- Chart: a chart of numbers. Attributes: kind, x, y, series, size, title, unit, emphasis, height, src. Holds: Row tags (each attribute a column).
 - Flow: a diagram of boxes joined by connectors. Attributes: height, arrange, minimap, background. Holds: Node tags (id*, label, color, shape, size, weight, align, width, height, x, y, group), Edge tags (source*, target*, label, type, color, arrow, start, dashed, animated, width) and Group tags (id*, label, color).
 - TreeView: a tree that opens and closes like folders. Attributes: none. Holds: Item tags (label), which may hold more Item tags.
 - Image: a picture from an address, or your own drawing as SVG. Attributes: src, alt, width, height. Holds: your own <svg>, when there is no src.
