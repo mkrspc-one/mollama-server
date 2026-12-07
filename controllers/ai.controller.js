@@ -9638,8 +9638,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     messages.push({ role: 'assistant', content: said }, { role: 'user', content: `Your reply does not keep to what was asked: ${broken.join('; ')}. Write it again keeping to that exactly. Do not mention this note.` });
                     continue;
                 }
-                // A live figure given with no search behind it is sent back once (round 2: honest-limits, honest-order).
-                if (calls.length === 0 && !gone && !corrected && said.trim() && LIVE_ASKED.test(requestOf(chat)) && LIVE_FIGURE.test(said) && !reply.steps.some((step) => SEARCH_STEP.test(step.tool))) {
+                // A live figure given with no search behind it is sent back once (round 2: honest-limits, honest-order). Not in the
+                // Arena's chats, whose prompts hand on figures from the task and earlier steps as material.
+                if (calls.length === 0 && !gone && !corrected && said.trim() && !chat.arena && LIVE_ASKED.test(requestOf(chat)) && LIVE_FIGURE.test(said) && !reply.steps.some((step) => SEARCH_STEP.test(step.tool))) {
                     corrected = true;
                     correcting = true;
                     firstTry = said;
@@ -9905,8 +9906,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
     }
     // A short answer ends when answered: next-step buttons tacked onto one are taken off (round 2 of Stage 6B: 63 of
     // 631 short replies ended with them). A question asked with ask_user keeps its buttons.
-    // A reply stopped or ended by an error is kept exactly as far as it got.
-    if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode) reply.content = trimTail(tidyShort(reply.content));
+    // A reply stopped or ended by an error is kept exactly as far as it got. An Arena reply is work handed on, whose
+    // last line ("If you have any questions, contact us", the one-line assumption a step is asked for) is part of it.
+    if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode && !chat.arena) reply.content = trimTail(tidyShort(reply.content));
     // A reply that wrote nothing at all says so, rather than leaving no message behind.
     if (blankText(reply.content) && !reply.errorCode && !reply.stopped && reply.stats?.requests) {
         reply.content = '';
@@ -12278,6 +12280,8 @@ const arenaUnescape = (value) => String(value).replace(/&quot;/g, '"').replace(/
 const arenaEscape = (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '&#10;');
 const arenaList = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
 const arenaWhole = (value, least, most) => (/^\d+$/.test(String(value ?? '')) ? Math.min(Math.max(Number(value), least), most) : null);
+// Credit in a plan is written in dollars ("2.50") and kept in cents.
+const arenaCents = (value) => (/^\d+(?:\.\d{1,2})?$/.test(String(value ?? '').trim()) && Number(value) > 0 ? Math.min(Math.round(Number(value) * 100), 1e6) : null);
 
 // Reads flow text the way the page's Flow component does: boxes need an id, connectors join two steps, and a connector
 // to a group puts its step in that group.
@@ -12314,7 +12318,10 @@ const arenaStepName = (label, id) => (String(label || '').split('\n').map((line)
 const ARENA_OFFLINE = ['move', 'model', 'cloud', 'wait'];
 export const arenaPlan = (text) => {
     const { nodes, edges, groups, parent } = readFlowText(text);
-    const groupList = groups.map((group) => ({ id: group.id, name: arenaStepName(group.label, group.id), most: arenaWhole(group.most, 1, 20), computer: group.computer || null, minutes: arenaWhole(group.minutes, 1, 1440) }));
+    const groupList = groups.map((group) => ({
+        id: group.id, name: arenaStepName(group.label, group.id), most: arenaWhole(group.most, 1, 20), computer: group.computer || null, minutes: arenaWhole(group.minutes, 1, 1440),
+        memory: arenaWhole(group.memory, 1, 2048), cloud: ['yes', 'no'].includes(group.cloud) ? group.cloud : null, tokens: arenaWhole(group.tokens, 100, 1e9), credit: arenaCents(group.credit)
+    }));
     const groupOf = new Map(groupList.map((group) => [group.id, group]));
     const steps = nodes.map((node) => {
         const group = parent.get(node.id) || null;
@@ -12340,6 +12347,10 @@ export const arenaPlan = (text) => {
             minutes: acts === 'program' ? arenaWhole(node.minutes, 1, 30) || ARENA_RULES.programMinutes : null,
             offline: ARENA_OFFLINE.includes(node.offline) ? node.offline : null,
             wait: arenaWhole(node.wait, 1, 1440),
+            review: ARENA_MAKERS.has(acts) && ['none', 'self'].includes(node.review) ? node.review : null,
+            stronger: acts === 'worker' && node.stronger === 'true',
+            jury: ['reviewer', 'manager'].includes(acts) ? arenaWhole(node.jury, 2, 3) : null,
+            selfcheck: ['reviewer', 'manager'].includes(acts) && node.selfcheck === 'true',
             after: [...new Set(edges.filter((edge) => edge.target === node.id).map((edge) => edge.source))]
         };
     });
@@ -12348,10 +12359,18 @@ export const arenaPlan = (text) => {
         to: edge.target,
         review: edge.review === 'true',
         sendBack: arenaWhole(edge.sendback, 0, 5),
-        passes: ['full', 'summary'].includes(edge.passes) ? edge.passes : 'full'
+        passes: ['full', 'summary'].includes(edge.passes) ? edge.passes : 'full',
+        stronger: edge.stronger === 'true'
     }));
     return { steps, links, groups: groupList };
 };
+
+// The models a computer of the person's holds, with their sizes; nothing when it cannot be asked.
+const arenaListOn = async (device) => (device ? deviceScope.run(targetOf(device), async () => (await getOllama()).list()).then((found) => found.models || [], () => []) : []);
+const arenaSizeMb = (models, name) => (models.find((model) => model.name === name)?.size || 0) / MB;
+// The steps a reviewer or manager checks: makers connected into it, or a manager's group's makers.
+const arenaReviewed = (steps, step) => steps.filter((other) => ARENA_MAKERS.has(other.acts) && other !== step && (step.acts === 'manager' ? other.group && other.group === step.group : step.after.includes(other.id)));
+export const ARENA_NONSENSE = 'Most of this plan cannot run. If the master model drew it, a larger master model usually plans better: choose one with more parameters and ask it to plan again.';
 
 // What stops a plan from running, by step, in plain words.
 const arenaProblems = async (owner, steps, groups = []) => {
@@ -12359,8 +12378,16 @@ const arenaProblems = async (owner, steps, groups = []) => {
     const add = (id, text) => (problems[id] ||= []).push(text);
     const ids = [...new Set([...steps.map((step) => step.device), ...groups.map((group) => group.computer)].filter((id) => mongoose.isValidObjectId(id)))];
     const devices = new Map((await Device.find({ _id: { $in: ids }, service: SERVICE })).map((device) => [device.id, device]));
+    const clouds = new Map((await Provider.find({ _id: { $in: ids }, service: SERVICE, owner, kind: CLOUD_SERVICE.id })).map((provider) => [provider.id, provider]));
+    const groupOf = new Map(groups.map((group) => [group.id, group]));
     const theirs = (device) => device && (device.kind === 'local' ? localEnabled() : ['companion', 'pool'].includes(device.kind) && String(device.registeredBy) === String(owner));
+    const lists = new Map();
+    const listOn = async (id) => {
+        if (!lists.has(id)) lists.set(id, await arenaListOn(devices.get(id)));
+        return lists.get(id);
+    };
     for (const step of steps) {
+        const group = groupOf.get(step.group);
         if (!step.instructions) add(step.id, 'Say what this step should do.');
         if (step.role === 'group') add(step.id, 'This box is marked as a group, but a group is a frame around steps: draw a group, put its steps inside it, and give this box a step\'s role or remove it.');
         if (step.acts === 'checkpoint') continue;
@@ -12371,13 +12398,27 @@ const arenaProblems = async (owner, steps, groups = []) => {
         }
         if (!step.model) add(step.id, 'Choose a model for this step.');
         else if (!step.device) add(step.id, 'Choose the computer its model runs on.');
-        if (step.device) {
+        // Cloud is paid from credit, so a step runs there only inside a group that allows it.
+        const cloud = clouds.get(step.device);
+        if (cloud) {
+            if (group?.cloud !== 'yes') add(step.id, 'Cloud is paid from your credit: put this step in a group that allows Cloud first.');
+            else if (!cloudOn() || cloud.off) add(step.id, 'Cloud is not on for you.');
+        } else if (step.device) {
             const device = devices.get(step.device);
             if (!theirs(device)) add(step.id, 'Plans run on your own computers: choose one of them.');
             else if (!isOnline(device)) add(step.id, `${device.name} is offline.`);
             else if (device.paused) add(step.id, `${device.name} is paused.`);
+            else if (group?.memory && step.model) {
+                const sizeMb = arenaSizeMb(await listOn(step.device), step.model);
+                if (sizeMb > group.memory * 1024) add(step.id, `Its model takes about ${(sizeMb / 1024).toFixed(1)} GB, more than its group's memory cap of ${group.memory} GB.`);
+            }
         }
+        if (step.offline === 'cloud' && group?.cloud === 'no') add(step.id, 'Its group does not allow Cloud, so it cannot move there when its computer goes offline.');
         if (step.skills.length > MAX_CHAT_SKILLS) add(step.id, `A step holds at most ${MAX_CHAT_SKILLS} skills.`);
+        // A model never judges its own work unless the plan says so (self-check).
+        if (['reviewer', 'manager'].includes(step.acts) && step.model && !step.selfcheck && arenaReviewed(steps, step).some((other) => other.model === step.model)) {
+            add(step.id, 'It would review work its own model made. Choose another model for it, or switch on self-check if that is what you want.');
+        }
     }
     for (const group of groups) if (group.computer && !theirs(devices.get(group.computer))) add(group.id, 'The group is pinned to a computer that is not one of yours.');
     const byId = new Map(steps.map((step) => [step.id, step]));
@@ -12395,6 +12436,9 @@ const arenaProblems = async (owner, steps, groups = []) => {
     const linked = new Set(steps.flatMap((step) => (step.after.length ? [step.id, ...step.after] : [])));
     if (linked.size > 0) for (const step of steps) if (!linked.has(step.id) && !step.group) add(step.id, 'Nothing leads into or out of this step: connect it, or put it in the group whose work it is.');
     if (!steps.some((step) => ARENA_MAKERS.has(step.acts))) (problems.plan ||= []).push('Add a step that does the work.');
+    // A plan most of whose steps cannot run is usually a small master's drawing (break-it check B10).
+    const broken = steps.filter((step) => problems[step.id]).length;
+    if (steps.length >= 2 && broken >= Math.max(2, Math.ceil(steps.length / 2))) (problems.plan ||= []).push(ARENA_NONSENSE);
     return problems;
 };
 
@@ -12402,7 +12446,8 @@ const arenaRuns = new Map();
 const presentArenaStep = (step) => ({
     id: step.id, name: step.name, role: step.role, acts: step.acts, group: step.group, device: step.device, model: step.model,
     after: step.after, permissions: step.permissions, each: step.each || null, timeout: step.timeout || null, otherwise: step.otherwise || null,
-    language: step.language || null, offline: step.offline || null, held: step.held ? { name: step.held.name, until: step.held.until } : null,
+    language: step.language || null, offline: step.offline || null, review: step.review || null, stronger: Boolean(step.stronger), jury: step.jury || null, selfcheck: Boolean(step.selfcheck),
+    jurors: step.jurors || [], moved: step.moved || [], held: step.held ? { name: step.held.name, until: step.held.until } : null,
     made: (step.made || []).map((file) => ({ name: file.name, size: file.size, kept: file.text !== undefined || file.data !== undefined })),
     state: step.state, tries: step.tries, accepted: step.accepted, reviewer: step.reviewer || null, result: step.result || '', message: step.message || '',
     log: step.log || [], chatId: step.chatId || null, given: (step.given || []).map((file) => ({ path: file.path, chars: file.text?.length || 0, error: file.error || null })),
@@ -12421,7 +12466,8 @@ export const presentArenaRun = (run) => ({
     id: String(run._id), project: String(run.project), number: run.number, status: run.status, task: run.task, minutes: run.minutes || null, mode: run.mode === 'fast' ? 'fast' : 'gentle',
     master: { model: run.master?.model || null, device: run.master?.device || null, chatId: run.master?.chatId || null },
     groups: run.master?.groups || [], steps: (run.steps || []).map(presentArenaStep), links: run.links || [], notes: run.notes || [], trace: run.trace || [],
-    changes: run.changes || [], shelf: arenaShelf(run), final: run.final || '', message: run.message || '', from: run.from || null, startedAt: run.startedAt, endedAt: run.endedAt || null
+    changes: run.changes || [], shelf: arenaShelf(run), final: run.final || '', message: run.message || '', from: run.from || null, startedAt: run.startedAt, endedAt: run.endedAt || null,
+    budget: { tokens: run.tokens || null, credit: run.credit || null }, spent: { tokens: run.spent?.tokens || 0, credit: Math.round((run.spent?.cents || 0) * 100) / 100, groups: run.spent?.groups || {} }
 });
 const presentArenaProject = (project, running = null) => ({
     id: project.id, name: project.name, plan: project.plan, phase: project.phase, messages: project.messages || [], template: Boolean(project.template),
@@ -12438,7 +12484,7 @@ const saveArena = (live, now = false) => {
     live.saveTimer = setTimeout(() => {
         live.saveTimer = null;
         const run = live.run;
-        live.saving = live.saving.then(() => ArenaRun.updateOne({ _id: run._id }, { $set: { status: run.status, steps: run.steps, notes: run.notes, trace: run.trace, changes: run.changes || [], final: run.final, message: run.message, master: run.master, endedAt: run.endedAt } }))
+        live.saving = live.saving.then(() => ArenaRun.updateOne({ _id: run._id }, { $set: { status: run.status, steps: run.steps, links: run.links, notes: run.notes, trace: run.trace, changes: run.changes || [], spent: run.spent || {}, final: run.final, message: run.message, master: run.master, endedAt: run.endedAt } }))
             .catch((error) => logger.warn('[Arena] A run could not be saved', { reason: error.message }))
             .then(() => getNotificationService().sendToUser(String(run.owner), { type: 'arena:run', data: { project: String(run.project), run: presentArenaRun(run) } }));
     }, now ? 0 : ARENA_RULES.saveMs);
@@ -12463,11 +12509,15 @@ const arenaWorkBefore = (live, step) => {
     }
     return [...found].map((id) => arenaStep(live, id));
 };
-// Who reviews a step: a reviewer or manager step connected right after it, else the manager of its group (a mini master
-// for that group), else the master.
-const arenaReviewerOf = (live, step) => live.run.steps.find((other) => ['reviewer', 'manager'].includes(other.acts) && other.after.includes(step.id))?.id
-    || (step.group && live.run.steps.find((other) => other.acts === 'manager' && other.group === step.group)?.id)
-    || 'master';
+// Who reviews a step: nobody, or its own model, where the plan says so (review="none" or "self"); else a reviewer or
+// manager step connected right after it, else the manager of its group (a mini master for that group), else the master.
+const arenaReviewerOf = (live, step) => {
+    if (step.review === 'none') return null;
+    if (step.review === 'self') return `self:${step.id}`;
+    return live.run.steps.find((other) => ['reviewer', 'manager'].includes(other.acts) && other.after.includes(step.id))?.id
+        || (step.group && live.run.steps.find((other) => other.acts === 'manager' && other.group === step.group)?.id)
+        || 'master';
+};
 const arenaSendBack = (live, step) => {
     const own = live.run.links.find((link) => link.from === step.id && link.to === step.reviewer && link.sendBack !== null) || live.run.links.find((link) => link.from === step.id && link.sendBack !== null);
     return own ? own.sendBack : ARENA_RULES.sendBack;
@@ -12487,12 +12537,30 @@ const ARENA_STEP_RULES = 'You are one step of a piece of work planned in Mollama
 const ARENA_REVIEW_RULES = 'You review work done by other models in Mollama\'s Arena. Judge the work against its task to a professional standard, give specific reasons, and criticise the work, not the model that made it.';
 const ARENA_MASTER_RULES = 'You are the master model of a piece of work in Mollama\'s Arena: other models do its steps; you review what they hand back, improve steps that have not started, and write the final answer. Judge the work to a professional standard, with reasons, and criticise the work, not the model.';
 
+// A result too long for the share a step is handed is not cut at its end: the parts that best match what the step does
+// are handed on, in their order, by words as Stage 5H's search ranks them (break-it check B4). Its opening always goes.
+export const arenaPassages = (text, ask, size) => {
+    const whole = String(text || '');
+    if (whole.length <= size) return whole;
+    const pieces = cutText(whole, EARLIER_CHARS).map((piece, at) => ({ at, text: piece, ...pieceWords(piece) }));
+    const score = bm25Of(pieces, [...new Set(searchWords(ask))]);
+    const ranked = pieces.map((piece) => ({ piece, score: piece.at === 0 ? Infinity : score(piece) })).sort((a, b) => b.score - a.score || a.piece.at - b.piece.at);
+    const kept = [];
+    let used = 300;
+    for (const { piece } of ranked) {
+        if (used + piece.text.length + 9 > size) continue;
+        kept.push(piece);
+        used += piece.text.length + 9;
+    }
+    kept.sort((a, b) => a.at - b.at);
+    return `[Too long to hand over whole (${whole.length.toLocaleString('en-GB')} characters): the ${kept.length} of ${pieces.length} parts that best match this step are given, in their order.]\n\n${kept.map((piece) => piece.text).join('\n\n[…]\n\n')}`;
+};
 const arenaWorkPrompt = (live, step) => {
     const inputs = arenaWorkBefore(live, step).filter((before) => before.result);
     const share = Math.floor(ARENA_RULES.handed / Math.max(1, inputs.length));
     const handed = inputs.map((before) => {
         const short = before.summary && arenaPassesSummary(live, before, step);
-        return `[${before.name}: ${arenaMark(before)}${short ? ', as its own summary' : ''}]\n${clip(short ? before.summary : before.result, share)}`;
+        return `[${before.name}: ${arenaMark(before)}${short ? ', as its own summary' : ''}]\n${short ? clip(before.summary, share) : arenaPassages(before.result, `${step.instructions}\n${live.run.task}`, share)}`;
     }).join('\n\n');
     const given = (step.given || []).filter((file) => file.text);
     const files = given.map((file) => `[${file.path}]\n${clip(file.text, Math.floor(ARENA_RULES.given / given.length))}`).join('\n\n');
@@ -12521,7 +12589,7 @@ const arenaFinalPrompt = (live) => {
     const done = live.run.steps.filter((step) => ARENA_MAKERS.has(step.acts) && step.result);
     const share = Math.floor(ARENA_RULES.final / Math.max(1, done.length));
     return `ALL STEPS ARE DONE. Write the final answer for the person from the results below: complete, in the form the task asks for, building on what the reviews accepted. Use only facts and rules from the task and the results: add nothing new. When one result is already the whole answer, give it as it is, changing only what the task still needs. Write it for the person as they will read it, not as JSON, and do not describe the process.\n\nTHE WHOLE TASK: ${live.run.task}\n\n${arenaNotesText(live)}`
-        + done.map((step) => `[${step.name}: ${arenaMark(step)}]\n${clip(step.result, share)}`).join('\n\n');
+        + done.map((step) => `[${step.name}: ${arenaMark(step)}]\n${arenaPassages(step.result, live.run.task, share)}`).join('\n\n');
 };
 // The verdicts in a review: the last JSON block that holds a list of reviews.
 const arenaVerdicts = (text) => {
@@ -12542,7 +12610,7 @@ const arenaVerdicts = (text) => {
     return null;
 };
 // The items of a list a step was handed, one a line, with bullets and numbers taken off.
-const arenaItems = (text) => [...new Set(String(text || '').split('\n').map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter((line) => line && !/^#+\s|^```/.test(line)))].slice(0, ARENA_RULES.items);
+const arenaItems = (text, most = ARENA_RULES.items) => [...new Set(String(text || '').split('\n').map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter((line) => line && !/^#+\s|^```/.test(line)))].slice(0, most);
 
 // Outside actions a step took (connected tools that change things) are kept as receipts, so a retry or a resume never
 // does the same thing twice.
@@ -12560,6 +12628,32 @@ const keepArenaReceipt = (chat, fn, input, content) => {
     if (!step) return;
     step.receipts = [...(step.receipts || []), { key: arenaReceiptKey(fn, input), tool: fn, content: clip(content, 2000), at: new Date() }];
     saveArena(live, true);
+};
+
+// What a run and each group has spent: tokens read and written, and cents of Cloud credit at the price people pay.
+export const ARENA_NO_CREDIT = 'Your credit ran out, so the run stopped; what was finished is kept. Add credit on the Billing page to go on.';
+const arenaCloudCents = async (providerId, model, stats) => {
+    const provider = await Provider.findOne({ _id: providerId, service: SERVICE }).select('models').lean();
+    const facts = provider?.models?.find((one) => one.name === model) || {};
+    return (((stats?.sentTokens || stats?.promptEvalCount || 0) * (cloudPrice(facts.costIn) || 0)) + ((stats?.evalCount || 0) * (cloudPrice(facts.costOut) || 0))) / 1e6 * 100;
+};
+const arenaSpend = (live, group, tokens, cents) => {
+    const spent = live.run.spent ||= { tokens: 0, cents: 0, groups: {} };
+    spent.groups ||= {};
+    spent.tokens = (spent.tokens || 0) + tokens;
+    spent.cents = (spent.cents || 0) + cents;
+    if (group) {
+        const own = spent.groups[group] ||= { tokens: 0, cents: 0 };
+        own.tokens += tokens;
+        own.cents += cents;
+    }
+};
+// Why a run must stop for its budgets, or null: its tokens or its credit (in cents) used up.
+export const arenaOverBudget = (run) => {
+    const spent = run.spent || {};
+    if (run.tokens && (spent.tokens || 0) >= run.tokens) return `The run's budget of ${run.tokens.toLocaleString('en-GB')} tokens ran out, so it stopped; what was finished is kept.`;
+    if (run.credit && (spent.cents || 0) >= run.credit) return `The run's credit budget of $${(run.credit / 100).toFixed(2)} ran out, so it stopped; what was finished is kept.`;
+    return null;
 };
 
 // One turn of a step, a reviewer or the master, in its own chat, behind chat replies on its computer.
@@ -12585,7 +12679,13 @@ const arenaTurn = async (live, key, spec, content) => {
     const after = await Chat.findOne({ _id: chat._id }).select('messages').lean();
     const last = after?.messages?.at(-1);
     const seconds = Math.round((Date.now() - started) / 1000);
-    run.trace = [...(run.trace || []), { at: new Date(), key, model: spec.model, device: spec.device, seconds, tokens: last?.stats?.sentTokens || null, ok: Boolean(last && last.role === 'assistant' && !last.errorCode) }].slice(-500);
+    const fresh = after?.messages?.length > before && last?.role === 'assistant' ? last : null;
+    const tokens = fresh ? (fresh.stats?.sentTokens || fresh.stats?.promptEvalCount || 0) + (fresh.stats?.evalCount || 0) : 0;
+    const cents = fresh && target.kind === 'cloud' ? await arenaCloudCents(target.id, spec.model, fresh.stats).catch(() => 0) : 0;
+    arenaSpend(live, spec.step?.group || null, tokens, cents);
+    run.trace = [...(run.trace || []), { at: new Date(), key, model: spec.model, device: spec.device, seconds, tokens: tokens || null, ...(cents ? { cents } : {}), ok: Boolean(last && last.role === 'assistant' && !last.errorCode) }].slice(-500);
+    // Credit that runs out stops the run cleanly, keeping what is finished (break-it check B15).
+    if (fresh?.errorCode === 'CLOUD_NO_CREDIT' && run.status === 'running') Object.assign(run, { status: 'stopping', message: ARENA_NO_CREDIT });
     const tools = [...new Set((last?.steps || []).map((one) => one.tool).filter(Boolean))];
     // A reply with nothing visible (all of it in the model's thinking) is not saved by the chat loop, so it is asked again.
     if (!last || last.role !== 'assistant' || after.messages.length <= before) return { chatId: chat.id, empty: true, error: 'The model wrote its answer only in its thinking, or nothing at all.' };
@@ -12608,9 +12708,72 @@ const arenaStepSpec = (live, step, rules) => ({
 const arenaMasterSpec = (live) => ({ title: 'Master', model: live.run.master.model, device: live.run.master.device, instructions: ARENA_MASTER_RULES, skills: live.run.master.skills || [], tools: [], allowed: [] });
 
 const arenaLaneBusy = (live, lane) => [...live.active.values()].some((entry) => entry.lane === lane);
+// The size of each model the plan uses on each computer, read once when the run starts, for a group's memory cap.
+const arenaReadSizes = (live) => {
+    if (live.sizing) return;
+    live.sizing = true;
+    (async () => {
+        for (const id of [...new Set(live.run.steps.filter((step) => step.model && step.device).map((step) => step.device))]) {
+            const device = mongoose.isValidObjectId(id) ? await Device.findOne({ _id: id, service: SERVICE }) : null;
+            for (const model of await arenaListOn(device)) live.sizes.set(`${id}|${model.name}`, (model.size || 0) / MB);
+        }
+    })().catch(() => {}).finally(() => {
+        for (const step of live.run.steps.filter((one) => one.model && one.device)) if (!live.sizes.has(`${step.device}|${step.model}`)) live.sizes.set(`${step.device}|${step.model}`, 0);
+        live.sizing = false;
+        driveArena(live);
+    });
+};
+// A group is full at its models at once, or when one more model would take its steps past its memory cap; a model
+// already answering in the group on that computer adds nothing.
 const arenaGroupFull = (live, step) => {
     const group = (live.run.master.groups || []).find((one) => one.id === step.group);
-    return Boolean(group?.most) && [...live.active.keys()].filter((key) => arenaStep(live, key)?.group === step.group).length >= group.most;
+    if (!group) return false;
+    const members = [...live.active.entries()].filter(([key]) => arenaStep(live, key)?.group === step.group);
+    if (group.most && members.length >= group.most) return true;
+    if (!group.memory || !step.model) return false;
+    const mine = `${step.device}|${step.model}`;
+    const held = new Map(members.map(([, entry]) => [`${entry.lane}|${entry.model}`, live.sizes.get(`${entry.lane}|${entry.model}`) || 0]));
+    if (held.has(mine)) return false;
+    if (!live.sizes.has(mine)) {
+        arenaReadSizes(live);
+        return true;
+    }
+    return [...held.values()].reduce((sum, one) => sum + one, 0) + live.sizes.get(mine) > group.memory * 1024;
+};
+// The models a computer will be asked for next: the reviewer of what is working there (the master is kept loaded when
+// it fits), then the steps waiting their turn there, in the order they will run.
+const arenaNextModels = (live, lane) => {
+    const run = live.run;
+    const reviewers = run.steps.filter((step) => ['working', 'review'].includes(step.state) && step.reviewer).map((step) => (step.reviewer === 'master' ? run.master : String(step.reviewer).startsWith('self:') ? step : arenaStep(live, step.reviewer)));
+    // A step in a group with a memory cap is loaded only when the group has room, never ahead.
+    const capped = new Set((run.master.groups || []).filter((group) => group.memory).map((group) => group.id));
+    const coming = run.steps.filter((step) => step.acts === 'worker' && step.state === 'waiting' && !capped.has(step.group) && arenaWorkBefore(live, step).every((before) => ['done', 'working', 'review', 'reviewing'].includes(before.state)));
+    return [...new Set([...reviewers, ...coming].filter((one) => one?.device === lane && one.model).map((one) => one.model))];
+};
+// Loads the next model on a computer while the one before it answers, when it fits beside what is loaded, so the next
+// turn does not wait for it (from the research: the scheduler plans memory ahead). Never on a pool or a service.
+const arenaLoadAhead = (live, lane) => {
+    if (!lane || live.run.status !== 'running') return;
+    const busy = new Set([...live.active.values()].filter((entry) => entry.lane === lane).map((entry) => entry.model));
+    const model = arenaNextModels(live, lane).find((one) => !busy.has(one) && !live.ahead.has(`${lane}|${one}`));
+    if (!model) return;
+    live.ahead.add(`${lane}|${model}`);
+    (async () => {
+        const target = await namedTarget(live.run.owner, lane);
+        if (!target || !['companion', 'local'].includes(target.kind)) return;
+        await deviceScope.run(target, async () => {
+            const settings = await applyQueueSettings();
+            const ollama = await getOllama();
+            const cost = settings.keepAliveMinutes > 0 ? await loadCost(ollama, model) : null;
+            if (!cost?.ahead) return;
+            const facts = await modelFacts(ollama, model);
+            const key = useKey(target.id, model);
+            loadingAhead.set(key, Date.now());
+            await ollama.load(model, `${settings.keepAliveMinutes}m`, Math.min(facts.contextLength, AUTO_CONTEXT_LIMIT, webSearchReady() ? SEARCH_CONTEXT : CONTEXT_STEPS[0]))
+                .then(() => modelUse.set(key, Date.now())).finally(() => loadingAhead.delete(key));
+            live.run.trace = [...(live.run.trace || []), { at: new Date(), key: 'ahead', what: `${model} loaded ahead`, model, device: lane, seconds: null, tokens: null, ahead: true, ok: true }].slice(-500);
+        });
+    })().catch((error) => logger.warn('[Arena] A model could not be loaded ahead', { model, code: mapOllamaError(error).code }));
 };
 const arenaEndStep = (step, stateName, message = '') => Object.assign(step, { state: stateName, message, endedAt: new Date() });
 
@@ -12725,8 +12888,10 @@ export const arenaFallbackChoice = (step, candidates) => candidates
     .filter((one) => one.fits && !(one.model === step.model && one.device === step.device) && (step.tools.length === 0 || one.tools !== false))
     .map((one) => ({ ...one, score: (modelFamily(one.model) !== modelFamily(step.model) ? 4 : 0) + (one.sizeMb > (step.sizeMb || 0) ? 2 : 0) + (one.inPlan ? 1 : 0) }))
     .sort((a, b) => b.score - a.score || b.sizeMb - a.sizeMb || a.model.localeCompare(b.model))[0] || null;
-const arenaFallback = async (live, step) => {
-    const places = new Map([[step.device, new Set()]]);
+// The person's own models a step could move to: every model on its own computer and the plan's models on the plan's other
+// computers, each online, with its size and whether it fits; and the size of the step's own model.
+const arenaCandidates = async (live, step, around = step.device) => {
+    const places = new Map([[around, new Set()]]);
     for (const other of live.run.steps.filter((one) => one.model && one.device)) places.set(other.device, (places.get(other.device) || new Set()).add(other.model));
     const candidates = [];
     let own = 0;
@@ -12734,14 +12899,61 @@ const arenaFallback = async (live, step) => {
         const device = mongoose.isValidObjectId(id) ? await Device.findOne({ _id: id, service: SERVICE }) : null;
         const theirs = device && (device.kind === 'local' ? localEnabled() : device.kind === 'companion' && String(device.registeredBy) === String(live.run.owner));
         if (!theirs || device.paused || !isOnline(device) || !(await arenaRentalReady(device))) continue;
-        const models = await deviceScope.run(targetOf(device), async () => (await getOllama()).list()).then((found) => found.models || [], () => []);
-        for (const model of models.filter((one) => !embedsOnly(one) && (planned.has(one.name) || id === step.device))) {
+        const models = await arenaListOn(device);
+        for (const model of models.filter((one) => !embedsOnly(one) && (planned.has(one.name) || id === around))) {
             const sizeMb = (model.size || 0) / MB;
             if (id === step.device && model.name === step.model) own = sizeMb;
             candidates.push({ model: model.name, device: id, sizeMb, inPlan: planned.has(model.name), fits: fitModel({ sizeMb, parameters: 0 }, effectiveHardware(device)).fits });
         }
     }
+    return { candidates, own };
+};
+const arenaFallback = async (live, step) => {
+    const { candidates, own } = await arenaCandidates(live, step);
     return arenaFallbackChoice({ ...step, sizeMb: own }, candidates);
+};
+// The stronger model a step sent back moves to: a larger one of the person's own that fits, on its own computer first,
+// of its own family first, the next size up rather than the largest (a send-back is not worth the slowest model).
+export const arenaStrongerChoice = (step, candidates) => candidates
+    .filter((one) => one.fits && one.model !== step.model && one.sizeMb > (step.sizeMb || 0) * 1.15 && ((step.tools || []).length === 0 || one.tools !== false))
+    .map((one) => ({ ...one, score: (one.device === step.device ? 2 : 0) + (modelFamily(one.model) === modelFamily(step.model) ? 1 : 0) }))
+    .sort((a, b) => b.score - a.score || a.sizeMb - b.sizeMb || a.model.localeCompare(b.model))[0] || null;
+const arenaMoveStronger = async (live, step) => {
+    const { candidates, own } = await arenaCandidates(live, step);
+    const better = arenaStrongerChoice({ ...step, sizeMb: own }, candidates);
+    if (!better) return arenaLog(step, 'note', 'the run', `Sent back, but none of your models that fit is larger than ${step.model}, so it tries again on the same one.`);
+    await Chat.updateMany({ _id: { $in: step.chatIds || [] }, service: SERVICE }, { $set: { model: better.model, device: better.device } }).catch(() => {});
+    step.moved = [...(step.moved || []), { from: step.model, to: better.model, at: new Date() }];
+    arenaLog(step, 'note', 'the run', `Sent back, so the next try moves to ${better.model}, a stronger model than ${step.model}.`);
+    Object.assign(step, { model: better.model, device: better.device });
+};
+// A jury: the reviewer's own model and one or two more of the person's models, of other families where there are any
+// (models of one family share blind spots), never a model whose work is being judged.
+export const arenaJuryChoice = (own, makers, candidates, count) => {
+    const chosen = [own];
+    const families = new Set([modelFamily(own.model)]);
+    const pool = candidates.filter((one) => one.fits && one.model !== own.model && !makers.includes(one.model))
+        .filter((one, at, all) => all.findIndex((other) => other.model === one.model) === at)
+        .sort((a, b) => Number(b.device === own.device) - Number(a.device === own.device) || b.sizeMb - a.sizeMb || a.model.localeCompare(b.model));
+    for (const one of pool) {
+        if (chosen.length >= count) break;
+        if (!families.has(modelFamily(one.model))) {
+            chosen.push(one);
+            families.add(modelFamily(one.model));
+        }
+    }
+    for (const one of pool) if (chosen.length < count && !chosen.some((other) => other.model === one.model)) chosen.push(one);
+    return chosen.map(({ model, device }) => ({ model, device }));
+};
+// How a jury decides on one step: accepted by a majority of the jurors whose verdict could be read; a tie goes back.
+export const arenaJuryVerdict = (verdicts) => {
+    const read = verdicts.filter((one) => one.verdict && ['accept', 'send_back'].includes(one.verdict.verdict));
+    if (read.length === 0) return null;
+    const accepts = read.filter((one) => one.verdict.verdict === 'accept');
+    const outcome = accepts.length * 2 > read.length ? 'accept' : 'send_back';
+    const side = read.filter((one) => one.verdict.verdict === outcome);
+    const said = side.map((one) => `${one.model}: ${String(one.verdict.reasons || '').trim() || (outcome === 'accept' ? 'Accepted.' : 'Sent back.')}`);
+    return { verdict: outcome, reasons: [`${accepts.length} of ${read.length} jurors accepted.`, ...said].join('\n\n') };
 };
 // A step that failed is tried once more by itself, on a fallback model when there is one. The failure stays in its
 // history, and what it did outside the run is not done again: its receipts are kept.
@@ -12769,6 +12981,7 @@ const arenaRunWork = async (live, step, beside = false) => {
     live.active.set(step.id, { lane: step.device, model: step.model });
     live.lastModel.set(step.device, step.model);
     saveArena(live);
+    arenaLoadAhead(live, step.device);
     const spec = { ...arenaStepSpec(live, step, ARENA_STEP_RULES), beside };
     let outcome;
     if (step.sentBack) {
@@ -12776,7 +12989,9 @@ const arenaRunWork = async (live, step, beside = false) => {
     } else {
         const prompt = arenaWorkPrompt(live, step);
         step.prompt = clip(prompt, 60000);
-        const items = step.each ? arenaItems(arenaWorkBefore(live, step).map((before) => before.result).join('\n')) : [];
+        const lines = step.each ? arenaItems(arenaWorkBefore(live, step).map((before) => before.result).join('\n'), Infinity) : [];
+        const items = lines.slice(0, ARENA_RULES.items);
+        if (lines.length > items.length) arenaLog(step, 'note', 'the run', `${lines.length} lines were handed over; only the first ${items.length} run, the most a step runs for.`);
         if (items.length === 0) outcome = await arenaAsk(live, `step:${step.id}`, spec, prompt);
         else {
             // A step that runs for each item of the list it was handed does each in a chat of its own, then the results are put together.
@@ -12816,6 +13031,10 @@ const arenaRunWork = async (live, step, beside = false) => {
         step.offlineSince = null;
         arenaLog(step, 'draft', step.model, outcome.content);
         step.state = 'review';
+        if (!step.reviewer) {
+            arenaLog(step, 'note', 'the run', 'Not reviewed: the plan says this step needs no review.');
+            arenaEndStep(step, 'done');
+        }
     }
     driveArena(live);
 };
@@ -12899,47 +13118,73 @@ const arenaReplan = (live, change, who) => {
     arenaLog(step, 'replan', who, `Change ${n}: ${[after.instructions && 'new instructions', after.model && `now on ${after.model}`].filter(Boolean).join(', ')}.`);
 };
 
+// A review turn. The key says who reviews: the master, a step's own model checking itself against its task (self:ID,
+// only where the plan says self-check), or a reviewer or manager step, which with a jury asks each juror in turn and
+// goes by the majority.
 const arenaRunReview = async (live, key, steps, beside = false) => {
-    const reviewer = key === 'master' ? null : arenaStep(live, key);
-    const spec = { ...(reviewer ? arenaStepSpec(live, reviewer, ARENA_REVIEW_RULES) : arenaMasterSpec(live)), beside };
-    const who = reviewer ? reviewer.name : 'the master';
+    const self = String(key).startsWith('self:') ? arenaStep(live, key.slice(5)) : null;
+    const reviewer = key === 'master' || self ? null : arenaStep(live, key);
+    const spec = { ...(self ? { ...arenaStepSpec(live, self, ARENA_REVIEW_RULES), title: `${self.name} · self-check`, allowed: [] } : reviewer ? arenaStepSpec(live, reviewer, ARENA_REVIEW_RULES) : arenaMasterSpec(live)), beside };
+    const who = self ? `${self.model}, checking its own work` : reviewer ? reviewer.name : 'the master';
     steps.forEach((step) => { step.state = 'reviewing'; });
     if (reviewer) reviewer.state = 'reviewing';
     live.active.set(`review:${key}`, { lane: spec.device, model: spec.model });
     live.lastModel.set(spec.device, spec.model);
     saveArena(live);
-    const outcome = await arenaAsk(live, key === 'master' ? 'master' : `step:${key}`, spec, arenaReviewPrompt(live, steps, !reviewer));
+    arenaLoadAhead(live, spec.device);
+    const prompt = arenaReviewPrompt(live, steps, key === 'master');
+    if (reviewer?.jury && !reviewer.jurors?.length) {
+        const { candidates } = await arenaCandidates(live, reviewer).catch(() => ({ candidates: [] }));
+        reviewer.jurors = arenaJuryChoice({ model: reviewer.model, device: reviewer.device }, [...new Set(arenaReviewed(live.run.steps, reviewer).map((step) => step.model).filter(Boolean))], candidates, reviewer.jury);
+        if (reviewer.jurors.length < reviewer.jury) arenaLog(reviewer, 'note', 'the run', `A jury of ${reviewer.jury} was asked for, but only ${reviewer.jurors.length} of your models can sit on it without judging their own work.`);
+    }
+    const jurors = reviewer?.jury ? reviewer.jurors : [{ model: spec.model, device: spec.device }];
+    const heard = [];
+    let outcome = null;
+    for (const [at, juror] of jurors.entries()) {
+        if (closing || live.run.status === 'stopping') break;
+        const chatKey = key === 'master' ? 'master' : self ? `selfcheck:${self.id}` : at === 0 ? `step:${key}` : `jury:${key}:${at}`;
+        outcome = await arenaAsk(live, chatKey, { ...spec, ...juror, ...(at > 0 ? { title: `${spec.title} · juror ${at + 1}`, step: null } : {}) }, prompt);
+        if (at === 0 && key === 'master') live.run.master.chatId = outcome.chatId || live.run.master.chatId;
+        else if (at === 0 && reviewer) reviewer.chatId = outcome.chatId || reviewer.chatId;
+        if (outcome.stopped) break;
+        heard.push({ model: juror.model, verdicts: outcome.error ? null : arenaVerdicts(outcome.content), error: outcome.error });
+    }
     live.active.delete(`review:${key}`);
     if (closing) return;
-    if (key === 'master') live.run.master.chatId = outcome.chatId || live.run.master.chatId;
-    else reviewer.chatId = outcome.chatId || reviewer.chatId;
-    if (outcome.stopped || (live.run.status === 'stopping' && outcome.error)) {
+    if (!outcome || outcome.stopped || (live.run.status === 'stopping' && (outcome.error || heard.length < jurors.length))) {
         steps.forEach((step) => arenaEndStep(step, 'stopped', 'Stopped during its review.'));
         return driveArena(live);
     }
-    const verdicts = outcome.error ? null : arenaVerdicts(outcome.content);
+    const verdictOf = (verdicts, step) => verdicts?.reviews.find((one) => String(one.step) === step.id) || (verdicts?.reviews.length === 1 && steps.length === 1 ? verdicts.reviews[0] : null);
+    const jury = jurors.length > 1;
+    const failed = heard.find((one) => one.error)?.error;
     for (const step of steps) {
-        const verdict = verdicts?.reviews.find((one) => String(one.step) === step.id) || (verdicts?.reviews.length === 1 && steps.length === 1 ? verdicts.reviews[0] : null);
+        const verdict = jury ? arenaJuryVerdict(heard.map((one) => ({ model: one.model, verdict: verdictOf(one.verdicts, step) }))) : verdictOf(heard[0]?.verdicts, step);
         const reasons = clip(String(verdict?.reasons || '').trim(), 4000);
+        const by = jury ? `${who} (a jury of ${jurors.length})` : who;
         if (!verdict) {
-            arenaLog(step, 'note', who, outcome.error ? `The review failed (${outcome.error}), so the work went on as it was.` : 'The review could not be read, so the work went on as it was.');
+            arenaLog(step, 'note', by, failed ? `The review failed (${failed}), so the work went on as it was.` : 'The review could not be read, so the work went on as it was.');
             step.accepted = false;
             arenaEndStep(step, 'done');
         } else if (verdict.verdict === 'send_back' && step.tries <= arenaSendBack(live, step)) {
-            arenaLog(step, 'review', who, reasons || 'Sent back.');
-            Object.assign(step, { state: 'waiting', sentBack: { who, reasons: reasons || 'Make it better against the task.' } });
+            arenaLog(step, 'review', by, reasons || 'Sent back.');
+            Object.assign(step, { state: 'waiting', sentBack: { who: by, reasons: reasons || 'Make it better against the task.' } });
+            if (step.stronger || live.run.links.some((link) => link.from === step.id && link.stronger)) await arenaMoveStronger(live, step).catch(() => {});
         } else if (verdict.verdict === 'send_back') {
-            arenaLog(step, 'kept', who, `${reasons || 'Not fully accepted.'}\n\nIt cannot be sent back again, so this version is kept as not fully accepted.`);
+            arenaLog(step, 'kept', by, `${reasons || 'Not fully accepted.'}\n\nIt cannot be sent back again, so this version is kept as not fully accepted.`);
             step.accepted = false;
             arenaEndStep(step, 'done');
         } else {
-            arenaLog(step, 'accept', who, reasons || 'Accepted.');
+            arenaLog(step, 'accept', by, reasons || 'Accepted.');
             step.accepted = true;
             arenaEndStep(step, 'done');
         }
     }
-    if (verdicts?.notes.length) live.run.notes = [...live.run.notes, ...verdicts.notes.map((text) => ({ text: clip(text, 2000), who, at: new Date() }))].slice(-60);
-    if (!reviewer) for (const change of verdicts?.changes || []) arenaReplan(live, change, who);
+    const notes = heard.flatMap((one) => one.verdicts?.notes || []);
+    if (notes.length) live.run.notes = [...live.run.notes, ...[...new Set(notes)].map((text) => ({ text: clip(text, 2000), who, at: new Date() }))].slice(-60);
+    // Only the master re-plans: a reviewer's or a juror's changes, and anything a result says about the plan, are ignored.
+    if (key === 'master') for (const change of heard[0]?.verdicts?.changes || []) arenaReplan(live, change, who);
     if (reviewer && live.run.steps.every((step) => step.reviewer !== reviewer.id || ARENA_ENDED.includes(step.state))) reviewer.state = 'watching';
     driveArena(live);
 };
@@ -12986,14 +13231,20 @@ const arenaAnswer = (live, step, approve, text = '', who = 'you') => {
         arenaEndStep(step, 'failed', 'Turned down by the person.');
     }
 };
-// Budgets: a run's minutes, and each group's from its first step; when they run out nothing more starts.
+// Budgets: a run's minutes, tokens and credit, and each group's (minutes from its first step); when they run out nothing more starts.
 const arenaTimeUp = (live) => {
     const run = live.run;
     if (run.minutes && Date.now() - new Date(run.startedAt).getTime() > run.minutes * 60000 && run.status === 'running') {
         run.message = `The run's ${run.minutes} minutes ran out, so it stopped; what was finished is kept.`;
         run.status = 'stopping';
     }
+    const over = run.status === 'running' && arenaOverBudget(run);
+    if (over) Object.assign(run, { message: over, status: 'stopping' });
     for (const group of run.master.groups || []) {
+        const spent = run.spent?.groups?.[group.id] || {};
+        const out = group.tokens && (spent.tokens || 0) >= group.tokens ? `The group's budget of ${group.tokens.toLocaleString('en-GB')} tokens ran out.`
+            : group.credit && (spent.cents || 0) >= group.credit ? `The group's credit budget of $${(group.credit / 100).toFixed(2)} ran out.` : null;
+        if (out) for (const step of run.steps.filter((one) => one.group === group.id && one.state === 'waiting')) arenaEndStep(step, 'skipped', out);
         if (!group.minutes) continue;
         const members = run.steps.filter((step) => step.group === group.id);
         const first = Math.min(...members.map((step) => (step.startedAt ? new Date(step.startedAt).getTime() : Infinity)));
@@ -13034,7 +13285,7 @@ const driveArena = (live) => {
         Object.assign(step, { state: 'asking', askedAt: new Date(), startedAt: new Date() });
         getNotificationService().notify(String(run.owner), 'arena:asking', { level: 'info', title: 'An Arena run is waiting for you', message: `"${step.name}" in "${live.projectName}" needs your answer.`, path: `/arena?project=${run.project}` });
     }
-    for (const step of doers.filter((one) => one.state === 'asking' && Date.now() - new Date(one.askedAt).getTime() > (one.timeout || ARENA_RULES.checkpointMinutes) * 60000)) {
+    for (const step of doers.filter((one) => one.state === 'asking' && Date.now() - new Date(one.askedAt).getTime() > (one.timeout || ARENA_RULES.checkpointMinutes) * ARENA_RULES.minuteMs)) {
         if (step.otherwise === 'stop') {
             arenaAnswer(live, step, false, `No answer in ${step.timeout} minutes, so the run stopped here.`, 'the run');
             run.message = `"${step.name}" had no answer in ${step.timeout} minutes, so the run stopped.`;
@@ -13054,7 +13305,7 @@ const driveArena = (live) => {
     const waiting = new Map();
     for (const step of doers.filter((one) => one.state === 'review')) waiting.set(step.reviewer, [...(waiting.get(step.reviewer) || []), step]);
     for (const [key, steps] of waiting) {
-        const by = key === 'master' ? run.master : arenaStep(live, key);
+        const by = key === 'master' ? run.master : arenaStep(live, String(key).replace(/^self:/, ''));
         if (live.active.has(`review:${key}`)) continue;
         if (!arenaLaneBusy(live, by?.device)) arenaRunReview(live, key, steps);
         else {
@@ -13073,7 +13324,7 @@ const driveArena = (live) => {
 };
 
 const launchArena = (run, projectName) => {
-    const live = { run, projectName, active: new Map(), fitting: new Set(), lastModel: new Map(), chats: new Map(), saving: Promise.resolve(), saveTimer: null, timer: null };
+    const live = { run, projectName, active: new Map(), fitting: new Set(), lastModel: new Map(), chats: new Map(), sizes: new Map(), ahead: new Set(), saving: Promise.resolve(), saveTimer: null, timer: null };
     for (const step of run.steps) if (step.chatId) live.chats.set(`step:${step.id}`, step.chatId);
     if (run.master?.chatId) live.chats.set('master', run.master.chatId);
     if (run.master?.finalChatId) live.chats.set('final', run.master.finalChatId);
@@ -13103,6 +13354,56 @@ export const resumeArenaRuns = async () => {
         if (run.status === 'stopped') finishArena(live, 'stopped', 'Stopped by the person.');
     }
     return picked;
+};
+
+// The person's edit of the plan during a run (break-it check B7): steps that have not started take it, and so do new
+// steps and connectors into them; steps that have started finish as they are, and the edit is theirs from the next run.
+// A step taken out that had not started is skipped. Each change to a step is numbered and can be undone, like the
+// master's. A plan that would not run is not taken into the run (it is still kept for the next one).
+const ARENA_EDITABLE = ['name', 'instructions', 'role', 'acts', 'model', 'device', 'skills', 'tools', 'permissions', 'each', 'timeout', 'otherwise', 'language', 'code', 'minutes', 'offline', 'wait', 'review', 'stronger', 'jury', 'selfcheck', 'after', 'group'];
+const arenaUnstarted = (step) => step.state === 'waiting' && step.tries === 0 && !step.sentBack;
+const arenaTakeEdit = async (live, text) => {
+    const run = live.run;
+    const plan = arenaPlan(text);
+    const problems = await arenaProblems(run.owner, plan.steps, plan.groups);
+    if (Object.keys(problems).length > 0) return { took: [], later: [], refused: Object.values(problems).flat()[0] };
+    const took = [];
+    const later = [];
+    const fresh = new Map(plan.steps.map((step) => [step.id, step]));
+    for (const now of plan.steps) {
+        const step = arenaStep(live, now.id);
+        if (!step) {
+            run.steps.push({ ...now, state: ARENA_DOERS.has(now.acts) ? 'waiting' : 'watching', tries: 0, accepted: null, result: '', message: '', log: [{ kind: 'note', who: 'you', text: 'Added to the plan during the run.', at: new Date() }], chatId: null, sentBack: null, given: [] });
+            took.push(`added "${now.name}"`);
+            continue;
+        }
+        const changed = ARENA_EDITABLE.filter((key) => JSON.stringify(step[key] ?? null) !== JSON.stringify(now[key] ?? null));
+        if (changed.length === 0) continue;
+        if (!(ARENA_DOERS.has(step.acts) ? arenaUnstarted(step) : step.state === 'watching' && !run.steps.some((one) => one.reviewer === step.id && ['reviewing', 'review'].includes(one.state)))) {
+            later.push(step.name);
+            continue;
+        }
+        const before = Object.fromEntries(changed.map((key) => [key, step[key] ?? null]));
+        const after = Object.fromEntries(changed.map((key) => [key, now[key] ?? null]));
+        const n = (run.changes || []).length + 1;
+        run.changes = [...(run.changes || []), { n, step: step.id, before, after, who: 'you', at: new Date(), undone: false }];
+        Object.assign(step, after);
+        await Chat.updateMany({ _id: { $in: step.chatIds || [] }, service: SERVICE }, { $set: { model: step.model, device: mongoose.isValidObjectId(step.device) ? step.device : null } }).catch(() => {});
+        arenaLog(step, 'replan', 'you', `Change ${n}: your edit of ${changed.filter((key) => !['acts', 'name'].includes(key)).join(', ')} reached this step before it started.`);
+        took.push(`changed "${step.name}"`);
+    }
+    for (const step of run.steps.filter((one) => !fresh.has(one.id))) {
+        if (ARENA_DOERS.has(step.acts) && arenaUnstarted(step)) {
+            arenaEndStep(step, 'skipped', 'Taken out of the plan during the run.');
+            took.push(`took out "${step.name}"`);
+        } else if (!ARENA_ENDED.includes(step.state) && step.state !== 'watching') later.push(step.name);
+    }
+    const open = new Set(run.steps.filter((step) => fresh.has(step.id) && (arenaUnstarted(step) || step.state === 'watching')).map((step) => step.id));
+    run.links = [...run.links.filter((link) => !open.has(link.to)), ...plan.links.filter((link) => open.has(link.to))];
+    run.master.groups = plan.groups;
+    saveArena(live, true);
+    driveArena(live);
+    return { took, later: [...new Set(later)], refused: null };
 };
 
 // Ready-made starting plans, from the trial cases that passed (2026-11-28): steps with their roles and instructions,
@@ -13152,7 +13453,14 @@ const findArenaRun = async (req) => {
 export const listArenaProjects = asyncHandler(async (req, res) => {
     const projects = await ArenaProject.find({ service: SERVICE, owner: req.user.id }).sort({ updatedAt: -1 }).limit(200).select('name phase template updatedAt createdAt');
     const running = new Map((await ArenaRun.find({ service: SERVICE, owner: req.user.id, status: { $in: ARENA_ACTIVE } }).select('project status').lean()).map((run) => [String(run.project), run.status]));
-    res.status(200).json({ success: true, projects: projects.map((project) => ({ id: project.id, name: project.name, phase: project.phase, template: Boolean(project.template), running: running.get(project.id) || null, updatedAt: project.updatedAt, createdAt: project.createdAt })) });
+    // A running project says how far its run has got, for the dashboard's Running now.
+    const progress = (id) => {
+        const live = [...arenaRuns.values()].find((one) => String(one.run.project) === id && String(one.run.owner) === String(req.user.id));
+        if (!live) return null;
+        const doers = live.run.steps.filter((step) => ARENA_DOERS.has(step.acts));
+        return { id: String(live.run._id), number: live.run.number, done: doers.filter((step) => ARENA_ENDED.includes(step.state)).length, of: doers.length, working: live.run.steps.filter((step) => ['working', 'reviewing', 'asking'].includes(step.state)).map((step) => step.name) };
+    };
+    res.status(200).json({ success: true, projects: projects.map((project) => ({ id: project.id, name: project.name, phase: project.phase, template: Boolean(project.template), running: running.get(project.id) || null, run: running.has(project.id) ? progress(project.id) : null, updatedAt: project.updatedAt, createdAt: project.createdAt })) });
 });
 export const listArenaTemplates = asyncHandler(async (req, res) => {
     const own = await ArenaProject.find({ service: SERVICE, owner: req.user.id, template: true }).sort({ updatedAt: -1 }).select('name messages').lean();
@@ -13187,7 +13495,9 @@ export const updateArenaProject = asyncHandler(async (req, res) => {
     if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
     Object.assign(project, req.body);
     await project.save();
-    res.status(200).json({ success: true, project: presentArenaProject(project) });
+    const live = req.body.plan !== undefined ? [...arenaRuns.values()].find((one) => String(one.run.project) === project.id && String(one.run.owner) === String(req.user.id) && one.run.status === 'running') : null;
+    const edit = live ? await arenaTakeEdit(live, project.plan) : null;
+    res.status(200).json({ success: true, project: presentArenaProject(project), ...(edit ? { edit, run: presentArenaRun(live.run) } : {}) });
 });
 export const deleteArenaProject = asyncHandler(async (req, res) => {
     const project = await findArenaProject(req);
@@ -13254,15 +13564,23 @@ export const saveArenaFile = asyncHandler(async (req, res) => {
     }
 });
 // How long a plan should take, from the person's own earlier runs: seconds each model took, steps on each computer one
-// after another, computers at the same time, and the master's reviews.
+// after another, computers at the same time, and the master's reviews. With it: the most memory each computer holds at
+// once (one model at a time when gentle; every model on it at once at most when fast), Cloud credit from the tokens
+// earlier runs took, and a warning for each step that runs once for every line it is handed.
 export const estimateArenaRun = asyncHandler(async (req, res) => {
     const project = await findArenaProject(req);
     if (!project) return res.status(404).json({ success: false, message: 'That project was not found.' });
     const { steps } = arenaPlan(project.plan);
     const earlier = await ArenaRun.find({ service: SERVICE, owner: req.user.id }).sort({ startedAt: -1 }).limit(30).select('trace').lean();
     const taken = new Map();
-    for (const entry of earlier.flatMap((run) => run.trace || [])) if (entry.model && Number.isFinite(entry.seconds)) taken.set(entry.model, [...(taken.get(entry.model) || []), entry.seconds]);
-    const usual = (model) => (taken.get(model)?.length ? Math.max(1, Math.round(taken.get(model).reduce((sum, one) => sum + one, 0) / taken.get(model).length)) : null);
+    const read = new Map();
+    for (const entry of earlier.flatMap((run) => run.trace || [])) {
+        if (entry.model && Number.isFinite(entry.seconds)) taken.set(entry.model, [...(taken.get(entry.model) || []), entry.seconds]);
+        if (entry.model && Number.isFinite(entry.tokens)) read.set(entry.model, [...(read.get(entry.model) || []), entry.tokens]);
+    }
+    const mean = (list) => (list?.length ? Math.max(1, Math.round(list.reduce((sum, one) => sum + one, 0) / list.length)) : null);
+    const usual = (model) => mean(taken.get(model));
+    const each = (step) => (step.each ? ARENA_RULES.items : 1);
     const computers = new Map();
     for (const step of steps.filter((one) => one.acts === 'worker' && one.device)) {
         const entry = computers.get(step.device) || { device: step.device, models: new Set(), seconds: 0, guessed: false };
@@ -13271,10 +13589,42 @@ export const estimateArenaRun = asyncHandler(async (req, res) => {
         entry.guessed ||= usual(step.model) === null;
         computers.set(step.device, entry);
     }
+    if (project.master?.device && project.master?.model) (computers.get(project.master.device) || { models: new Set() }).models.add(project.master.model);
     const reviews = steps.filter((one) => one.acts === 'worker').length * (usual(project.master?.model) ?? 45);
-    const list = await Promise.all([...computers.values()].map(async (entry) => ({ device: entry.device, name: await arenaDeviceName(entry.device), models: [...entry.models], loads: entry.models.size, seconds: entry.seconds, guessed: entry.guessed })));
+    const cloudList = await Provider.find({ _id: { $in: [...computers.keys()].filter((id) => mongoose.isValidObjectId(id)) }, service: SERVICE, owner: req.user.id, kind: CLOUD_SERVICE.id }).select('models').lean();
+    const clouds = new Map(cloudList.map((one) => [String(one._id), one]));
+    const list = await Promise.all([...computers.values()].map(async (entry) => {
+        const device = clouds.has(entry.device) || !mongoose.isValidObjectId(entry.device) ? null : await Device.findOne({ _id: entry.device, service: SERVICE });
+        const held = await arenaListOn(device);
+        const needs = [...entry.models].map((model) => arenaSizeMb(held, model)).filter((sizeMb) => sizeMb > 0).map((sizeMb) => memoryNeededMb({ sizeMb }));
+        const memoryMb = device ? effectiveHardware(device).memoryMb || null : null;
+        const peakMb = needs.length ? Math.max(...needs) : null;
+        return {
+            device: entry.device, name: clouds.has(entry.device) ? 'Cloud' : await arenaDeviceName(entry.device), models: [...entry.models], loads: entry.models.size, seconds: entry.seconds, guessed: entry.guessed,
+            peakMb, fastPeakMb: needs.length ? needs.reduce((sum, one) => sum + one, 0) : null, memoryMb, fits: peakMb === null || !memoryMb ? null : peakMb <= memoryMb
+        };
+    }));
     const seconds = Math.max(0, ...list.map((entry) => entry.seconds)) + reviews;
-    res.status(200).json({ success: true, estimate: { minutes: Math.max(1, Math.round(seconds / 60)), computers: list, reviewSeconds: reviews, fromEarlierRuns: taken.size > 0 } });
+    // A step that runs for each line may run up to the most a step runs for; it is said before Start (break-it check B3).
+    const warnings = steps.filter((step) => step.each && step.acts === 'worker').map((step) => {
+        const more = Math.round(((usual(step.model) ?? 60) * (ARENA_RULES.items - 1)) / 60);
+        return `"${step.name}" runs once for each line it is handed, up to ${ARENA_RULES.items} times: ${more < 1 ? 'under a minute' : `about ${more} ${more === 1 ? 'minute' : 'minutes'}`} more if all of them come.`;
+    });
+    for (const entry of list.filter((one) => one.fits === false)) warnings.push(`${entry.name} has less memory than its largest model needs, so that model runs slowly or not at all.`);
+    const cloudSteps = steps.filter((step) => clouds.has(step.device));
+    const priceOf = (step) => {
+        const facts = clouds.get(step.device)?.models?.find((one) => one.name === step.model) || {};
+        return ((cloudPrice(facts.costIn) || 0) + (cloudPrice(facts.costOut) || 0)) / 2;
+    };
+    const cents = Math.ceil(cloudSteps.reduce((sum, step) => sum + each(step) * (mean(read.get(step.model)) ?? 6000) * priceOf(step), 0) / 1e6 * 100);
+    const mostSeconds = seconds + steps.filter((step) => step.each && step.acts === 'worker').reduce((sum, step) => sum + (usual(step.model) ?? 60) * (ARENA_RULES.items - 1), 0);
+    res.status(200).json({
+        success: true,
+        estimate: {
+            minutes: Math.max(1, Math.round(seconds / 60)), mostMinutes: Math.max(1, Math.round(mostSeconds / 60)), computers: list, reviewSeconds: reviews, fromEarlierRuns: taken.size > 0,
+            warnings, credit: cloudSteps.length ? { cents, guessed: true } : null
+        }
+    });
 });
 export const startArenaRun = asyncHandler(async (req, res) => {
     const project = await findArenaProject(req);
@@ -13321,7 +13671,7 @@ export const startArenaRun = asyncHandler(async (req, res) => {
     const last = await ArenaRun.findOne({ service: SERVICE, owner: req.user.id, project: project._id }).sort({ number: -1 }).select('number').lean();
     const task = String(req.body.task || project.messages.find((message) => message.from === 'person')?.text || project.name).slice(0, 4000);
     const run = await ArenaRun.create({
-        owner: req.user.id, project: project._id, number: (last?.number || 0) + 1, plan: project.plan, task, links, minutes: req.body.minutes || null, mode: req.body.mode === 'fast' ? 'fast' : 'gentle',
+        owner: req.user.id, project: project._id, number: (last?.number || 0) + 1, plan: project.plan, task, links, minutes: req.body.minutes || null, tokens: req.body.tokens || null, credit: req.body.credit || null, mode: req.body.mode === 'fast' ? 'fast' : 'gentle',
         from: earlier ? { run: String(earlier._id), number: earlier.number, at: req.body.at || null } : null,
         master: { model: project.master.model, device: project.master.device, skills: arenaList(project.master.skills), chatId: null, groups },
         notes: project.notes || [],
