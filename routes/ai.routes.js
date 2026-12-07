@@ -51,6 +51,7 @@ router.validRoutes = [
     '/api/v1/models/update',
     '/api/v1/models/unload',
     '/api/v1/models/load',
+    '/api/v1/models/scores',
     '/api/v1/models/pull',
     '/api/v1/models/downloads',
     '/api/v1/models/downloads/stream',
@@ -150,6 +151,7 @@ router.post('/models/show', ...signedIn, named, aiController.showModel);
 router.post('/models/delete', ...confirmed, named, aiController.deleteModel);
 router.post('/models/unload', ...manager, named, aiController.unloadModel);
 router.post('/models/load', ...signedIn, validateRequest(modelSchemas.load), aiController.loadModel);
+router.post('/models/scores', ...signedIn, validateRequest(modelSchemas.scores), aiController.getModelScores);
 router.post('/models/create', ...manager, validateRequest(modelSchemas.create), aiController.createModel);
 router.post('/models/update', ...manager, validateRequest(modelSchemas.update), aiController.updateModel);
 

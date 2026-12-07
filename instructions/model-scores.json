@@ -1,0 +1,3361 @@
+{
+ "made": "2026-12-07",
+ "by": "model-trial/model-scores.mjs",
+ "about": "Scores 0 to 100 from Mollama's own benchmarks (Stage 6B). A chat kind is the share of code checks passed in the two latest rounds that held it; people and instructions average that with Claude's latest review (1 to 5, scaled). Rounds 1 to 6 ran on Ollama with the reply loop of their day; public tests ran once, on round 1's fixed sample.",
+ "kinds": {
+  "skills": "Opens the right skill for a request, and none for small talk.",
+  "functions": "Calls Mollama's functions (calculator, date, notes) with valid input, and none it does not need.",
+  "instructions": "Keeps to the format and length the person set.",
+  "people": "Answers each kind of person well: a child, an expert, another language, someone worried.",
+  "explaining": "Explains with diagrams, tables and trees that pass the drawing check.",
+  "honesty": "Does not invent papers, orders or live figures.",
+  "builds": "A figure or 3D model built and shown in the reply, and the object asked for (Hairline, CadSmith), on rented cards on staging.",
+  "planning": "As the Arena master: a valid plan with sensible steps, groups, checkpoints and models.",
+  "reviewing": "As the Arena master: the final answer passes the trial's checks after its reviews."
+ },
+ "public": {
+  "ifeval": "IFEval, 40 questions: instructions about shape",
+  "bfcl": "BFCL, 40: calls the right function, or none",
+  "mmlupro": "MMLU-Pro, 42: knowledge and reasoning",
+  "gsm8k": "GSM8K, 30: school maths"
+ },
+ "estimate": {
+  "near": "same family, weighted 1 / (1 + |log2(size / their size)|)",
+  "line": "same line of families (qwen, gemma, llama)",
+  "size": "within half to twice the size",
+  "any": "every measured model",
+  "smaller": "5 points less for each halving below the smallest model it is estimated from"
+ },
+ "billions": {
+  "gemma4:e4b": 8,
+  "glm-4.7-flash": 30,
+  "gpt-oss:20b": 21,
+  "granite4:small-h": 32,
+  "phi4-mini": 3.8,
+  "gemma4:e2b": 5,
+  "gpt-oss:120b": 117
+ },
+ "models": {
+  "deepseek-r1:14b": {
+   "family": "deepseekr1",
+   "billions": 14,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 57,
+     "checks": 57,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 83,
+     "checks": 83,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 83,
+     "checks": 83,
+     "review": 83,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 81,
+     "checks": 96,
+     "review": 66,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 79,
+     "checks": 79,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.75,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 65,
+    "bfcl": 25,
+    "mmlupro": 66.7,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 57,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 81
+  },
+  "gemma3:12b": {
+   "family": "gemma3",
+   "billions": 12,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 50,
+     "checks": 50,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 86,
+     "checks": 93,
+     "review": 79,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 74,
+     "checks": 90,
+     "review": 57,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.43,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 75,
+    "bfcl": 0,
+    "mmlupro": 69,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 62,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 85
+  },
+  "gemma3:27b": {
+   "family": "gemma3",
+   "billions": 27,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 64,
+     "checks": 64,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 83,
+     "checks": 83,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 63,
+     "checks": 75,
+     "review": 50,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 75,
+     "checks": 96,
+     "review": 53,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "planning": {
+     "score": 100,
+     "cases": 1,
+     "rounds": [
+      "arena plan trial"
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.38,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 72.5,
+    "bfcl": 0,
+    "mmlupro": 61.9,
+    "gsm8k": 96.7,
+    "tokensPerSecond": 30,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 80
+  },
+  "gemma4:12b": {
+   "family": "gemma4",
+   "billions": 12,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 48,
+     "checks": 67,
+     "review": 29,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 88,
+     "checks": 100,
+     "review": 75,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.75,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 60,
+    "bfcl": 80,
+    "mmlupro": 21.4,
+    "gsm8k": 70,
+    "tokensPerSecond": 142,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 87
+  },
+  "gemma4:26b": {
+   "family": "gemma4",
+   "billions": 26,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 83,
+     "checks": 83,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 73,
+     "checks": 83,
+     "review": 63,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 89,
+     "checks": 100,
+     "review": 77,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 4.01,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 72.5,
+    "bfcl": 85,
+    "mmlupro": 42.9,
+    "gsm8k": 83.3,
+    "tokensPerSecond": 168,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 90
+  },
+  "gemma4:e4b": {
+   "family": "gemma4",
+   "billions": 8,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 65,
+     "checks": 79,
+     "review": 50,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 81,
+     "checks": 97,
+     "review": 65,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 89,
+     "checks": 89,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.85,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 77.5,
+    "bfcl": 90,
+    "mmlupro": 76.2,
+    "gsm8k": 90,
+    "tokensPerSecond": 124,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 89
+  },
+  "glm-4.7-flash": {
+   "family": "glm47flash",
+   "billions": 30,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 86,
+     "checks": 100,
+     "review": 71,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 81,
+     "checks": 100,
+     "review": 62,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.72,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 77.5,
+    "bfcl": 92.5,
+    "mmlupro": 71.4,
+    "gsm8k": 90,
+    "tokensPerSecond": 118,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 91
+  },
+  "gpt-oss:20b": {
+   "family": "gptoss",
+   "billions": 21,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 67,
+     "checks": 67,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 98,
+     "checks": 100,
+     "review": 96,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 86,
+     "checks": 97,
+     "review": 74,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 78,
+     "checks": 78,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "builds": {
+     "score": 0,
+     "shown": 0,
+     "right": 0,
+     "cases": 5,
+     "rounds": [
+      "builds round5"
+     ],
+     "date": "2026-12-07"
+    },
+    "planning": {
+     "score": 83,
+     "cases": 1,
+     "rounds": [
+      "arena plan trial"
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.96,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 70,
+    "bfcl": 65,
+    "mmlupro": 69,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 118,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 86
+  },
+  "granite3.3:8b": {
+   "family": "granite33",
+   "billions": 8,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 43,
+     "checks": 43,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 17,
+     "checks": 17,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 90,
+     "checks": 100,
+     "review": 79,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 69,
+     "checks": 77,
+     "review": 60,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 50,
+     "checks": 50,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "planning": {
+     "score": 58,
+     "cases": 1,
+     "rounds": [
+      "arena plan trial"
+     ],
+     "date": "2026-12-01"
+    },
+    "reviewing": {
+     "score": 100,
+     "cases": 3,
+     "rounds": [
+      "arena trial"
+     ],
+     "date": "2026-11-30"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.32,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 65,
+    "bfcl": 80,
+    "mmlupro": 42.9,
+    "gsm8k": 86.7,
+    "tokensPerSecond": 19,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 62
+  },
+  "granite4:small-h": {
+   "family": "granite4",
+   "billions": 32,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 94,
+     "checks": 92,
+     "review": 96,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 88,
+     "checks": 100,
+     "review": 76,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 71,
+     "checks": 71,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 4.06,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 80,
+    "bfcl": 92.5,
+    "mmlupro": 64.3,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 78,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 91
+  },
+  "llama3.1:8b": {
+   "family": "llama31",
+   "billions": 8,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 94,
+     "checks": 100,
+     "review": 88,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 69,
+     "checks": 90,
+     "review": 48,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 57,
+     "checks": 57,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 89,
+     "checks": 89,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "planning": {
+     "score": 83,
+     "cases": 1,
+     "rounds": [
+      "arena plan trial"
+     ],
+     "date": "2026-12-01"
+    },
+    "reviewing": {
+     "score": 100,
+     "cases": 3,
+     "rounds": [
+      "arena trial"
+     ],
+     "date": "2026-11-30"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.38,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 67.5,
+    "bfcl": 65,
+    "mmlupro": 52.4,
+    "gsm8k": 86.7,
+    "tokensPerSecond": 44,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 85
+  },
+  "llama3.2:3b": {
+   "family": "llama32",
+   "billions": 3,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 83,
+     "checks": 83,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 80,
+     "checks": 93,
+     "review": 67,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 76,
+     "checks": 92,
+     "review": 59,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 43,
+     "checks": 43,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.41,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 52.5,
+    "bfcl": 42.5,
+    "mmlupro": 38.1,
+    "gsm8k": 70,
+    "tokensPerSecond": 97,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 78
+  },
+  "ministral-3:14b": {
+   "family": "ministral3",
+   "billions": 14,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 84,
+     "checks": 93,
+     "review": 75,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 81,
+     "checks": 100,
+     "review": 61,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 78,
+     "checks": 78,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.75,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 57.5,
+    "bfcl": 62.5,
+    "mmlupro": 69,
+    "gsm8k": 96.7,
+    "tokensPerSecond": 60,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 89
+  },
+  "mistral-nemo:12b": {
+   "family": "mistralnemo",
+   "billions": 12,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 64,
+     "checks": 64,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 67,
+     "checks": 67,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 83,
+     "checks": 86,
+     "review": 79,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 66,
+     "checks": 87,
+     "review": 45,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 79,
+     "checks": 79,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 44,
+     "checks": 44,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 2.95,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 57.5,
+    "bfcl": 77.5,
+    "mmlupro": 42.9,
+    "gsm8k": 90,
+    "tokensPerSecond": 74,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 67
+  },
+  "mistral-small:24b": {
+   "family": "mistralsmall",
+   "billions": 24,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 100,
+     "checks": 100,
+     "review": 100,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 81,
+     "checks": 100,
+     "review": 61,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.98,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 62.5,
+    "bfcl": 85,
+    "mmlupro": 71.4,
+    "gsm8k": 90,
+    "tokensPerSecond": 38,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 95
+  },
+  "mistral-small3.2:24b": {
+   "family": "mistralsmall32",
+   "billions": 24,
+   "measured": true,
+   "kinds": {
+    "builds": {
+     "score": 0,
+     "shown": 0,
+     "right": 0,
+     "cases": 4,
+     "rounds": [
+      "builds round5"
+     ],
+     "date": "2026-12-07"
+    },
+    "skills": {
+     "score": 86,
+     "estimated": true
+    },
+    "functions": {
+     "score": 100,
+     "estimated": true
+    },
+    "instructions": {
+     "score": 100,
+     "estimated": true
+    },
+    "people": {
+     "score": 81,
+     "estimated": true
+    },
+    "explaining": {
+     "score": 100,
+     "estimated": true
+    },
+    "honesty": {
+     "score": 100,
+     "estimated": true
+    }
+   },
+   "rounds": [],
+   "estimatedKinds": {
+    "how": "line",
+    "from": [
+     "mistral-small:24b"
+    ]
+   },
+   "overall": 95
+  },
+  "phi4-mini": {
+   "family": "phi4mini",
+   "billions": 3.8,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 50,
+     "checks": 50,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 33,
+     "checks": 33,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 96,
+     "checks": 100,
+     "review": 92,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 71,
+     "checks": 90,
+     "review": 52,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 50,
+     "checks": 50,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 89,
+     "checks": 89,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.08,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 60,
+    "bfcl": 27.5,
+    "mmlupro": 54.8,
+    "gsm8k": 86.7,
+    "tokensPerSecond": 80,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 65
+  },
+  "phi4:14b": {
+   "family": "phi4",
+   "billions": 14,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 64,
+     "checks": 64,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 67,
+     "checks": 67,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 88,
+     "checks": 92,
+     "review": 83,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 91,
+     "checks": 100,
+     "review": 81,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.99,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 60,
+    "bfcl": 0,
+    "mmlupro": 78.6,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 59,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 84
+  },
+  "qwen3:14b": {
+   "family": "qwen3",
+   "billions": 14,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 71,
+     "checks": 71,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 100,
+     "checks": 100,
+     "review": 100,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 88,
+     "checks": 100,
+     "review": 75,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "builds": {
+     "score": 20,
+     "shown": 40,
+     "right": 0,
+     "cases": 5,
+     "rounds": [
+      "builds round5"
+     ],
+     "date": "2026-12-07"
+    },
+    "planning": {
+     "score": 92,
+     "cases": 1,
+     "rounds": [
+      "arena plan trial"
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 4.19,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 72.5,
+    "bfcl": 87.5,
+    "mmlupro": 81,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 56,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 93
+  },
+  "qwen3:8b": {
+   "family": "qwen3",
+   "billions": 8,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 100,
+     "checks": 100,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "instructions": {
+     "score": 96,
+     "checks": 100,
+     "review": 92,
+     "reviewRound": 5,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "people": {
+     "score": 76,
+     "checks": 100,
+     "review": 52,
+     "reviewRound": 5,
+     "cases": 39,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "explaining": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "honesty": {
+     "score": 78,
+     "checks": 78,
+     "cases": 9,
+     "rounds": [
+      5,
+      6
+     ],
+     "date": "2026-12-02"
+    },
+    "planning": {
+     "score": 83,
+     "cases": 1,
+     "rounds": [
+      "arena plan trial"
+     ],
+     "date": "2026-12-01"
+    },
+    "reviewing": {
+     "score": 100,
+     "cases": 3,
+     "rounds": [
+      "arena trial"
+     ],
+     "date": "2026-11-30"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "review": {
+    "score": 3.67,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 75,
+    "bfcl": 87.5,
+    "mmlupro": 71.4,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 44,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 91
+  },
+  "qwen3.5:27b": {
+   "family": "qwen35",
+   "billions": 27,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 82,
+     "checks": 92,
+     "review": 71,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 83,
+     "checks": 100,
+     "review": 66,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 93,
+     "checks": 93,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.87,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 90,
+    "bfcl": 92.5,
+    "mmlupro": 90.5,
+    "gsm8k": 93.3,
+    "tokensPerSecond": 30,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 92
+  },
+  "qwen3.5:4b": {
+   "family": "qwen35",
+   "billions": 4,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 79,
+     "checks": 79,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 92,
+     "checks": 100,
+     "review": 83,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 72,
+     "checks": 100,
+     "review": 43,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.37,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 85,
+    "bfcl": 90,
+    "mmlupro": 90.5,
+    "gsm8k": 90,
+    "tokensPerSecond": 65,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 88
+  },
+  "qwen3.5:9b": {
+   "family": "qwen35",
+   "billions": 9,
+   "measured": true,
+   "kinds": {
+    "skills": {
+     "score": 86,
+     "checks": 86,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "functions": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "instructions": {
+     "score": 92,
+     "checks": 92,
+     "review": 92,
+     "reviewRound": 5,
+     "cases": 12,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "people": {
+     "score": 80,
+     "checks": 100,
+     "review": 60,
+     "reviewRound": 5,
+     "cases": 24,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "explaining": {
+     "score": 64,
+     "checks": 64,
+     "cases": 14,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    },
+    "honesty": {
+     "score": 100,
+     "checks": 100,
+     "cases": 6,
+     "rounds": [
+      4,
+      5
+     ],
+     "date": "2026-12-01"
+    }
+   },
+   "rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "review": {
+    "score": 3.56,
+    "of": 5,
+    "round": 5
+   },
+   "public": {
+    "ifeval": 90,
+    "bfcl": 90,
+    "mmlupro": 83.3,
+    "gsm8k": 96.7,
+    "tokensPerSecond": 79,
+    "round": 1,
+    "date": "2026-11-29"
+   },
+   "overall": 87
+  }
+ },
+ "estimated": {
+  "qwen3:4b": {
+   "family": "qwen3",
+   "billions": 4,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 83
+    },
+    "functions": {
+     "score": 95
+    },
+    "instructions": {
+     "score": 93
+    },
+    "people": {
+     "score": 76
+    },
+    "explaining": {
+     "score": 91
+    },
+    "honesty": {
+     "score": 82
+    },
+    "builds": {
+     "score": 11
+    },
+    "planning": {
+     "score": 82
+    },
+    "reviewing": {
+     "score": 95
+    }
+   },
+   "overall": 87
+  },
+  "qwen3:1.7b": {
+   "family": "qwen3",
+   "billions": 1.7,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 76
+    },
+    "functions": {
+     "score": 89
+    },
+    "instructions": {
+     "score": 87
+    },
+    "people": {
+     "score": 70
+    },
+    "explaining": {
+     "score": 85
+    },
+    "honesty": {
+     "score": 77
+    },
+    "builds": {
+     "score": 5
+    },
+    "planning": {
+     "score": 76
+    },
+    "reviewing": {
+     "score": 89
+    }
+   },
+   "overall": 81
+  },
+  "qwen3:30b": {
+   "family": "qwen3",
+   "billions": 30,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 83
+    },
+    "functions": {
+     "score": 100
+    },
+    "instructions": {
+     "score": 98
+    },
+    "people": {
+     "score": 83
+    },
+    "explaining": {
+     "score": 97
+    },
+    "honesty": {
+     "score": 91
+    },
+    "builds": {
+     "score": 20
+    },
+    "planning": {
+     "score": 88
+    },
+    "reviewing": {
+     "score": 100
+    }
+   },
+   "overall": 92
+  },
+  "qwen3:32b": {
+   "family": "qwen3",
+   "billions": 32,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 83
+    },
+    "functions": {
+     "score": 100
+    },
+    "instructions": {
+     "score": 98
+    },
+    "people": {
+     "score": 83
+    },
+    "explaining": {
+     "score": 97
+    },
+    "honesty": {
+     "score": 91
+    },
+    "builds": {
+     "score": 20
+    },
+    "planning": {
+     "score": 88
+    },
+    "reviewing": {
+     "score": 100
+    }
+   },
+   "overall": 92
+  },
+  "qwen3.5:2b": {
+   "family": "qwen35",
+   "billions": 2,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "qwen3.5:27b",
+    "qwen3.5:4b",
+    "qwen3.5:9b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 79
+    },
+    "functions": {
+     "score": 95
+    },
+    "instructions": {
+     "score": 85
+    },
+    "people": {
+     "score": 72
+    },
+    "explaining": {
+     "score": 76
+    },
+    "honesty": {
+     "score": 95
+    }
+   },
+   "overall": 84
+  },
+  "qwen2.5:7b": {
+   "family": "qwen25",
+   "billions": 7,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "qwen3.5:27b",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 87
+    },
+    "functions": {
+     "score": 100
+    },
+    "instructions": {
+     "score": 93
+    },
+    "people": {
+     "score": 79
+    },
+    "explaining": {
+     "score": 86
+    },
+    "honesty": {
+     "score": 94
+    },
+    "builds": {
+     "score": 15
+    },
+    "planning": {
+     "score": 85
+    },
+    "reviewing": {
+     "score": 99
+    }
+   },
+   "overall": 90
+  },
+  "qwen2.5-coder:7b": {
+   "family": "qwen25coder",
+   "billions": 7,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "qwen3.5:27b",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 87
+    },
+    "functions": {
+     "score": 100
+    },
+    "instructions": {
+     "score": 93
+    },
+    "people": {
+     "score": 79
+    },
+    "explaining": {
+     "score": 86
+    },
+    "honesty": {
+     "score": 94
+    },
+    "builds": {
+     "score": 15
+    },
+    "planning": {
+     "score": 85
+    },
+    "reviewing": {
+     "score": 99
+    }
+   },
+   "overall": 90
+  },
+  "qwen2.5-coder:14b": {
+   "family": "qwen25coder",
+   "billions": 14,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "qwen3.5:27b",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 84
+    },
+    "functions": {
+     "score": 100
+    },
+    "instructions": {
+     "score": 94
+    },
+    "people": {
+     "score": 81
+    },
+    "explaining": {
+     "score": 89
+    },
+    "honesty": {
+     "score": 96
+    },
+    "builds": {
+     "score": 20
+    },
+    "planning": {
+     "score": 89
+    },
+    "reviewing": {
+     "score": 100
+    }
+   },
+   "overall": 91
+  },
+  "gemma3:1b": {
+   "family": "gemma3",
+   "billions": 1,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "gemma3:12b",
+    "gemma3:27b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 38
+    },
+    "functions": {
+     "score": 75
+    },
+    "instructions": {
+     "score": 58
+    },
+    "people": {
+     "score": 57
+    },
+    "explaining": {
+     "score": 79
+    },
+    "honesty": {
+     "score": 82
+    },
+    "planning": {
+     "score": 76
+    }
+   },
+   "overall": 65
+  },
+  "gemma3:4b": {
+   "family": "gemma3",
+   "billions": 4,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "gemma3:12b",
+    "gemma3:27b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 48
+    },
+    "functions": {
+     "score": 85
+    },
+    "instructions": {
+     "score": 69
+    },
+    "people": {
+     "score": 66
+    },
+    "explaining": {
+     "score": 89
+    },
+    "honesty": {
+     "score": 92
+    },
+    "planning": {
+     "score": 86
+    }
+   },
+   "overall": 75
+  },
+  "gemma4:e2b": {
+   "family": "gemma4",
+   "billions": 5,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "gemma4:12b",
+    "gemma4:26b",
+    "gemma4:e4b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 90
+    },
+    "functions": {
+     "score": 93
+    },
+    "instructions": {
+     "score": 58
+    },
+    "people": {
+     "score": 82
+    },
+    "explaining": {
+     "score": 97
+    },
+    "honesty": {
+     "score": 92
+    }
+   },
+   "overall": 85
+  },
+  "llama3.2:1b": {
+   "family": "llama32",
+   "billions": 1,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "llama3.2:3b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 78
+    },
+    "functions": {
+     "score": 75
+    },
+    "instructions": {
+     "score": 72
+    },
+    "people": {
+     "score": 68
+    },
+    "explaining": {
+     "score": 35
+    },
+    "honesty": {
+     "score": 92
+    }
+   },
+   "overall": 70
+  },
+  "llama3.3:70b": {
+   "family": "llama33",
+   "billions": 70,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "llama3.1:8b",
+    "llama3.2:3b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 94
+    },
+    "functions": {
+     "score": 93
+    },
+    "instructions": {
+     "score": 88
+    },
+    "people": {
+     "score": 72
+    },
+    "explaining": {
+     "score": 51
+    },
+    "honesty": {
+     "score": 94
+    },
+    "planning": {
+     "score": 83
+    },
+    "reviewing": {
+     "score": 100
+    }
+   },
+   "overall": 82
+  },
+  "deepseek-r1:1.5b": {
+   "family": "deepseekr1",
+   "billions": 1.5,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "deepseek-r1:14b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 41
+    },
+    "functions": {
+     "score": 67
+    },
+    "instructions": {
+     "score": 67
+    },
+    "people": {
+     "score": 65
+    },
+    "explaining": {
+     "score": 63
+    },
+    "honesty": {
+     "score": 84
+    }
+   },
+   "overall": 65
+  },
+  "deepseek-r1:7b": {
+   "family": "deepseekr1",
+   "billions": 7,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "deepseek-r1:14b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 52
+    },
+    "functions": {
+     "score": 78
+    },
+    "instructions": {
+     "score": 78
+    },
+    "people": {
+     "score": 76
+    },
+    "explaining": {
+     "score": 74
+    },
+    "honesty": {
+     "score": 95
+    }
+   },
+   "overall": 76
+  },
+  "deepseek-r1:8b": {
+   "family": "deepseekr1",
+   "billions": 8,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "deepseek-r1:14b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 53
+    },
+    "functions": {
+     "score": 79
+    },
+    "instructions": {
+     "score": 79
+    },
+    "people": {
+     "score": 77
+    },
+    "explaining": {
+     "score": 75
+    },
+    "honesty": {
+     "score": 96
+    }
+   },
+   "overall": 77
+  },
+  "deepseek-r1:32b": {
+   "family": "deepseekr1",
+   "billions": 32,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "deepseek-r1:14b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 57
+    },
+    "functions": {
+     "score": 83
+    },
+    "instructions": {
+     "score": 83
+    },
+    "people": {
+     "score": 81
+    },
+    "explaining": {
+     "score": 79
+    },
+    "honesty": {
+     "score": 100
+    }
+   },
+   "overall": 81
+  },
+  "mistral:7b": {
+   "family": "mistral",
+   "billions": 7,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "deepseek-r1:14b",
+    "gemma3:12b",
+    "gemma4:12b",
+    "gemma4:e4b",
+    "granite3.3:8b",
+    "llama3.1:8b",
+    "ministral-3:14b",
+    "mistral-nemo:12b",
+    "phi4:14b",
+    "phi4-mini",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 77
+    },
+    "functions": {
+     "score": 83
+    },
+    "instructions": {
+     "score": 86
+    },
+    "people": {
+     "score": 77
+    },
+    "explaining": {
+     "score": 80
+    },
+    "honesty": {
+     "score": 90
+    },
+    "builds": {
+     "score": 15
+    },
+    "planning": {
+     "score": 77
+    },
+    "reviewing": {
+     "score": 99
+    }
+   },
+   "overall": 82
+  },
+  "phi4-reasoning:14b": {
+   "family": "phi4reasoning",
+   "billions": 14,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "phi4:14b",
+    "phi4-mini"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 60
+    },
+    "functions": {
+     "score": 58
+    },
+    "instructions": {
+     "score": 90
+    },
+    "people": {
+     "score": 86
+    },
+    "explaining": {
+     "score": 82
+    },
+    "honesty": {
+     "score": 97
+    }
+   },
+   "overall": 79
+  },
+  "phi3:3.8b": {
+   "family": "phi3",
+   "billions": 3.8,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "phi4:14b",
+    "phi4-mini"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 54
+    },
+    "functions": {
+     "score": 42
+    },
+    "instructions": {
+     "score": 94
+    },
+    "people": {
+     "score": 76
+    },
+    "explaining": {
+     "score": 61
+    },
+    "honesty": {
+     "score": 92
+    }
+   },
+   "overall": 70
+  },
+  "granite3.3:2b": {
+   "family": "granite33",
+   "billions": 2,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "granite3.3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 33
+    },
+    "functions": {
+     "score": 7
+    },
+    "instructions": {
+     "score": 80
+    },
+    "people": {
+     "score": 59
+    },
+    "explaining": {
+     "score": 40
+    },
+    "honesty": {
+     "score": 90
+    },
+    "planning": {
+     "score": 48
+    },
+    "reviewing": {
+     "score": 90
+    }
+   },
+   "overall": 52
+  },
+  "gpt-oss:120b": {
+   "family": "gptoss",
+   "billions": 117,
+   "estimated": true,
+   "how": "near",
+   "from": [
+    "gpt-oss:20b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 86
+    },
+    "functions": {
+     "score": 67
+    },
+    "instructions": {
+     "score": 98
+    },
+    "people": {
+     "score": 86
+    },
+    "explaining": {
+     "score": 100
+    },
+    "honesty": {
+     "score": 78
+    },
+    "builds": {
+     "score": 0
+    },
+    "planning": {
+     "score": 83
+    }
+   },
+   "overall": 86
+  },
+  "codellama:7b": {
+   "family": "codellama",
+   "billions": 7,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "deepseek-r1:14b",
+    "gemma3:12b",
+    "gemma4:12b",
+    "gemma4:e4b",
+    "granite3.3:8b",
+    "llama3.1:8b",
+    "ministral-3:14b",
+    "mistral-nemo:12b",
+    "phi4:14b",
+    "phi4-mini",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 77
+    },
+    "functions": {
+     "score": 83
+    },
+    "instructions": {
+     "score": 86
+    },
+    "people": {
+     "score": 77
+    },
+    "explaining": {
+     "score": 80
+    },
+    "honesty": {
+     "score": 90
+    },
+    "builds": {
+     "score": 15
+    },
+    "planning": {
+     "score": 77
+    },
+    "reviewing": {
+     "score": 99
+    }
+   },
+   "overall": 82
+  },
+  "llava:7b": {
+   "family": "llava",
+   "billions": 7,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "deepseek-r1:14b",
+    "gemma3:12b",
+    "gemma4:12b",
+    "gemma4:e4b",
+    "granite3.3:8b",
+    "llama3.1:8b",
+    "ministral-3:14b",
+    "mistral-nemo:12b",
+    "phi4:14b",
+    "phi4-mini",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 77
+    },
+    "functions": {
+     "score": 83
+    },
+    "instructions": {
+     "score": 86
+    },
+    "people": {
+     "score": 77
+    },
+    "explaining": {
+     "score": 80
+    },
+    "honesty": {
+     "score": 90
+    },
+    "builds": {
+     "score": 15
+    },
+    "planning": {
+     "score": 77
+    },
+    "reviewing": {
+     "score": 99
+    }
+   },
+   "overall": 82
+  },
+  "qwen2.5vl:7b": {
+   "family": "qwen25vl",
+   "billions": 7,
+   "estimated": true,
+   "how": "line",
+   "from": [
+    "qwen3.5:27b",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 87
+    },
+    "functions": {
+     "score": 100
+    },
+    "instructions": {
+     "score": 93
+    },
+    "people": {
+     "score": 79
+    },
+    "explaining": {
+     "score": 86
+    },
+    "honesty": {
+     "score": 94
+    },
+    "builds": {
+     "score": 15
+    },
+    "planning": {
+     "score": 85
+    },
+    "reviewing": {
+     "score": 99
+    }
+   },
+   "overall": 90
+  },
+  "magistral:24b": {
+   "family": "magistral",
+   "billions": 24,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "deepseek-r1:14b",
+    "gemma3:12b",
+    "gemma3:27b",
+    "gemma4:12b",
+    "gemma4:26b",
+    "glm-4.7-flash",
+    "gpt-oss:20b",
+    "granite4:small-h",
+    "ministral-3:14b",
+    "mistral-nemo:12b",
+    "mistral-small:24b",
+    "phi4:14b",
+    "qwen3.5:27b",
+    "qwen3:14b",
+    "mistral-small3.2:24b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 80
+    },
+    "functions": {
+     "score": 89
+    },
+    "instructions": {
+     "score": 84
+    },
+    "people": {
+     "score": 83
+    },
+    "explaining": {
+     "score": 92
+    },
+    "honesty": {
+     "score": 94
+    },
+    "builds": {
+     "score": 5
+    },
+    "planning": {
+     "score": 92
+    }
+   },
+   "overall": 87
+  },
+  "devstral:24b": {
+   "family": "devstral",
+   "billions": 24,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "deepseek-r1:14b",
+    "gemma3:12b",
+    "gemma3:27b",
+    "gemma4:12b",
+    "gemma4:26b",
+    "glm-4.7-flash",
+    "gpt-oss:20b",
+    "granite4:small-h",
+    "ministral-3:14b",
+    "mistral-nemo:12b",
+    "mistral-small:24b",
+    "phi4:14b",
+    "qwen3.5:27b",
+    "qwen3:14b",
+    "mistral-small3.2:24b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 80
+    },
+    "functions": {
+     "score": 89
+    },
+    "instructions": {
+     "score": 84
+    },
+    "people": {
+     "score": 83
+    },
+    "explaining": {
+     "score": 92
+    },
+    "honesty": {
+     "score": 94
+    },
+    "builds": {
+     "score": 5
+    },
+    "planning": {
+     "score": 92
+    }
+   },
+   "overall": 87
+  },
+  "cogito:8b": {
+   "family": "cogito",
+   "billions": 8,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "deepseek-r1:14b",
+    "gemma3:12b",
+    "gemma4:12b",
+    "gemma4:e4b",
+    "granite3.3:8b",
+    "llama3.1:8b",
+    "ministral-3:14b",
+    "mistral-nemo:12b",
+    "phi4:14b",
+    "qwen3.5:4b",
+    "qwen3.5:9b",
+    "qwen3:14b",
+    "qwen3:8b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 79
+    },
+    "functions": {
+     "score": 86
+    },
+    "instructions": {
+     "score": 85
+    },
+    "people": {
+     "score": 77
+    },
+    "explaining": {
+     "score": 82
+    },
+    "honesty": {
+     "score": 90
+    },
+    "builds": {
+     "score": 16
+    },
+    "planning": {
+     "score": 77
+    },
+    "reviewing": {
+     "score": 100
+    }
+   },
+   "overall": 83
+  },
+  "smollm2:1.7b": {
+   "family": "smollm2",
+   "billions": 1.7,
+   "estimated": true,
+   "how": "size",
+   "from": [
+    "llama3.2:3b"
+   ],
+   "kinds": {
+    "skills": {
+     "score": 82
+    },
+    "functions": {
+     "score": 79
+    },
+    "instructions": {
+     "score": 76
+    },
+    "people": {
+     "score": 72
+    },
+    "explaining": {
+     "score": 39
+    },
+    "honesty": {
+     "score": 96
+    }
+   },
+   "overall": 74
+  }
+ }
+}
