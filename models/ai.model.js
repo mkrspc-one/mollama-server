@@ -210,6 +210,19 @@ export const modelSchemas = {
         swap: Joi.boolean()
     }),
 
+    // Stage 6B's scores for the models named, and the plan checker's warnings for the steps given.
+    scores: Joi.object({
+        models: Joi.array().items(Joi.string().trim().max(200)).max(100).default([]),
+        steps: Joi.array().items(Joi.object({
+            id: Joi.string().max(200).required(),
+            model: Joi.string().allow('').max(200),
+            acts: Joi.string().max(40),
+            skills: Joi.array().items(Joi.string().max(200)).max(20),
+            tools: Joi.array().items(Joi.string().max(200)).max(40),
+            permissions: Joi.array().items(Joi.string().max(20)).max(5)
+        }).unknown(true)).max(100).default([])
+    }),
+
     create: Joi.object({
         name: Joi.string().min(1).max(63).pattern(/^[a-z0-9][a-z0-9._-]*$/).required()
             .messages({ 'string.pattern.base': 'Use lower-case letters, digits, dots, dashes and underscores only' }),

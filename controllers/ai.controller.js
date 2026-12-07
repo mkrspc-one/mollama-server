@@ -137,6 +137,121 @@ export const modelFamily = (name) => String(name).toLowerCase().split('/').pop()
     .replace(/[-_.]?\d+(\.\d+)?x?\d*(\.\d+)?b\b/g, '')
     .replace(/[^a-z0-9]/g, '');
 const sameSize = (a, b) => a > 0 && b > 0 && Math.abs(a - b) <= Math.max(a, b) / 8;
+
+// Stage 6B's scores: model-scores.json, written by D:\projects\model-trial\model-scores.mjs from every round's results
+// and committed like skill-index.bin. Each model has a score from 0 to 100 for each kind of work; a model not in it is
+// estimated from its family and size by the script's own rule (`estimateScore`) and marked estimated.
+export const MODEL_SCORES_FILE = path.join(import.meta.dirname, '..', 'instructions', 'model-scores.json');
+// low: a step's model under this for its work is warned of; better: how much higher another model must be to be named;
+// table: the most characters the master's table takes; each: models a kind lists.
+export const SCORE_RULES = { low: 50, better: 15, table: 1200, each: 4, smaller: 5 };
+const SCORE_WORDS = { skills: 'using skills', functions: 'calling functions', instructions: 'following instructions', people: 'answering different people', explaining: 'explaining with drawings', honesty: 'honesty', builds: 'building figures and 3D models', planning: 'planning', reviewing: 'reviewing' };
+let scoresRead = null;
+export const setModelScores = (file) => { scoresRead = file || null; };
+const scoresFile = () => {
+    if (scoresRead) return scoresRead;
+    try {
+        scoresRead = JSON.parse(fs.readFileSync(MODEL_SCORES_FILE, 'utf8'));
+    } catch {
+        scoresRead = { kinds: {}, models: {}, estimated: {}, billions: {} };
+    }
+    return scoresRead;
+};
+const scoreKey = (name) => String(name || '').trim().toLowerCase().replace(/:latest$/, '');
+const scoreSize = (name, file) => file.billions?.[name] ?? (Number(name.match(/(?:^|[:\-_])e?(\d+(?:\.\d+)?)b\b/)?.[1]) || null);
+export const estimateScore = (name, parameters = 0) => {
+    const file = scoresFile();
+    const family = modelFamily(name);
+    const size = scoreSize(name, file) || (parameters > 0 ? Math.round((parameters / 1e9) * 10) / 10 : null);
+    const list = Object.entries(file.models || {}).filter(([, one]) => one.measured);
+    const lineOf = (text) => text.match(/^[a-z]+/)?.[0] || text;
+    const pools = [
+        ['near', list.filter(([, one]) => one.family === family)],
+        ['line', list.filter(([, one]) => lineOf(one.family) === lineOf(family))],
+        ['size', size ? list.filter(([, one]) => one.billions && one.billions >= size / 2 && one.billions <= size * 2) : []],
+        ['any', list]
+    ];
+    const [how, from] = pools.find(([, pool]) => pool.length) || ['any', []];
+    const weight = (one) => (size && one.billions ? 1 / (1 + Math.abs(Math.log2(size / one.billions))) : 1);
+    const kinds = {};
+    for (const kind of Object.keys(file.kinds || {})) {
+        const known = from.filter(([, one]) => Number.isFinite(one.kinds?.[kind]?.score) && !one.kinds[kind].estimated);
+        if (!known.length) continue;
+        const total = known.reduce((sum, [, one]) => sum + weight(one), 0);
+        const smallest = Math.min(...known.map(([, one]) => one.billions || Infinity));
+        const less = size && Number.isFinite(smallest) && size < smallest ? SCORE_RULES.smaller * Math.log2(smallest / size) : 0;
+        kinds[kind] = { score: Math.max(0, Math.round(known.reduce((sum, [, one]) => sum + weight(one) * one.kinds[kind].score, 0) / total - less)) };
+    }
+    return { family, billions: size, estimated: true, how, from: from.map(([key]) => key), kinds };
+};
+// One model's scores: measured, estimated in the file, or estimated now.
+export const modelScore = (name, parameters = 0) => {
+    const file = scoresFile();
+    const key = scoreKey(name);
+    if (!key) return null;
+    const found = file.models?.[key] ? { ...file.models[key], estimated: false } : file.estimated?.[key] || estimateScore(key, parameters);
+    // A measured model lacking a kind gets that kind estimated, marked so.
+    if (!found.estimated) {
+        const guess = estimateScore(key, parameters).kinds;
+        found.kinds = { ...Object.fromEntries(Object.entries(guess).map(([kind, one]) => [kind, { ...one, estimated: true }])), ...found.kinds };
+    }
+    return Object.keys(found.kinds || {}).length ? { name: key, ...found } : null;
+};
+// What the Models page shows: the overall score and each kind's, with whether it was measured and when.
+export const shortScores = (name, parameters = 0) => {
+    const found = modelScore(name, parameters);
+    if (!found) return null;
+    const kinds = Object.fromEntries(Object.entries(found.kinds).map(([kind, one]) => [kind, one.score]));
+    const dates = Object.values(found.kinds).map((one) => one.date).filter(Boolean).sort();
+    const overall = found.overall ?? (Object.values(kinds).length ? Math.round(Object.values(kinds).reduce((sum, one) => sum + one, 0) / Object.values(kinds).length) : null);
+    const guessed = found.estimated ? [] : Object.entries(found.kinds).filter(([, one]) => one.estimated).map(([kind]) => kind);
+    return { overall, estimated: Boolean(found.estimated), from: found.estimated ? found.from || [] : [], kinds, guessed, date: dates.at(-1) || null, rounds: found.rounds || [] };
+};
+// The table the Arena's master and managers are given: only the models named, best first for each kind of work,
+// within SCORE_RULES.table characters. Empty with fewer than two models, since there is nothing to choose.
+export const scoresTable = (names, budget = SCORE_RULES.table) => {
+    const models = [...new Set((names || []).map(scoreKey).filter(Boolean))];
+    if (models.length < 2) return '';
+    const scored = models.map((name) => [name, modelScore(name)]).filter(([, one]) => one);
+    let text = 'MODEL SCORES of these models, from Mollama\'s own benchmarks (0 to 100, best first; ~ means estimated from its family and size). For each step, prefer the model that scores best for its kind of work, among those that fit and are free:';
+    for (const kind of Object.keys(SCORE_WORDS)) {
+        const ranked = scored.filter(([, one]) => Number.isFinite(one.kinds[kind]?.score)).sort(([, a], [, b]) => b.kinds[kind].score - a.kinds[kind].score).slice(0, SCORE_RULES.each);
+        if (ranked.length < 2) continue;
+        const line = `\n- ${SCORE_WORDS[kind]}: ${ranked.map(([name, one]) => `${name} ${one.estimated || one.kinds[kind].estimated ? '~' : ''}${one.kinds[kind].score}`).join(', ')}`;
+        if (text.length + line.length > budget) break;
+        text += line;
+    }
+    return text.includes('\n') ? text : '';
+};
+// The kinds of work a step does: reviewing for a reviewer or manager, building for a figure or CAD skill, using skills
+// for any other skill, and calling functions when it has tools or may act.
+const BUILD_SKILLS = /hairline|anatomy|cadsmith|algorithmic|explainer/i;
+export const stepKinds = (step) => {
+    if (['reviewer', 'manager'].includes(step.acts)) return ['reviewing'];
+    const kinds = [];
+    if ((step.skills || []).some((skill) => BUILD_SKILLS.test(skill))) kinds.push('builds');
+    if ((step.skills || []).some((skill) => !BUILD_SKILLS.test(skill))) kinds.push('skills');
+    if ((step.tools || []).length || (step.permissions || []).includes('act')) kinds.push('functions');
+    return kinds;
+};
+// The plan checker's warnings (they never stop a run): a step whose model scores low for its work, naming a model in
+// reach that scores clearly better.
+export const arenaScoreWarnings = (steps, others = []) => {
+    const warnings = {};
+    const reach = [...new Set([...steps.map((step) => step.model), ...others].map(scoreKey).filter(Boolean))];
+    for (const step of steps) {
+        if (!step.model || ['checkpoint', 'program'].includes(step.acts)) continue;
+        const mine = modelScore(step.model);
+        for (const kind of stepKinds(step)) {
+            const score = mine?.kinds[kind];
+            if (!score || score.score >= SCORE_RULES.low) continue;
+            const guessed = mine.estimated || score.estimated;
+            const best = reach.filter((name) => name !== scoreKey(step.model)).map((name) => [name, modelScore(name)?.kinds[kind]?.score]).filter(([, value]) => Number.isFinite(value)).sort(([, a], [, b]) => b - a)[0];
+            (warnings[step.id] ||= []).push(`${step.model} scores ${score.score} of 100 for ${SCORE_WORDS[kind]}${guessed ? ' (estimated)' : ''} in Mollama's benchmarks.${best && best[1] >= score.score + SCORE_RULES.better ? ` ${best[0]} scores ${best[1]}.` : ' None of your other models scores clearly better.'}`);
+        }
+    }
+    return warnings;
+};
 // Merges Hugging Face's entries into the library's: a model in both keeps the library's entry and gains its most
 // downloaded Hugging Face copy (`hub`); one only on Hugging Face stays once, by its most downloaded copy.
 const mergeSources = (library, hub) => {
@@ -11734,7 +11849,14 @@ export const listTrainable = asyncHandler(async (req, res) => {
         }
         return { ...about, parameters, source: origin.source, licence: origin.licence, ...(origin.part ? { part: origin.part } : {}), ...(origin.made ? { made: true } : {}), needs: fit.needs, state: fit.fits ? 'ready' : fit.lacks, reason: fit.reason, ...(fit.lacks === 'card' ? { cardMb: fit.needs.gpuMb } : {}) };
     }));
-    res.status(200).json({ success: true, computer: { id: device.id, name: device.name, ready: place.ready, reason: place.reason, gpuMb: place.gpuMb || 0, memoryMb: place.memoryMb }, models });
+    res.status(200).json({ success: true, computer: { id: device.id, name: device.name, ready: place.ready, reason: place.reason, gpuMb: place.gpuMb || 0, memoryMb: place.memoryMb }, models: models.map((model) => ({ ...model, scores: model.state === 'other' ? null : shortScores(model.name, model.parameters) })) });
+});
+
+// Stage 6B's scores for the models named, the table the Arena's master is given, and the plan checker's warnings.
+export const getModelScores = asyncHandler(async (req, res) => {
+    const models = [...new Set(req.body.models || [])];
+    const steps = (req.body.steps || []).map((step) => ({ id: step.id, model: step.model || '', acts: step.acts || 'worker', skills: step.skills || [], tools: step.tools || [], permissions: step.permissions || [] }));
+    res.status(200).json({ success: true, scores: Object.fromEntries(models.map((name) => [name, shortScores(name)])), table: scoresTable(models), warnings: arenaScoreWarnings(steps, models) });
 });
 
 // What a run would be with the settings as they stand: every value, the number of changes to the adapter, whether it
@@ -13146,6 +13268,8 @@ const arenaReplan = (live, change, who) => {
 const arenaRunReview = async (live, key, steps, beside = false) => {
     const reviewer = key === 'master' ? null : arenaStep(live, key);
     const spec = { ...(reviewer ? arenaStepSpec(live, reviewer, ARENA_REVIEW_RULES) : arenaMasterSpec(live)), beside };
+    // The master and a group's manager judge with the scores of the plan's models beside them.
+    if (!reviewer || reviewer.acts === 'manager') spec.instructions = [spec.instructions, scoresTable(live.run.steps.map((step) => step.model))].filter(Boolean).join('\n\n');
     const who = reviewer ? reviewer.name : 'the master';
     steps.forEach((step) => { step.state = 'reviewing'; });
     if (reviewer) reviewer.state = 'reviewing';
