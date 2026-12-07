@@ -3446,6 +3446,28 @@ export const dropScripts = (text, steps, asked = '') => {
     const tidy = shown > 0 && after.length >= 40 ? kept.slice(shown) : kept;
     return tidy.replace(/\n{3,}/g, '\n\n').trim();
 };
+// Sentences about the work behind a reply (skills, tools and functions, holding on, an apology for an earlier step) are
+// taken out of a finished reply: the person asked for an answer, not for how it was made (r8: "I'm sorry for the
+// confusion earlier. Let me check using the Drug Interaction Checker skill. Please hold on"). A request that itself
+// speaks of skills, tools or functions keeps them, and code blocks are left alone.
+const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up)\b)/i;
+const NAMED_SKILL = /\b(?:the|my|this|our|a|an) [A-Z][\w-]+(?: [A-Z][\w-]+){0,4} skill\b/;
+export const dropWorkTalk = (text, asked = '') => {
+    const source = String(text ?? '');
+    if (/\b(?:skills?|tools?|functions?|instructions)\b/i.test(String(asked))) return source;
+    const parts = source.split(/(```[\s\S]*?(?:```|$))/);
+    const cleaned = parts.map((part, at) => {
+        if (at % 2 === 1) return part;
+        return part.split('\n').map((line) => {
+            if (!line.trim() || /^\s*(?:[-*•|#>]|\d+[.)])/.test(line)) return line;
+            const sentences = line.match(/[^.!?]+(?:[.!?]+["')\]]*\s*|$)/g) || [line];
+            const kept = sentences.filter((sentence) => !WORK_TALK.test(sentence.trim()) && !NAMED_SKILL.test(sentence));
+            return kept.join('').trimEnd();
+        }).join('\n');
+    }).join('');
+    const tidy = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+    return tidy.length >= Math.min(40, source.trim().length) ? tidy : source;
+};
 export const scriptAsBuild = (text, tools) => {
     const source = String(text ?? '');
     const known = new Set((tools || []).map((tool) => tool.function.name));
@@ -6132,6 +6154,8 @@ export const slipFixes = (code, errors) => {
         const fixed = String(code).replace(new RegExp(attribute ? `\\.${named[1]}\\b` : `(?<![.\\w])${named[1]}\\b`, 'g'), attribute ? `.${named[2]}` : named[2]);
         if (fixed !== code) return { code: fixed, fix: `${named[1]} → ${named[2]}` };
     }
+    const maths = text.match(/NameError: name '(cos|sin|tan|pi|radians|degrees|sqrt|atan|atan2|acos|asin|ceil|floor|hypot)' is not defined/);
+    if (maths && !/^\s*(?:from math import|import math)\b/m.test(String(code))) return { code: `from math import *\n${code}`, fix: `added "from math import *" (${maths[1]} was not defined)` };
     const keyword = text.match(/\b(extrude|fillet|chamfer|offset) doesn't accept (?:int|float), did you intend <keyword>=/);
     const word = keyword && SLIP_KEYWORDS[keyword[1]];
     if (word) {
@@ -9536,6 +9560,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const failures = new Map();
         const copyWarned = new Set();
         const mends = new Map();
+        let buildPushes = 0;
         // The last build or change of a figure in this reply: whether it failed, and its plan's fault, for buildClaim.
         let lastBuild = null;
         // An earlier version of a program is no use once a later one has been sent: the last one stays as it was.
@@ -9992,6 +10017,29 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         : 'That figure is live, and you cannot look anything up here. Say plainly that you cannot check it and give no figure; say where the person can find it. Do not mention this note.' });
                     continue;
                 }
+                // A build skill is on and the request asks for something made, but the reply ends with nothing built: it never
+                // tried ("I don't have the tools", r8) or stopped at a failed build. Sent back, up to three times a reply.
+                if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 3 && !corrected && !buildClaim(said, lastBuild)) {
+                    const builder = skillsOf(chat).find(isBuildSkill);
+                    const buildFn = builder ? (SKILL_FUNCTIONS[builder.id] || []).map((entry) => entry.name).find((one) => FIRST_BUILDS.has(one)) : null;
+                    const tried = reply.steps.filter((step) => BUILD_STEP.test(String(step.tool || '')));
+                    const outOfTries = [...mends.values()].some((mend) => mend.stopped);
+                    const wanted = /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? ''));
+                    const push = !buildFn || !wanted || outOfTries ? null
+                        : tried.length === 0 ? `You can make this here: the ${builder.name} skill is on and its function ${buildFn} builds it and shows it in the chat. Do not send the user to other software. Open the skill with open_skill if you have not, then call ${buildFn} with your whole script. Do not mention this note.`
+                            : tried.at(-1).failed ? `Your build failed, so nothing is shown yet, and you stopped. Do not answer yet: mend the script (the error and its lines are above) or call ${buildFn} again with the whole script, until it builds. Do not mention this note.` : null;
+                    if (push) {
+                        buildPushes += 1;
+                        correcting = true;
+                        reply.content = reply.content.slice(0, reply.content.length - said.length);
+                        reply.steps.push({ tool: REPLY_STEP, input: tried.length === 0 ? 'Did not build what was asked' : 'Stopped at a failed build', failed: null });
+                        write({ type: 'replace', text: reply.content });
+                        write({ type: 'tool', tool: REPLY_STEP, input: tried.length === 0 ? 'Did not build what was asked' : 'Stopped at a failed build' });
+                        write({ type: 'note', text: 'Asking it to build it…' });
+                        messages.push({ role: 'assistant', content: said }, { role: 'user', content: push });
+                        continue;
+                    }
+                }
                 // Round 4's four faults, each sent back once: words copied from what the model was told, questions in place
                 // of the work, brackets left to fill in, a named work or order described with nothing read. Not in the
                 // Arena's and the Lab's own chats, whose replies are work for the app (lessons are questions).
@@ -10253,6 +10301,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
     // A reply stopped or ended by an error is kept exactly as far as it got. An Arena reply is work handed on, whose
     // last line ("If you have any questions, contact us", the one-line assumption a step is asked for) is part of it.
     if (!chat.arena) reply.content = dropScripts(reply.content, reply.steps, [...chat.messages].reverse().find((one) => one.role === 'user')?.content);
+    if (!chat.arena && !reply.stopped && !reply.errorCode) reply.content = dropWorkTalk(reply.content, requestOf(chat));
     if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode && !chat.arena) reply.content = trimTail(tidyShort(reply.content));
     // A reply that wrote nothing at all says so, rather than leaving no message behind.
     if (blankText(reply.content) && !reply.errorCode && !reply.stopped && reply.stats?.requests) {
