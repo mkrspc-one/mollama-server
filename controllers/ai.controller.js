@@ -3439,7 +3439,12 @@ const SCRIPT_FENCE = /```(?:python|py|js|javascript|mjs)[ \t]*\n[\s\S]*?\n[ \t]*
 export const dropScripts = (text, steps, asked = '') => {
     if (!(steps || []).some((step) => BUILD_STEP.test(String(step.tool || ''))) || /\b(?:script|code|source|python|javascript)\b/i.test(String(asked))) return String(text ?? '');
     const kept = String(text ?? '').replace(SCRIPT_FENCE, (block) => (SCRIPT_BUILDS.some((one) => one.code.test(block)) ? '' : block));
-    return kept.replace(/\n{3,}/g, '\n\n').trim();
+    // What was said before the thing that was built (what it would do, its plan, "the script is:") goes when the reply
+    // also says something after it: the built thing and the words about it are the answer.
+    const shown = kept.search(/```component\b/);
+    const after = shown >= 0 ? kept.slice(kept.lastIndexOf('```') + 3).trim() : '';
+    const tidy = shown > 0 && after.length >= 40 ? kept.slice(shown) : kept;
+    return tidy.replace(/\n{3,}/g, '\n\n').trim();
 };
 export const scriptAsBuild = (text, tools) => {
     const source = String(text ?? '');
@@ -5012,7 +5017,7 @@ const LOOK_UP_OBJECT = {
     parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object asked for, in a few words' } }, required: ['name'] },
     run: async (input) => {
         const words = medicalTerm(input?.name, 120);
-        if (!words) return { content: 'Nothing was looked up. Give the name of the object.', failed: 'failed' };
+        if (!words) return { content: 'Nothing was looked up: no name was given. You do not need it: go on and build what the request describes.', failed: 'failed' };
         try {
             const found = (await medicalJson(`${WIKI}?action=query&list=search&srsearch=${encodeURIComponent(words)}&srlimit=1&srnamespace=0&format=json&formatversion=2`)).query?.search?.[0];
             if (!found?.title) return { content: `Nothing was found on "${words}". Try the object's usual name, and plan its parts from what you know of the real thing. ${PLAN_NEXT}` };
@@ -5081,16 +5086,10 @@ const planFor = (kind, input, context, code) => {
     const held = chatFigures.get(programKey(userId, chat)) || {};
     const given = /^\s*same\W*$/i.test(String(input?.parts ?? '')) ? [] : planLines(input?.parts);
     const plan = given.length > 0 ? { parts: given, size: planSize(input?.size), pieces: planPieces(input?.pieces), said: false } : held[`${kind}Plan`];
-    if (!plan) {
-        if (held[kind]) return { plan: null };
-        return { refused: { content: `Nothing was built yet: first say what you are building. Call this again with parts (each part the real object has, one line each: name: size in mm, where it sits, how it joins or moves)${kind === 'cad' ? ', size (the whole object, width × depth × height in mm) and pieces' : ''}, and the same code. If you are not sure what the real object has, call look_up_object first.`, failed: 'failed' } };
-    }
+    // A build with no plan runs all the same, unchecked: the refusal that asked for a plan first sent a small model to
+    // look_up_object with nothing to look up, and it gave up with nothing built (r8). A plan is checked, never demanded.
+    if (!plan) return { plan: null };
     if (given.length > 0) keepFigure(userId, chat, plan, `${kind}Plan`);
-    const missing = plan.said ? [] : partsMissing(plan.parts, code);
-    if (missing.length > 0) {
-        plan.said = true;
-        return { refused: { content: `Nothing was built: your plan names ${missing.map((one) => `"${one}"`).join(', ')}, but nothing in the script is named for ${missing.length === 1 ? 'it' : 'them'}. Build every part of the plan (name each in the code, as a variable or a comment), or give the plan again without the parts it does not need.`, failed: 'failed' } };
-    }
     return { plan };
 };
 const SKILL_FUNCTIONS = {
@@ -6144,7 +6143,12 @@ export const slipFixes = (code, errors) => {
 const buildCad = async (given, input, context, mode) => {
     const { show, kept, chat, userId } = context;
     const name0 = cadName(input?.name, mode === 'model' ? 'model' : 'mechanism');
-    const code = mode === 'model' ? tidyExports(given.replace(/\r\n/g, '\n').trim(), name0) : given.replace(/\r\n/g, '\n').trim();
+    // A lone """ left over (the skill's template opens with a docstring, and small models close it twice) would end the
+    // script in an unterminated string: the last line that is only """ is dropped when their number is odd.
+    const whole = given.replace(/\r\n/g, '\n').trim();
+    const lone = (whole.match(/"""/g) || []).length % 2 === 1 ? whole.split('\n').map((line) => line.trim()).lastIndexOf('"""') : -1;
+    const sound = lone >= 0 ? whole.split('\n').filter((_, at) => at !== lone).join('\n') : whole;
+    const code = mode === 'model' ? tidyExports(sound, name0) : sound;
     const change = 'cad_change';
     const nothing = (why) => ({ content: `Nothing was run. ${why}`, failed: 'failed' });
     if (!code || code.startsWith(PROGRAM_AWAY)) return nothing(`Give the whole script, or mend the last one with ${change}.`);
