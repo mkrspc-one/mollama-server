@@ -3665,11 +3665,22 @@ const modelFacts = async (ollama, name) => {
     const room = contextLength(shown) || 4096;
     const untold = listed.includes('completion') && !listed.includes('tools') && !listed.includes('embedding') && room >= wordRoom;
     const wordy = listed.includes('tools') && !shown?.renderer && template.length > 60 && /\{\{|\{%/.test(template) && !/\btools\b/i.test(template);
-    return { contextLength: room, capabilities: untold ? [...listed, 'tools'] : listed, wordy: wordy || untold, online: Object.keys(shown?.model_info || {}).some((key) => key.startsWith('cloud.')) };
+    // What a thousand tokens of conversation take of memory: Ollama keeps it at 16 bits, twice conversationMb's measure.
+    const per = conversationMb(shown?.model_info, 1000);
+    return { contextLength: room, capabilities: untold ? [...listed, 'tools'] : listed, wordy: wordy || untold, online: Object.keys(shown?.model_info || {}).some((key) => key.startsWith('cloud.')), roomMbPer1k: per ? per * 2 : null };
 };
 
 // How much a model may be given to read. A model on a computer is held to a limit that protects the computer's memory;
 // an online model reads as much as its service says it can.
+// The most a model can be given to read and still sit wholly on its computer's graphics card: the largest step whose
+// conversation fits beside the model's own file, less the headroom kept free. Past it Ollama puts part of the model on
+// the processor and it writes several times slower (measured: Qwen 3 8B on an 8 GB card, 5 tokens a second at 32k).
+// Null when the sizes are not known or the model does not fit the card even at the smallest step.
+export const cardContext = (sizeMb, roomMbPer1k, gpuMemoryMb, steps = CONTEXT_STEPS) => {
+    if (!(sizeMb > 0) || !(roomMbPer1k > 0) || !(gpuMemoryMb > 0)) return null;
+    const usable = gpuMemoryMb - GPU_HEADROOM_MB;
+    return [...steps].reverse().find((step) => sizeMb + (roomMbPer1k * step) / 1000 <= usable) || null;
+};
 const capacityFor = (chat, facts) => {
     const chosen = Number(chat.options?.num_ctx) || 0;
     if (chosen > 0) return Math.min(chosen, facts.contextLength);
@@ -3808,7 +3819,7 @@ const skillSetup = (skill) => {
 // small models handed them back renamed (a seesaw that was the spring button). What a model reads is how a script is
 // written (the script shape, the techniques), never a finished thing. The files stay in the library for the checks.
 const HIDDEN_EXAMPLES = {
-    'hairline-hairline-create': /^examples\/(?!README\.md$|script-shape\.js$)/,
+    'hairline-hairline-create': /^examples\/(?!README\.md$|RECIPES\.md$|script-shape\.js$)/,
     'cadsmith-make-model': /^examples\/(?!techniques\/|SIZES\.md$)/
 };
 export const DEFAULT_LIBRARY_SKILLS = { 'richmd-rich-md-first': 'tools', 'explainer-visual-explainer': 'tools' };
@@ -3928,8 +3939,8 @@ const SKILL_STEP = 'Skill';
 // The page a skill says to read before anything is built with it, given with the skill when it fits: a small model opens
 // the skill and goes straight to building. One too long for the room is named instead.
 const FIRST_PAGES = {
-    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/README.md' }, { file: 'examples/script-shape.js' }],
-    'cadsmith-make-model': [{ file: 'references/build123d-guide.md' }, { file: 'examples/techniques/README.md' }],
+    'hairline-hairline-create': [{ file: 'kernel.js', until: 'var HL' }, { file: 'examples/script-shape.js' }, { file: 'examples/RECIPES.md' }, { file: 'examples/README.md' }],
+    'cadsmith-make-model': [{ file: 'examples/techniques/CALLS.md' }, { file: 'references/build123d-guide.md' }, { file: 'examples/techniques/README.md' }],
     'cadsmith-make-mechanism': [{ file: 'references/mech-api.md' }],
     'anatomy-anatomy': [{ file: 'examples/dial-indicator/build.mjs' }]
 };
@@ -6244,7 +6255,7 @@ export const cadQueryIn = (code) => {
         '    with Locations((10, 0, 0)):',
         '        Hole(radius=2)',
         'result = part.part',
-        'Parts are joined with +, cut with -, and moved with Pos(x, y, z) * shape. Write the whole script again this way and call cad_build.'
+        'Parts are joined with +, cut with -, and moved with Pos(x, y, z) * shape. Write the whole script again this way and call cad_build. Every call build123d has is in examples/techniques/CALLS.md.'
     ].join('\n');
 };
 const buildCad = async (given, input, context, mode) => {
@@ -7282,7 +7293,7 @@ const familyName = (model) => String(model ?? '').toLowerCase().replace(/^.*\//,
 export const thinkFor = (model, chosen, { plain = false, building = false } = {}) => {
     if (typeof chosen === 'boolean') return chosen;
     const base = familyName(model);
-    if (building) return GPT_OSS.test(base) ? 'high' : true;
+    if (building) return GPT_OSS.test(base) ? 'low' : true;
     if (plain) return GPT_OSS.test(base) ? 'low' : QWEN3.test(base) ? false : true;
     return true;
 };
@@ -9536,6 +9547,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const chatTools = chat.skillsOnly ? everyTool.filter((tool) => SKILL_ONLY_TOOLS.has(tool.fn) || ownFunctions.has(tool.fn))
             : plainRoute ? everyTool.filter((tool) => !PLAIN_DROP.has(tool.fn) && !ownFunctions.has(tool.fn) && (!PLAIN_NEEDS[tool.fn] || PLAIN_NEEDS[tool.fn].test(requestOf(chat)))) : everyTool;
         const capacity = capacityFor(chat, facts);
+        const onCard = facts.online || pooled || Number(chat.options?.num_ctx) > 0 || !['companion', 'local'].includes(currentTarget().kind) ? null
+            : await (async () => {
+                const gpuMemoryMb = effectiveHardware(await getCurrentDevice())?.gpuMemoryMb;
+                const sizeMb = ((await ollama.list()).models.find((entry) => entry.name === chat.model)?.size || 0) / MB;
+                return cardContext(sizeMb, facts.roomMbPer1k, gpuMemoryMb);
+            })().catch(() => null);
         // What is offered now: everything, or with little room only what belongs to the skills opened so far. A
         // function that is not offered yet still runs if it is called.
         const owners = light ? skillOwners(chat, withFiles) : new Map();
@@ -9575,7 +9592,13 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const reserveFor = (tools) => (tools.some((tool) => tool.fn === 'run_program' || (light && FIGURE_CALLS.has(tool.fn))) ? Math.max(REPLY_RESERVE * 2, Math.min(PROGRAM_ROOM, Math.floor(capacity / 4))) : REPLY_RESERVE * 2);
         const sizeFor = (list, extra = 0) => {
             const fitted = CONTEXT_STEPS.find((step) => step >= promptTokens(list) + REPLY_RESERVE + extra) || capacity;
-            return Number(chat.options?.num_ctx) > 0 ? capacity : Math.min(capacity, searching ? Math.max(fitted, SEARCH_CONTEXT) : fitted);
+            if (Number(chat.options?.num_ctx) > 0) return capacity;
+            const sized = Math.min(capacity, searching ? Math.max(fitted, SEARCH_CONTEXT) : fitted);
+            // Room kept ahead (for a program, for search) never pushes the model off its card: only what is really
+            // sent does.
+            if (!onCard || sized <= onCard) return sized;
+            const needed = CONTEXT_STEPS.find((step) => step >= promptTokens(list) + REPLY_RESERVE) || capacity;
+            return Math.min(capacity, Math.max(onCard, needed));
         };
         // Room is kept for the largest skill that may be opened, so opening one never overflows what the model can read.
         // A function may put something into the reply itself, such as a page it built for the person to see.

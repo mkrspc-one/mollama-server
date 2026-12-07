@@ -1,6 +1,6 @@
 # How a figure script is written
 
-There are no figures here to start from. `script-shape.js` shows the sections every script has, in order, drawn with one plain slab that is not a figure of anything. Your figure has the same sections with your object's parts in them.
+There are no figures here to start from. `RECIPES.md` has the working piece for each kind of part (one that stays, lifts, slides, tilts, spins; the loop; the pointer and a click). `script-shape.js` shows the sections every script has, in order, drawn with one plain slab that is not a figure of anything. Your figure has the same sections with your object's parts in them.
 
 Before you write:
 

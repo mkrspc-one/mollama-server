@@ -320,3 +320,5 @@ https://github.com/JuliusBrussee/caveman
 1 skills, in `caveman`. Licence: Apache License 2.0. Written by Julius Brussee; "Caveman" and its logo are his trademarks.
 
 Caveman is `skills/caveman/SKILL.md`, copied unchanged at commit e74a11ccdb38. It has no files of its own.
+
+Added by Mollama on 2026-12-07, beside the files above and not part of the original projects: `cadsmith/cadsmith-make-model/examples/techniques/` (short build123d scripts, one technique each, and `CALLS.md`, the library's calls read from build123d 0.12 itself), and in `hairline/hairline-hairline-create/examples/`: `script-shape.js` (the sections of a figure script) and `RECIPES.md` (the working piece for each kind of part).
