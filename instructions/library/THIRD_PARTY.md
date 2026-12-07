@@ -2,7 +2,7 @@
 
 The skills in the `library` folder are taken from the projects below. Each skill file names its project in its `source` line and its licence in its `licence` line.
 
-What Mollama changes: the header of each file is rewritten to a short form (name, description, source, licence, and what the skill needs), and when a skill is sent to a model a line naming the skill is put before it. The body of each skill is unchanged. A skill's own files (its reference pages, examples, templates and scripts) sit unchanged in a folder named after the skill, beside its page, text files only, as each project's section below says. Mollama serves them for a model to read and runs none of them.
+What Mollama changes: the header of each file is rewritten to a short form (name, description, source, licence, and what the skill needs), and when a skill is sent to a model a line naming the skill is put before it. The body of each skill is unchanged. For six skills (CadSmith Make Model, Edit Model and Make Mechanism, Hairline Create, Anatomy and Visual Explainer) a short block headed IN THIS CHAT is added after the skill's text when it is sent, saying what happens in Mollama in place of each step that cannot run here (`HERE_NOTES` in `server/controllers/ai.controller.js`): notes added after, text unchanged. A skill's own files (its reference pages, examples, templates and scripts) sit unchanged in a folder named after the skill, beside its page, text files only, as each project's section below says. Mollama serves them for a model to read and runs none of them.
 
 ## anthropics/skills
 
