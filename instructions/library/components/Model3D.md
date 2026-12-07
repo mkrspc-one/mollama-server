@@ -14,7 +14,7 @@ Written as `<Model3D src="https://..." />` for a file, or as `<Model3D format="o
 
 A glb or gltf file keeps its own colours and materials. An obj, stl or ply file is drawn in one plain colour. In obj, stl, ply, 3mf and 3ds files the Z axis is up.
 
-The user can drag to turn the shape, scroll to zoom, click the small cube at the top right to look from a face or corner, and open the tools button at the bottom right for zoom, reset, auto-rotate, wireframe, grid, shadows, full screen and fixed views (front, back, left, right, top, bottom). A shape you wrote yourself also gets Download and "Save to my files".
+The user can drag to move the shape, drag with the wheel button or the right button to turn it, scroll to zoom, click the small cube at the top right to look from a face or corner, and open the tools button at the bottom right for zoom, reset, auto-rotate, wireframe, grid, shadows, full screen and fixed views (front, back, left, right, top, bottom). A shape you wrote yourself also gets Download and "Save to my files".
 
 **Your own shape as OBJ.** One statement on each line. Z is up.
 - `v x y z` is a corner. Use all three so the shape has depth. Three more numbers from 0 to 1 give that corner a colour: `v 0 0 0 1 0 0` is red.
