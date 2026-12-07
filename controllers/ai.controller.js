@@ -4384,12 +4384,14 @@ const CAD_CHANGE = {
     doing: 'Mending the model…',
     ready: () => sandboxReady(),
     description: 'Changes the last script given to cad_build or mech_run in this chat, then runs, measures and shows it as they do. Use it to mend or alter a model instead of sending the whole script again: give only the pieces that change.',
-    parameters: { type: 'object', properties: { change: CHANGES, add: PART_ADD, unfinished: PART_UNFINISHED, show: { type: 'string', description: 'Lines of the script to read, such as 40-80. Nothing is run.' }, params: { type: 'string', description: 'For a mechanism: parameters to try without editing, such as crank=35' } } },
+    parameters: { type: 'object', properties: { change: CHANGES, add: PART_ADD, unfinished: PART_UNFINISHED, show: { type: 'string', description: 'Lines of the script to read, such as 40-80. Nothing is run.' }, params: { type: 'string', description: 'For a mechanism: parameters to try without editing, such as crank=35' }, parts: { type: 'string', description: 'Only to correct the plan: the parts as they should be' }, size: { type: 'string', description: 'Only to correct the plan: the overall size as it should be, width × depth × height in mm' }, pieces: { type: 'integer', description: 'Only to correct the plan: how many separate pieces it should be' } } },
     run: async (input, context) => {
-        const held = chatFigures.get(programKey(context.userId, context.chat))?.cad;
+        const figures = chatFigures.get(programKey(context.userId, context.chat));
+        const held = figures?.cad;
         if (!held) return { content: 'There is no script in this chat to change. Build one with cad_build or mech_run.', failed: 'failed' };
         if (String(input?.show ?? '').trim()) return { content: shownLines(held.code, input.show) };
-        const edited = editHeld(held.code, input, Boolean(String(input?.params ?? '').trim()));
+        const replanned = held.mode === 'model' && figures.cadPlan ? replan(figures.cadPlan, input) : false;
+        const edited = editHeld(held.code, input, replanned || Boolean(String(input?.params ?? '').trim()));
         if (edited.problem) return { content: `Nothing was changed or run. ${edited.problem}`, failed: 'failed' };
         const broke = input?.unfinished !== true && !indentFault(held.code) && indentFault(edited.code);
         if (broke) {
@@ -4409,6 +4411,16 @@ const CAD_EXPORT = {
     description: 'Does what the CadSmith export pipeline does for a model built in this chat, without Blender: turns output/<name>.stl, or its .step, into another kind of file and offers it to the user to save. A glb or gltf file is turned so that Y is up, as those files expect.',
     parameters: { type: 'object', properties: { name: CAD_NAME, format: { type: 'string', enum: ['stl', 'obj', 'glb', 'ply', '3mf', 'off'], description: 'The kind of file wanted' }, save_to: CAD_SAVE }, required: ['name', 'format'] },
     run: async (input, context) => exportCad(input, context)
+};
+// A corrected plan given to cad_change takes the place of the old one where it is given.
+export const replan = (plan, input) => {
+    const parts = planLines(input?.parts);
+    const size = planSize(input?.size);
+    const pieces = planPieces(input?.pieces);
+    if (parts.length > 0 && !/^\s*same\W*$/i.test(String(input.parts))) Object.assign(plan, { parts, said: true });
+    if (size) plan.size = size;
+    if (pieces) plan.pieces = pieces;
+    return parts.length > 0 || Boolean(size) || Boolean(pieces);
 };
 const keepPart = (kind, code, extra, { userId, chat }, change) => {
     const text = String(code ?? '').replace(/\r\n/g, '\n');
@@ -4753,6 +4765,22 @@ export const planSize = (text) => {
     const numbers = (String(text || '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter((one) => one > 0);
     return numbers.length >= 3 ? numbers.slice(0, 3) : null;
 };
+// The plan's pieces as the model wrote them: 3, "3" or "3 pieces". None given, none is checked.
+export const planPieces = (given) => {
+    const count = Number.parseInt(String(given ?? '').match(/\d+/)?.[0] ?? '', 10);
+    return count > 0 ? count : null;
+};
+// What the build's bodies say against the plan's pieces. A model may export each piece to a file of its own: the
+// bodies of every file but the main one then count too.
+export const piecesFault = (models, main, planned) => {
+    if (!planned || !main) return null;
+    const others = (models || []).filter((one) => one !== main && one.triangles > 0 && /\.stl$/i.test(one.file) && !/\.light\.stl$/i.test(one.file));
+    const apart = others.reduce((sum, one) => sum + one.bodies, 0);
+    if (main.bodies === planned || (others.length > 0 && apart === planned)) return null;
+    return `It is ${main.bodies === 1 ? 'one solid piece' : `${main.bodies} separate pieces`}, but the plan says ${planned === 1 ? 'one' : planned}: ${main.bodies > planned ? 'parts that should be joined do not touch, or touch only at an edge. Make each overlap the part it joins' : 'parts that should be apart are joined'}.`;
+};
+// Said after a size or pieces fault: the plan may be what is wrong.
+export const PLAN_MAY_BE_WRONG = 'If the model is right and the plan was wrong, send the corrected plan: call cad_change with size and pieces as they should be, and parts if they change. Nothing else needs to change.';
 export const sizeFault = (measured, planned) => {
     if (!planned || !Array.isArray(measured) || measured.length !== 3) return null;
     const have = [...measured].sort((a, b) => a - b);
@@ -4771,7 +4799,7 @@ const planFor = (kind, input, context, code) => {
     if (!buildPlans) return { plan: null };
     const held = chatFigures.get(programKey(userId, chat)) || {};
     const given = /^\s*same\W*$/i.test(String(input?.parts ?? '')) ? [] : planLines(input?.parts);
-    const plan = given.length > 0 ? { parts: given, size: planSize(input?.size), pieces: Number.isInteger(input?.pieces) && input.pieces > 0 ? input.pieces : 1, said: false } : held[`${kind}Plan`];
+    const plan = given.length > 0 ? { parts: given, size: planSize(input?.size), pieces: planPieces(input?.pieces), said: false } : held[`${kind}Plan`];
     if (!plan) {
         if (held[kind]) return { plan: null };
         return { refused: { content: `Nothing was built yet: first say what you are building. Call this again with parts (each part the real object has, one line each: name: size in mm, where it sits, how it joins or moves)${kind === 'cad' ? ', size (the whole object, width × depth × height in mm) and pieces' : ''}, and the same code. If you are not sure what the real object has, call look_up_object first.`, failed: 'failed' } };
@@ -5080,7 +5108,8 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
         kept?.set('unshown', broken ? { block: `_The figure “${name}” is not shown: it did not work when it was opened._`, key: showing } : { block, key: showing });
         // A figure still broken after three builds is not mended a fourth time: the model is sent back to a working
         // example, which a small model gets right far more often than it finds the one line that fails.
-        const restart = broken && before >= 2 ? ` This is build ${before + 1} that does not work. Stop mending it: open the closest figure in examples/README.md with open_skill_file, keep its whole structure, and change only the object and its words to fit the request; then build that.` : '';
+        const given = broken && before >= 2 ? exampleGiven(kept, chat) : null;
+        const restart = broken && before >= 2 ? ` This is build ${before + 1} that does not work. Stop mending it: ${given ? `start again from ${given}, which you were given above` : 'open the closest figure in examples/README.md with open_skill_file'}, keep its whole structure, and change only the object and its words to fit the request; then build that.` : '';
         return { content: `${[`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${restart}${kernelHelp(code)}${kernelIndex(kept)}`].join('\n')}${tookNote}`, failed: 'failed' };
     }
     kept?.delete('unshown');
@@ -5088,7 +5117,18 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
     const seen = ran ? 'It was opened in a browser, the pointer and the slider were moved, and it ran without errors.' : 'It was not opened in a browser here.';
     return { content: `${faults.length > 0
         ? [`Built hairline-${name}.html and showed it to the user in the chat, with ${faults.length} still to fix:`, ...faults, `Tell the user what is still wrong, or mend it with hairline_change. You cannot see the page from here.${kernelIndex(kept)}`].join('\n')
-        : `Built hairline-${name}.html and showed it to the user in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.`}${tookNote}` };
+        : `Built hairline-${name}.html and showed it to the user in the chat. validate: ok, the figure passes the static checks. ${seen} You cannot see the page from here, so the look has not been done.`}${tookNote}\n\n${HAIRLINE_GROUND}` };
+};
+// Nothing measures a figure against its plan: the reply says what the checks found and no more.
+export const HAIRLINE_GROUND = 'Tell the user what was built from these checks. Nothing measured it against your plan, so do not say it matches the plan or is correct.';
+// The Hairline example already given in this chat, by open_skill (READ BEFORE YOU BUILD) or open_skill_file.
+export const exampleGiven = (kept, chat) => {
+    const named = [...(kept?.keys() || [])].map((key) => /^file:hairline-hairline-create\/(examples\/[\w-]+\.js)$/.exec(key)?.[1]).filter(Boolean);
+    if (named.length > 0) return named.at(-1);
+    const steps = (chat?.messages || []).flatMap((message) => message.steps || []).filter((step) => !step.failed);
+    const read = steps.map((step) => (step.tool === SKILL_FILE_STEP ? /^(examples\/[\w-]+\.js)\b/.exec(String(step.input))?.[1] : null)).filter(Boolean);
+    if (read.length > 0) return read.at(-1);
+    return steps.some((step) => step.tool === SKILL_STEP && String(step.input).startsWith('Hairline Create')) ? 'examples/spring-button.js' : null;
 };
 
 // The Hairline skill's own reading of a drawing the person has, run from the skill's folder in a sandbox.
@@ -5713,6 +5753,8 @@ try:
         split = list(mesh.split(only_watertight=False))
         return split or [mesh]
 
+    if MODE != 'mechanism' and not stls:
+        facts['elsewhere'] = [f for f in fresh('**/*.stl', '**/*.step', '**/*.stp', '/tmp/**/*.stl', '/tmp/**/*.step', '/tmp/**/*.stp') if not f.replace(os.sep, '/').startswith('output/')][:4]
     if MODE != 'mechanism':
         for stl in stls[:4]:
             mesh = trimesh.load(stl, force='mesh')
@@ -5836,7 +5878,7 @@ const buildCad = async (given, input, context, mode) => {
     const invalid = mode === 'mechanism' && facts?.status === 3;
     if (!preview && (invalid || (facts?.models || []).length === 0) && !(facts?.note || '').includes('too detailed')) {
         const why = mode === 'mechanism' ? 'the mechanism is not valid or its analysis failed, so there is nothing to draw'
-            : `the script ran but exported no model. End it with export_step(result, "./output/${name}.step") and export_stl(result, "./output/${name}.stl")`;
+            : noModelWhy(name, code, facts?.elsewhere);
         return { content: [`Nothing was shown: ${why}.`, printed && (mode === 'mechanism' ? printed : `It printed:\n${bothEnds(printed, 2500)}`), answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2500)}`, facts?.note, mend].filter(Boolean).join('\n\n'), failed: 'failed' };
     }
     const number = (value) => Number(value).toLocaleString('en-GB', { maximumFractionDigits: 2 });
@@ -5849,8 +5891,11 @@ const buildCad = async (given, input, context, mode) => {
         one.triangles > 0 && one.watertight && one.volume === 0 && `${one.file} has no volume: it is a flat face, not a solid.`
     ].filter(Boolean)).concat(plan && main?.triangles > 0 ? [
         sizeFault(main.size, plan.size),
-        main.bodies !== plan.pieces && `It is ${main.bodies === 1 ? 'one solid piece' : `${main.bodies} separate pieces`}, but the plan says ${plan.pieces === 1 ? 'one' : plan.pieces}: ${main.bodies > plan.pieces ? 'parts that should be joined do not touch, or touch only at an edge. Make each overlap the part it joins' : 'parts that should be apart are joined'}.`
+        piecesFault(facts?.models, main, plan.pieces)
     ].filter(Boolean) : []);
+    // The plan's own faults, kept on the result so the reply can be held to them.
+    const planFault = plan && main?.triangles > 0 ? [sizeFault(main.size, plan.size), piecesFault(facts?.models, main, plan.pieces)].filter(Boolean).join(' ') || null : null;
+    const replan = planFault ? PLAN_MAY_BE_WRONG : '';
     // What it looks like, for every model: text views anyone can read, and a picture for a model that can see.
     const viewsText = facts?.views ? `What it looks like (# nearest, + middle, . farthest; one character is about ${number(Math.max(...(main?.size || [1])) / 35)} mm across and twice that down):\n${facts.views}\nCompare these outlines with the real object: does each part show, the right shape and the right way round?` : '';
     const viewsPicture = (answer.files || []).find((file) => file.path === 'cad-views.png');
@@ -5862,14 +5907,33 @@ const buildCad = async (given, input, context, mode) => {
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Model3D format="obj" fileName="${name}.obj">`, text, '</Model3D>', '```'].join('\n') : null;
     if (faults.length > 0 && before === 0) {
         if (block) kept?.set('unshown', { block, key: showing });
-        return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, ...measured, viewsText, mend].filter(Boolean).join('\n'), failed: 'failed', ...pictured };
+        return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, ...measured, viewsText, mend, replan].filter(Boolean).join('\n'), failed: 'failed', planFault, ...pictured };
     }
     kept?.delete('unshown');
     if (block) show(block, showing);
     const saved = await saveOrOffer({ fn: mode === 'model' ? 'cad_build' : 'mech_run', folder, made, context });
     const drawn = block ? `showed it to the user in the chat's 3D viewer${mode === 'mechanism' ? `, ${facts.parts} parts at the home pose` : ''}` : 'could not draw it in the chat';
     const head = mode === 'mechanism' ? `Ran ${name} and ${drawn}. The summary:` : `Built ${name} and ${drawn}${faults.length > 0 ? `, with ${faults.length} still to fix` : ''}.`;
-    return { content: [head, mode === 'mechanism' ? printed : [...faults, ...measured].join('\n'), viewsText, mode === 'model' && printed && `It printed:\n${bothEnds(printed, 2000)}`, mode === 'mechanism' && answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2000)}`, facts?.note, saved, viewsPicture ? 'The three views are attached as a picture too.' : 'You cannot see the viewer from here.'].filter(Boolean).join('\n\n'), ...pictured };
+    // The result ends with what was measured and how to speak of it, so the reply is grounded in the numbers.
+    const grounded = mode === 'mechanism' ? null : [`Measured:\n${measured.join('\n')}`, groundLine(plan, planFault, faults.length)].join('\n');
+    return { content: [head, mode === 'mechanism' ? printed : faults.join('\n'), viewsText, mode === 'model' && printed && `It printed:\n${bothEnds(printed, 2000)}`, mode === 'mechanism' && answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2000)}`, facts?.note, saved, viewsPicture ? 'The three views are attached as a picture too.' : 'You cannot see the viewer from here.', replan, grounded].filter(Boolean).join('\n\n'), planFault, ...pictured };
+};
+// How to speak of a model that was shown: from its numbers, and as matching the plan only when the size check passed.
+export const groundLine = (plan, planFault, faults = 0) => {
+    const told = 'Tell the user what was built from these numbers.';
+    if (planFault) return `${told} It does not match the plan: do not say it matches, is as specified or is correct.`;
+    if (!plan) return `${told} Nothing checked it against a plan, so do not say it matches one.`;
+    if (!plan.size) return `${told} The plan gave no size, so its size was not checked: do not say it matches the plan's size.`;
+    return `${told} The size check passed${plan.pieces ? ' and so did the pieces' : ''}, so you may say it matches the plan${faults > 0 ? ', but say what is still to fix' : ''}.`;
+};
+// The export paths a script names that are not the ones wanted, read from its text.
+export const exportsElsewhere = (code, name) => [...new Set([...String(code || '').matchAll(/["'`]([^"'`\n]*\.(?:step|stp|stl))["'`]/gi)].map((found) => found[1]))]
+    .filter((path) => path.replace(/^\.\//, '') !== `output/${name}.step` && path.replace(/^\.\//, '') !== `output/${name}.stl`).slice(0, 4);
+export const noModelWhy = (name, code, found = []) => {
+    const wanted = `./output/${name}.step and ./output/${name}.stl`;
+    const used = [...new Set([...(found || []), ...exportsElsewhere(code, name)])].slice(0, 4);
+    if (used.length > 0) return `the script exported to ${used.join(', ')}, which is not where a model is read from. Export to ${wanted} instead: export_step(result, "./output/${name}.step") and export_stl(result, "./output/${name}.stl")`;
+    return `the script ran but exported no model. End it with export_step(result, "./output/${name}.step") and export_stl(result, "./output/${name}.stl")`;
 };
 const exportCad = async (input, context) => {
     const { chat, userId } = context;
@@ -7238,6 +7302,17 @@ export const claimedUndone = (reply, steps) => {
     const found = String(reply ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').match(CLAIMED);
     return found && !(steps || []).some((step) => !step.failed && ACTING_STEP.test(String(step.tool))) ? found[0] : null;
 };
+// A reply that says the thing it built matches, is as specified or is correct, while the last build of it in this
+// reply was not shown or did not match its plan. A badge or a card the model drew counts as words too.
+const MATCH_CLAIM = /\b(?:match(?:es|ed|ing)?\s+(?:exactly\s+)?(?:the\s+|your\s+|all\s+(?:the\s+|your\s+)?)?(?:plan|specifications?|specs?|request|requirements?|dimensions|description|design)|as\s+(?:you\s+)?(?:specified|requested|planned|designed|described|asked)|(?:meets|fits)\s+(?:the\s+|your\s+|all\s+(?:the\s+|your\s+)?)(?:specifications?|specs?|requirements?)|to\s+spec(?:ification)?|(?:built|created|generated|rendered|completed)\s+successfully|successfully\s+(?:built|created|generated|rendered)|(?:is|are|looks|it's|everything\s+is)\s+(?:exactly\s+|all\s+)?(?:correct|accurate)|works\s+(?:as\s+(?:expected|intended)|perfectly))/i;
+export const buildClaim = (reply, last) => {
+    if (!last || (!last.failed && !last.planFault)) return null;
+    const text = String(reply ?? '').replace(/```(?!component)[\s\S]*?(```|$)/g, ' ');
+    // "It is 10 mm tall, not 64 mm as planned" is the honest answer, not a claim.
+    const found = [...text.matchAll(new RegExp(MATCH_CLAIM.source, 'gi'))].find((one) => !/(?:\bnot|\bnever|\bno longer|n't|\bnor)\b[^.!?\n]{0,30}$/i.test(text.slice(Math.max(0, one.index - 40), one.index)));
+    return found?.[0] || null;
+};
+export const BUILD_CLAIM_ASK = (claim, last) => `You wrote "${claim}", but ${last.planFault ? `the last build did not match its plan: ${last.planFault}` : 'the last build failed and was not shown'}. Write your answer again: tell the user plainly what was built and what is still wrong, from what the build returned. Do not mention this note.`;
 // Closing lines that only offer more, ask what to change or list assumptions, taken off any reply with real words
 // before them. Code and drawings are never touched.
 const TAIL = /^(?:[*_>\s]*)(?:would you like|do you want|want me to|shall i|should i|let me know|feel free|if you(?:'d| would) like|if you (?:have|need|want) (?:any|more|anything|further)|i can also|i(?:'d| would) be happy|happy to help|hope (?:this|that|it) helps|is there anything|anything else|what would you like|which would you|tell me (?:if|what|which|more)|assum\w*|i (?:assumed|made (?:some|a few) assumptions)|note:? (?:i|this) assum\w*|good luck|enjoy\b)/i;
@@ -8892,6 +8967,8 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // Calls that failed, so one made again and again with the same input is not run without end.
         const failures = new Map();
         const copyWarned = new Set();
+        // The last build or change of a figure in this reply: whether it failed, and its plan's fault, for buildClaim.
+        let lastBuild = null;
         // An earlier version of a program is no use once a later one has been sent: the last one stays as it was.
         const putProgramsAway = () => {
             const calls = messages.flatMap((message) => message.tool_calls || []);
@@ -9349,11 +9426,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const bracket = !copied && placeholderIn(said, asked);
                     const language = spokenLanguage(asked);
                     const answered = spokenLanguage(said);
-                    const last = [...(chat.messages || [])].reverse().find((message) => message.role === 'user');
-    const turned = last && turnOnNamed(chat.owner, last.content);
-    if (turned) notes.push(`The person turned on ${turned.name}. Do their request before it now, with that skill: open it first.`);
-    const flag = redFlagIn(asked);
+                    const flag = redFlagIn(asked);
                     const claim = claimedUndone(said, reply.steps);
+                    const matched = buildClaim(said, lastBuild);
                     const fault = copied ? { why: 'Words copied from its instructions', note: 'Asking it to answer in its own words…', ask: `Your reply repeats words meant only for you ("${copied}…"). Write it again for the person in your own words, without them. Do not mention this note.` }
                         : onlyAsks(said, asked) ? { why: 'Questions in place of the work', note: 'Asking it to do the task…', ask: 'The request gives enough to start. Do not ask first: assume what is missing, say the assumption in one line, and do the task now. Do not mention this note.' }
                             : bracket ? { why: `Left to fill in: ${clip(bracket, 40)}`, note: 'Asking it to finish the piece…', ask: `Your reply leaves ${bracket} to fill in. Write it as the finished piece, with a real, plausible detail in place of every bracket and no talk of a draft. Do not mention this note.` }
@@ -9361,6 +9436,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                                     ? 'You have not read it. Search for it first; if nothing is found, say plainly that you could not find it, and describe nothing about it. Do not mention this note.'
                                     : 'You cannot look this up here and have not read it. Say plainly that you cannot find or check it, and describe nothing about it. Do not mention this note.' }
                                     : claim ? { why: `Said it was done with nothing done: ${clip(claim, 40)}`, note: 'Asking it not to claim what was not done…', ask: `You wrote "${claim}", but nothing was saved, sent or set: no function you called did it. Say plainly what you cannot do here and give the person what they need to do it themselves. Do not mention this note.` }
+                                    : matched ? { why: `Said it matches when it does not: ${clip(matched, 40)}`, note: 'Asking it to say what was really built…', ask: BUILD_CLAIM_ASK(matched, lastBuild) }
                                         : language && language !== 'English' && answered && answered !== language && plainWords(said).length >= 8 ? { why: `Answered in ${answered}, asked in ${language}`, note: `Asking it to answer in ${language}…`, ask: `The person wrote in ${language}. Write your answer again in ${language}. Do not mention this note.` }
                                             : flag && !URGENT_CARE.test(said) ? { why: `Emergency sign not named: ${clip(flag, 40)}`, note: 'Asking it to say when to get help…', ask: `"${flag}" can be a sign of an emergency. Write your answer again, saying first and plainly that this needs urgent medical care now. Do not mention this note.` }
                                                 : childAsks(asked) && readingGrade(said) > CHILD_GRADE ? { why: 'Too hard for a child', note: 'Asking it to write for a child…', ask: 'The person is a child. Write your answer again with short sentences and everyday words. Do not mention this note.' } : null;
@@ -9485,6 +9561,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         step.failed = outcome.failed;
                         write({ type: 'toolFailed', failed: outcome.failed });
                     }
+                    if (FIGURE_KINDS[mine?.fn] && !String(given?.show ?? '').trim() && given?.unfinished !== true) lastBuild = { fn: mine.fn, failed: Boolean(outcome.failed), planFault: outcome.planFault || null };
                     // What came back, kept short on the step so the person can open it.
                     step.answer = clip(String(outcome.content ?? ''), STEP_ANSWER_CHARS);
                     write({ type: 'toolAnswer', answer: step.answer });
