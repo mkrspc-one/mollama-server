@@ -3767,7 +3767,7 @@ export const skillInParts = (skill, capacity, wanted = '') => {
     }
     const rest = parts.map((part, at) => at).slice(given.length);
     return {
-        content: [start, ...given.map((at) => parts[at].text), `This skill is long, so it comes in parts. Above ${given.length === 0 ? 'is its start' : given.length === 1 ? 'are its start and part 1' : `are its start and parts 1 to ${given.length}`}. Not read yet:\n${rest.map(about).join('\n')}\nOpen each one that bears on what you are doing before you do it: call open_skill with the same skill and part set to its number.`].filter(Boolean).join('\n\n')
+        content: [start, ...given.map((at) => parts[at].text), `This skill is long, so it comes in parts. Above ${given.length === 0 ? 'is its start' : given.length === 1 ? 'are its start and part 1' : `are its start and parts 1 to ${given.length}`}. Not read yet:\n${rest.map(about).join('\n')}\nOpen each one that bears on what you are doing before you do it: call open_skill with the same skill and part set to its number.`].filter(Boolean).join('\n\n') + hereNotes(skill)
     };
 };
 const openedNames = (chat) => new Set(chat.messages.flatMap((message) => (message.steps || []).filter((step) => step.tool === SKILL_STEP && !step.failed).map((step) => String(step.input).replace(/, part .*$/, ''))));
@@ -3791,6 +3791,58 @@ const companionsOf = (skill, others) => {
         ...(on.length > 0 ? [`On in this chat, open with open_skill when the request needs it: ${on.join(', ')}.`] : []),
         ...(away.length > 0 ? [`In the library, not on: ${away.join(', ')}. When one is needed, ask the user with ask_user to turn it on (choices "Turn on <name>" and "Go on without it").`] : [])
     ].join('\n');
+};
+// Library skills are written for another place: a terminal, a previewer, agents, a person who runs commands. Their text
+// is sent unchanged, and after it these notes map each step that cannot run here to what happens instead, in the skill's
+// own step names (a test checks each name is still in the skill). `fn` is the function the notes rely on: without it
+// (no sandboxes) no notes are sent.
+export const HERE_NOTES = {
+    'cadsmith-make-model': { fn: 'cad_build', steps: [
+        ['Phase 1: Clarifying Questions', 'ask none. Pick sensible sizes and say them in one line.'],
+        ['Phase 2: Generate the Python CAD Script', 'write the plan (parts, size, pieces), then the script, and give both to cad_build. It runs there, with build123d and CadQuery ready. The user runs and installs nothing.'],
+        ['Phase 3: Generate the Scene Manifest JSON', 'skip it. The chat shows the model itself.'],
+        ['Phase 4: Review & Fix Loop (Agent Team)', 'skip the previewer and the agents. cad_build returns the measured size, bodies and three views. Check those against your plan and mend the script with cad_change.'],
+        ['Phase 5: Present to User', 'say what you built, its measured size, and the 3 to 5 sizes worth changing. The chat shows the model and offers its files to the user to save.']
+    ] },
+    'cadsmith-edit-model': { fn: 'cad_change', steps: [
+        ['Phase 1: Identify the Target Model', 'the model is the last script built in this chat. A script the user gives you: build it with cad_build first. No manifest is needed.'],
+        ['Phase 2: Gather Context', 'read the script with cad_change and its show lines.'],
+        ['Phase 3: Review & Fix Loop (Agent Team)', 'skip the previewer and the agents. Mend the script with cad_change. It returns the measured size, bodies and three views: check those against what the user asked.'],
+        ['Phase 4: Present Results to User', 'say what changed and the measured size. The chat shows the model and offers its files to the user to save.']
+    ] },
+    'cadsmith-make-mechanism': { fn: 'mech_run', steps: [
+        ['1. Clarify', 'ask none. Pick sensible values and say them in one line.'],
+        ['3. Check, run, read', 'give the whole script to mech_run. It runs mech run there and returns the summary. The user runs nothing.'],
+        ['4. Iterate', 'change one thing at a time with cad_change, or try values with its params, as -p does. Try values one run at a time.'],
+        ['5. Pictures only when needed', 'use the summary\'s numbers. The chat shows the mechanism at its home pose.'],
+        ['6. Present the result', 'give the status and the numbers from the summary. The chat shows the mechanism and offers its files to the user to save.']
+    ] },
+    'hairline-hairline-create': { fn: 'hairline_build', steps: [
+        ['0. Source', 'read the SVG with hairline_read. It does what read.mjs does.', 'hairline_read'],
+        ['2. Build', 'write the plan (parts), then the figure, and give both to hairline_build. It assembles the page there. The user runs nothing.'],
+        ['3. Check', 'hairline_build runs the validate.mjs checks and opens the page in a browser. Fix each line it returns with hairline_change. You cannot see the figure, so say only what the checks found.'],
+        ['4. Hand over', 'the chat shows the figure. Say the one-line points, and tell the user the page has a play button for the tour.'],
+        ['5. Adjust', 'change the figure with hairline_change.']
+    ] },
+    'anatomy-anatomy': { fn: 'anatomy_build', steps: [
+        ['Size it before you start', 'build a Figure of 40 to 80 parts now, in this reply. Say its size in one line.'],
+        ['Pick the path that fits the project', 'the path here is a standalone page: give the build script to anatomy_build. It writes the page and the chat shows it in the app\'s theme.'],
+        ['Verify like a critic', 'anatomy_build runs the build and scripts/lines.mjs and opens the page in a browser. Fix each line it returns with anatomy_change. You cannot see the page, so say only what the checks found.'],
+        ['3D: figures that turn (beta)', 'keep to a flat figure. Its full check runs longer than a build may.'],
+        ['Printable sheets (A4)', 'the user saves the figure as a page with its Save button. Tell them a printed sheet is made outside this chat.']
+    ] },
+    'explainer-visual-explainer': { fn: 'visual_explainer_render', steps: [
+        ['Deliver', 'give the whole source page to visual_explainer_render. It renders it and the chat shows it. You get its report of ✗ lines; fix each with visual_explainer_change.'],
+        ['Switchable themes or a named palette', 'the page takes the app\'s theme. Use the app\'s variables for colour.'],
+        ['Before delivery', 'the render\'s report is your check. You cannot see the page, so say only what the report found.']
+    ] }
+};
+export const hereNotes = (skill) => {
+    const notes = HERE_NOTES[skill?.id];
+    const ready = (name) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === name && (!entry.ready || entry.ready()));
+    if (!notes || !ready(notes.fn)) return '';
+    const lines = notes.steps.filter(([, , needs]) => !needs || ready(needs)).map(([step, here]) => `- ${step}: ${here}`);
+    return `\n\nIN THIS CHAT\nThese steps of the skill work differently here. Follow these lines where they differ from the skill's page.\n${lines.join('\n')}`;
 };
 // A model often names a skill by part of its name ("hairline" for Hairline Create): taken when only one skill fits.
 export const nearSkill = (list, given) => {
@@ -3839,7 +3891,7 @@ const openSkillTool = (listedAll, others = [], capacity = Infinity, light = fals
                 const answer = skillInParts(skill, capacity, input?.part);
                 return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
             }
-            if (skill) return { content: `${skill.text}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
+            if (skill) return { content: `${skill.text}${hereNotes(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
             const named = String(input?.skill ?? '').trim().toLowerCase();
             const off = named ? others.find((one) => one.name.toLowerCase() === named || one.id === named) : null;
             if (off) return { content: `${off.name} is not turned on in this chat. Ask the user to turn it on: call ask_user with the question "${off.name} would help with this. Turn it on?" and the choices "Turn on ${off.name}" and "Go on without it", and end there.`, failed: 'failed' };
@@ -8335,7 +8387,7 @@ const buildMessages = (chat, listing = false, seeing = false, capacity = Infinit
     const active = plain ? [] : matched ? sorted.filter((skill) => skill.source === 'mollama' || matched.skills.has(skill.id)) : sorted;
     const resting = matched && !plain ? sorted.filter((skill) => !active.includes(skill)) : [];
     const through = memoryStart(chat);
-    const system = [plain && PLAIN_LINES(), ...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : skill.text)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
+    const system = [plain && PLAIN_LINES(), ...active.map((skill) => (skill.id === 'components' && !listing ? `${skill.text}\n\n${COMPONENT_VALUES_PAGE}` : `${skill.text}${hereNotes(skill)}`)), resting.length > 0 && `Also turned on, but not needed for this request: ${resting.map((skill) => skill.name).join(', ')}.`, systemText(chat), chat.summary && `Summary of the earlier conversation:\n${chat.summary}`, through > 0 && `Memory of the earlier part of this conversation (those messages are not repeated below):\n${chat.memory}`, through > 0 && recallText(chat), fileRecallText(chat), documentRecallText(chat), notesText(chat), todayLine(), closingOf(chat)].filter(Boolean).join('\n\n');
     if (system) out.push({ role: 'system', content: system });
     // An Arena master is sent the page (<arena>) with every message: only the newest copy is sent again, so the plan is
     // not read many times over.
