@@ -5078,10 +5078,11 @@ const buildFigure = async (given, { show, kept, chat, userId }) => {
     const showing = `Hairline ${name}`;
     if (faults.length > 0 && (before === 0 || broken)) {
         kept?.set('unshown', broken ? { block: `_The figure “${name}” is not shown: it did not work when it was opened._`, key: showing } : { block, key: showing });
-        // A figure still broken after three builds is not mended a fourth time: the model is sent back to a working
-        // example, which a small model gets right far more often than it finds the one line that fails.
-        const restart = broken && before >= 2 ? ` This is build ${before + 1} that does not work. Stop mending it: open the closest figure in examples/README.md with open_skill_file, keep its whole structure, and change only the object and its words to fit the request; then build that.` : '';
-        return { content: `${[`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${restart}${kernelHelp(code)}${kernelIndex(kept)}`].join('\n')}${tookNote}`, failed: 'failed' };
+        // A figure still broken after three builds is not mended a fourth time: the model is sent back to its own plan
+        // (sent to an example, a small model renamed it: a door that was a lever).
+        const plan = chatFigures.get(programKey(userId, chat))?.hairlinePlan;
+        const restart = broken && before >= 2 ? `This is build ${before + 1} that does not work. Stop mending it: call hairline_build again with the whole figure written fresh from your plan${plan?.parts?.length > 0 ? ` (${plan.parts.map((line) => line.split(/[:,(–—]| - /)[0].trim()).join(', ')})` : ''}, every part of it.` : '';
+        return { content: `${[`Not shown yet. ${faults.length} to fix in hairline-${name}.html:`, ...faults, `Mend these with hairline_change, sending only the lines that change.${kernelHelp(code)}${kernelIndex(kept)}`].join('\n')}${tookNote}`, failed: 'failed', faults, ...(restart ? { next: restart } : {}) };
     }
     kept?.delete('unshown');
     show(block, showing);
@@ -5344,7 +5345,7 @@ const buildAnatomy = async (given, { show, kept, chat, userId }) => {
         const why = answer.timedOut || lines.includes('BUILD 124') ? 'the build script ran for too long'
             : lines.includes('BUILD 0') ? 'the build script wrote no page. It must write one .html file next to itself, as the examples do with writeFileSync and k.pageHtml'
                 : 'the build script failed';
-        return { content: `Nothing was shown: ${why}.${said ? `\n${clip(said, 3000)}` : ''}\n${mend}${kitHelp(code, said, kept)}`, failed: 'failed' };
+        return { content: `Nothing was shown: ${why}.${said ? `\n${clip(said, 3000)}` : ''}\n${mend}${kitHelp(code, said, kept)}`, failed: 'failed', faults: [errorLine(said) || `Nothing was shown: ${why}.`], log: said };
     }
     const name = (lines.find((line) => line.startsWith('PAGE ')) || '').slice(5).replace(/\.html$/, '').replace(/[^\w -]/g, '').slice(0, 60) || 'figure';
     const page = built.buffer.toString('utf8');
@@ -5377,7 +5378,7 @@ const buildAnatomy = async (given, { show, kept, chat, userId }) => {
     // one that does not run or draws nothing is never shown.
     if (faults.length > 0 && (before === 0 || broken)) {
         kept?.set('unshown', broken ? { block: `_The figure “${name}” is not shown: it did not work when it was opened._`, key: showing } : { block, key: showing });
-        return { content: `${[`Not shown yet. ${faults.length} to fix in ${name}.html:`, ...faults, mend].join('\n')}${kitHelp(code, where, kept)}${pageHelp(code, faults.join('\n'))}`, failed: 'failed' };
+        return { content: `${[`Not shown yet. ${faults.length} to fix in ${name}.html:`, ...faults, mend].join('\n')}${kitHelp(code, where, kept)}${pageHelp(code, faults.join('\n'))}`, failed: 'failed', faults };
     }
     kept?.delete('unshown');
     show(block, showing);
@@ -5573,7 +5574,7 @@ const buildArt = async (given, { show, kept, chat, userId }) => {
     const block = ['```component', `<Frame height="640px" title="${title}" palette="${ART_PALETTE}">`, made.page, '</Frame>', '```'].join('\n');
     if (faults.length > 0) {
         kept?.set('unshown', { block: `_The artwork “${title}” is not shown: it did not work when it was opened._`, key: showing });
-        return { content: [`Not shown yet. ${faults.length} to fix in the sketch:`, ...faults, 'Mend it with art_change, sending only the lines that change.'].join('\n'), failed: 'failed' };
+        return { content: [`Not shown yet. ${faults.length} to fix in the sketch:`, ...faults, 'Mend it with art_change, sending only the lines that change.'].join('\n'), failed: 'failed', faults };
     }
     kept?.delete('unshown');
     show(block, showing);
@@ -5828,7 +5829,7 @@ const buildCad = async (given, input, context, mode) => {
     const mend = `The script is kept. Mend it with ${change}, sending only the lines that change.`;
     if (answer.timedOut || answer.killed || (answer.exitCode !== 0 && !facts)) {
         const why = answer.killed ? 'the script was ended by the computer it ran on, most likely for using too much memory' : answer.timedOut ? 'the script ran for longer than ten minutes' : 'the script failed';
-        return { content: [`Nothing was shown: ${why}.`, answer.stderr && `Errors:\n${bothEnds(answer.stderr, 3500)}`, printed && `It printed:\n${bothEnds(printed, 2500)}`, `${mend}${guideLine(chat, code, answer.stderr, kept)}`].filter(Boolean).join('\n\n'), failed: 'failed' };
+        return { content: [`Nothing was shown: ${why}.`, answer.stderr && `Errors:\n${bothEnds(answer.stderr, 3500)}`, printed && `It printed:\n${bothEnds(printed, 2500)}`, `${mend}${guideLine(chat, code, answer.stderr, kept)}`].filter(Boolean).join('\n\n'), failed: 'failed', faults: [errorLine(answer.stderr) || `Nothing was shown: ${why}.`], log: answer.stderr };
     }
     const preview = (answer.files || []).find((file) => file.path === 'cad-preview.obj');
     const made = (answer.files || []).filter((file) => /^output\//.test(file.path) && /\.(py|step|stp|stl)$/i.test(file.path) && (mode === 'model' || !/\/parts\//.test(file.path)))
@@ -5837,7 +5838,7 @@ const buildCad = async (given, input, context, mode) => {
     if (!preview && (invalid || (facts?.models || []).length === 0) && !(facts?.note || '').includes('too detailed')) {
         const why = mode === 'mechanism' ? 'the mechanism is not valid or its analysis failed, so there is nothing to draw'
             : `the script ran but exported no model. End it with export_step(result, "./output/${name}.step") and export_stl(result, "./output/${name}.stl")`;
-        return { content: [`Nothing was shown: ${why}.`, printed && (mode === 'mechanism' ? printed : `It printed:\n${bothEnds(printed, 2500)}`), answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2500)}`, facts?.note, mend].filter(Boolean).join('\n\n'), failed: 'failed' };
+        return { content: [`Nothing was shown: ${why}.`, printed && (mode === 'mechanism' ? printed : `It printed:\n${bothEnds(printed, 2500)}`), answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2500)}`, facts?.note, mend].filter(Boolean).join('\n\n'), failed: 'failed', faults: [`Nothing was shown: ${why}.`] };
     }
     const number = (value) => Number(value).toLocaleString('en-GB', { maximumFractionDigits: 2 });
     const measured = (facts?.models || []).map((one) => `${one.file}: ${one.bodies === 1 ? '1 body' : `${one.bodies} separate bodies`}, ${one.size.map(number).join(' × ')} (x × y × z), ${one.volume === null ? 'no volume, because it is NOT watertight' : `volume ${number(one.volume)}, watertight`}, ${number(one.triangles)} triangles.`);
@@ -5862,7 +5863,7 @@ const buildCad = async (given, input, context, mode) => {
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Model3D format="obj" fileName="${name}.obj">`, text, '</Model3D>', '```'].join('\n') : null;
     if (faults.length > 0 && before === 0) {
         if (block) kept?.set('unshown', { block, key: showing });
-        return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, ...measured, viewsText, mend].filter(Boolean).join('\n'), failed: 'failed', ...pictured };
+        return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, ...measured, viewsText, mend].filter(Boolean).join('\n'), failed: 'failed', faults, ...pictured };
     }
     kept?.delete('unshown');
     if (block) show(block, showing);
@@ -5948,7 +5949,7 @@ const buildExplainer = async (given, named, { show, kept, chat, userId }) => {
     }
     const report = String(answer.stdout || '').replace(/\/root\/work\//g, '').trim();
     const built = (answer.files || []).find((one) => one.path === 'page.html');
-    if (!built) return { content: `Nothing was shown: the render wrote no page.\n${clip(report || answer.stderr, 4000)}${put}\n${mend}`, failed: 'failed' };
+    if (!built) return { content: `Nothing was shown: the render wrote no page.\n${clip(report || answer.stderr, 4000)}${put}\n${mend}`, failed: 'failed', faults: [errorLine(report || answer.stderr) || 'Nothing was shown: the render wrote no page.'] };
     const tinted = colourFaults(page);
     const problems = answer.exitCode !== 0 || tinted.length > 0;
     const colourLine = tinted.length > 0 ? `\n✗ ${tinted[0]}` : '';
@@ -5960,7 +5961,7 @@ const buildExplainer = async (given, named, { show, kept, chat, userId }) => {
     const showing = `Visual explainer ${title}`;
     if (problems && before === 0) {
         kept?.set('unshown', { block, key: showing });
-        return { content: `Not shown yet. The render found something to fix:\n${clip(report, 4000)}${colourLine}${labelSizes(report)}${put}\n${mend}`, failed: 'failed' };
+        return { content: `Not shown yet. The render found something to fix:\n${clip(report, 4000)}${colourLine}${labelSizes(report)}${put}\n${mend}`, failed: 'failed', faults: [errorLine(report) || (tinted.length > 0 ? `✗ ${tinted[0]}` : 'The render found something to fix.')] };
     }
     kept?.delete('unshown');
     show(block, showing);
@@ -6288,13 +6289,13 @@ export const indentFault = (code) => {
 // that hold a name it complains of. A model's own script is put away to save room, and without this it asks for it back
 // piece by piece.
 const NAMED_FAULTS = /Identifier '([\w$]+)' has already been declared|\b([\w$]+) is not defined|\b([\w$.]+)(\(\.\.\.\))?(?:\.[\w$]+)? is not a (?:function|constructor)|NameError: name '([\w$]+)'|Cannot access '([\w$]+)' before initialization/g;
-export const scriptHelp = (code, said) => {
+const whereIn = (code, said, skip = new Set()) => {
     const lines = String(code || '').split('\n');
     const text = String(said || '');
-    if (lines.length < 3 || !text) return '';
+    if (lines.length < 3 || !text) return { out: [], absent: [], shown: new Set() };
     const shown = new Set();
     // A Python error names every file it passed through: only the lines of the model's own file are its lines.
-    const own = text.replace(/File "([^"]+)", line \d+/g, (frame, file) => (/(^|\/)main\.py$|\/output\/[^/]+\.py$|^[\w.-]+\.py$/.test(file) ? frame : ''));
+    const own = text.replace(/File "([^"]+)", line \d+/g, (frame, file) => (/(^|\/)main\.py$|(^|\/)output\/[^/]+\.py$|^[\w.-]+\.py$/.test(file) ? frame : ''));
     for (const found of [...own.matchAll(/(?:\b[\w-]+\.(?:mjs|js|py):|\bline )(\d+)\b/g)].slice(0, 3)) {
         const at = Number(found[1]);
         if (at >= 1 && at <= lines.length) for (let line = Math.max(1, at - 2); line <= Math.min(lines.length, at + 2); line += 1) shown.add(line);
@@ -6307,6 +6308,10 @@ export const scriptHelp = (code, said) => {
         if (held.length === 0) absent.push(name);
         held.slice(0, 8).forEach((line) => shown.add(line));
     }
+    for (const line of skip) shown.delete(line);
+    return { out: numberedLines(lines, shown), absent, shown };
+};
+const numberedLines = (lines, shown) => {
     const out = [];
     let last = 0;
     for (const line of [...shown].sort((a, b) => a - b).slice(0, 26)) {
@@ -6314,7 +6319,118 @@ export const scriptHelp = (code, said) => {
         out.push(`${String(line).padStart(4)}: ${clip(lines[line - 1], 170)}`);
         last = line;
     }
+    return out;
+};
+export const scriptHelp = (code, said, skip) => {
+    const { out, absent } = whereIn(code, said, skip);
     return `${out.length > 0 ? `\n\nWhere that is in what you sent (line: text):\n${out.join('\n')}` : ''}${absent.length > 0 ? `\n\n${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} nowhere in what you sent.` : ''}`;
+};
+// The mend loop (the study's R4). A failed build or change of a figure, page or script comes back in one shape, so each
+// round brings new information and one next action: FAILED (the first error only, with the attempt), WHERE (the lines
+// it names, as they are now), NEXT (one action), then everything else after "Also:". Failed steps are counted per
+// figure in a reply: after MEND_SAME failures with the same first error the change function is refused and the model
+// writes the script again from its plan; at MEND_MOST the figure is not built again in that reply.
+export const MEND_SAME = 5;
+export const MEND_MOST = 8;
+const MEND_BUILDS = { hairline: 'hairline_build', anatomy: 'anatomy_build', cad: 'cad_build', art: 'art_build', visual_explainer: 'visual_explainer_render' };
+const MEND_CHANGES = { hairline: 'hairline_change', anatomy: 'anatomy_change', cad: 'cad_change', art: 'art_change', visual_explainer: 'visual_explainer_change' };
+// The line of a log that says what went wrong: a Python or Node error, else a line a check marked as failing.
+export const errorLine = (log) => {
+    const lines = String(log || '').split('\n').map((line) => line.trim()).filter(Boolean);
+    return clip(lines.filter((line) => /^[\w.]*(?:Error|Exception)\b.*:/.test(line)).at(-1) || lines.find((line) => /^(?:✗|FAIL\b|ERROR\b)/.test(line)) || '', 400);
+};
+const MEND_LINE = /^(?:The script is kept\. )?Mend (?:it|these) with \w+_change, sending only the lines that change\.\s*/;
+const errorKey = (text) => String(text || '').toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 200);
+const sentencesOf = (line) => line.split(/(?<=[.!?])\s+(?=[A-Z"(])/).filter(Boolean);
+// The first error of what came back, and what else it said. A builder may give its faults itself (and its error output
+// as `log`, which also says where); otherwise the first line is read: "Nothing was built. <why>. <what to do>." gives
+// the why as the error and the rest as the next step.
+export const firstFault = (outcome) => {
+    const text = String(outcome?.content ?? '').trim();
+    if (Array.isArray(outcome?.faults) && outcome.faults.length > 0) {
+        const first = String(outcome.faults[0]).trim();
+        const rest = text.replace(text.includes(`${first}\n`) ? `${first}\n` : first, '').replace(/^(?:Not shown yet\. .*:|Nothing was shown: .*\.)\n+/, '').replace(/\n{3,}/g, '\n\n').trim();
+        return { error: first.split('\n')[0], body: first.split('\n').slice(1).join('\n'), next: outcome.next || '', rest };
+    }
+    const [head, ...others] = text.split('\n');
+    const said = sentencesOf(head);
+    const lead = /^(?:Nothing was [\w ,]+|Not shown yet)[.:]$/.test(said[0] || '') ? said.shift() : '';
+    const doing = (line) => /^(?:Give|Call|Build|Say|Mend|End|Put|Write|Send|Plan|Copy|Use)\b/.test(line || '');
+    const error = doing(said[0]) || said.length === 0 ? lead || head : said.shift();
+    const told = doing(said[0]);
+    return { error, body: told ? '' : said.join(' '), next: outcome?.next || (told ? said.join(' ') : ''), rest: others.join('\n').trim() };
+};
+// The lines a change made, as they are now: what differs between the script before and after it.
+const changedLines = (before, after) => {
+    const old = String(before || '').split('\n');
+    const now = String(after || '').split('\n');
+    let start = 0;
+    while (start < old.length && start < now.length && old[start] === now[start]) start += 1;
+    let end = 0;
+    while (end < old.length - start && end < now.length - start && old[old.length - 1 - end] === now[now.length - 1 - end]) end += 1;
+    const shown = new Set();
+    for (let line = start + 1; line <= now.length - end && shown.size < 15; line += 1) shown.add(line);
+    return numberedLines(now, shown);
+};
+// One mend record per figure kind in a reply.
+const mendOf = (mends, kind) => {
+    if (!mends.has(kind)) mends.set(kind, { attempts: 0, errors: new Map(), last: '', lastError: '', stuck: false, stopped: false });
+    return mends.get(kind);
+};
+const buildFor = (kind, held) => (kind === 'cad' && held?.mode === 'mechanism' ? 'mech_run' : MEND_BUILDS[kind]);
+const planText = (plan) => (plan?.parts?.length > 0 ? plan.parts.map((line) => `- ${line}`).join('\n') : '');
+// A call refused before it runs: the figure has failed too often in this reply, or keeps failing the same way.
+export const mendRefusal = (fn, mend, { build, plan } = {}) => {
+    if (!mend) return null;
+    if (mend.stopped) return { content: `FAILED: not run. Building this has failed ${mend.attempts} times in this reply, the most it is tried.\nWHERE: the last error was: ${mend.lastError}\nNEXT: Stop building it. Tell the user plainly what failed and that it is not built.`, failed: 'failed' };
+    if (mend.stuck && /_change$/.test(fn)) {
+        const parts = planText(plan);
+        return { content: `FAILED: not run. Your changes have not fixed this error in ${mend.errors.get(mend.last)} tries: ${mend.lastError}\nWHERE: the whole script, which mending is not fixing.\nNEXT: Call ${build} again with the whole script written fresh from your plan, every part of it. Do not mend it with ${fn}.${parts ? `\n\nYour plan's parts:\n${parts}` : ''}`, failed: 'failed' };
+    }
+    return null;
+};
+// Counts a step of a figure that ran, and gives a failed one its shape.
+export const mendStep = (fn, outcome, mend, { kind, before, after, build, plan }) => {
+    if (outcome.failed !== 'failed') {
+        if (!outcome.failed) Object.assign(mend, { attempts: 0, errors: new Map(), last: '', lastError: '', stuck: false });
+        return outcome.content;
+    }
+    const { error, body, next, rest } = firstFault(outcome);
+    const key = errorKey(error);
+    const change = MEND_CHANGES[kind];
+    const isChange = /_change$/.test(fn);
+    const again = isChange && mend.last === key;
+    mend.attempts += 1;
+    mend.errors.set(key, (mend.errors.get(key) || 0) + 1);
+    mend.last = key;
+    mend.lastError = error;
+    const same = mend.errors.get(key);
+    if (isChange && same >= MEND_SAME) mend.stuck = true;
+    if (!isChange) mend.stuck = false;
+    if (mend.attempts >= MEND_MOST) mend.stopped = true;
+    const code = after || before;
+    const where = whereIn(code, `${error}\n${body}\n${outcome.log || ''}`);
+    const whereAll = where.out.length > 0 || where.absent.length > 0 ? where : whereIn(code, rest);
+    const parts = [];
+    if (whereAll.out.length > 0) parts.push(`the lines it names, as they are now:\n${whereAll.out.join('\n')}`);
+    if (whereAll.absent.length > 0) parts.push(`${whereAll.absent.join(', ')} ${whereAll.absent.length === 1 ? 'is' : 'are'} nowhere in what you sent.`);
+    if (again) {
+        const moved = changedLines(before, after);
+        parts.unshift(`your change did not fix it: the same error came back. ${moved.length > 0 ? `The lines you changed now read:\n${moved.join('\n')}` : 'Nothing in the script changed.'}`);
+    }
+    const action = mend.stopped ? `Stop building it. Tell the user plainly what failed (${clip(error, 200)}) and that it is not built.`
+        : mend.stuck ? `Call ${build} again with the whole script written fresh from your plan, every part of it. Do not mend it with ${change}: it has failed this way ${same} times.`
+            : next || (!code ? `Call ${build} again with the whole script.` : whereAll.out.length > 0 ? `Mend it with ${change}: change only the lines named above, giving their numbers in lines.` : `Mend it with ${change}: send only the lines that change, giving their numbers in lines.`);
+    const plain = planText(plan);
+    const also = [body, rest.replace(MEND_LINE, '').split('\n').filter((line) => !MEND_LINE.test(line)).join('\n').trim()].filter(Boolean).join('\n');
+    const extra = also ? scriptHelp(code, also, whereAll.shown) : '';
+    return [
+        `FAILED (attempt ${mend.attempts} of ${MEND_MOST}): ${error}`,
+        `WHERE: ${parts.length > 0 ? parts.join('\n') : 'the error names no line.'}`,
+        `NEXT: ${action}`,
+        ...(mend.stuck && plain ? [`\nYour plan's parts:\n${plain}`] : []),
+        ...(also || extra ? [`\nAlso:\n${also}${extra}`] : [])
+    ].join('\n');
 };
 // The lines nearest a find text that was not found, so the right text can be copied without asking for it.
 const nearLines = (code, find) => {
@@ -6531,7 +6647,7 @@ export const wordShape = (messages, tools, asked = '') => {
             if (message.images?.length > 0) out.at(-1).images = [...(out.at(-1).images || []), ...message.images];
         } else out.push({ ...message });
     }
-    if (asked && out.at(-1)?.returned) out.at(-1).content += `\n\nThe user's request, which you are still working on:\n${clip(asked, 2000)}\n\nDo the next step of it now: call the function that does it, or answer.`;
+    if (asked && out.at(-1)?.returned) out.at(-1).content += `\n\nThe user's request, which you are still working on:\n${clip(asked, 2000)}${mendsGiven.get(messages.at(-1)) ? `\n\nYour plan's parts, which the script must build:\n${mendsGiven.get(messages.at(-1))}` : ''}\n\nDo the next step of it now: call the function that does it, or answer.`;
     if (out[0]?.role === 'system') out[0].content = `${out[0].content}\n\n${functionWords(tools)}`;
     else out.unshift({ role: 'system', content: functionWords(tools) });
     return out.map(({ returned, ...message }) => message);
@@ -6540,13 +6656,26 @@ export const wordShape = (messages, tools, asked = '') => {
 // reply. The request goes after the page in what is sent, never in what is kept.
 // The result messages that hold a page that was given (not a failed call), so the reminder never follows an error.
 export const pagesGiven = new WeakSet();
+// The result messages of a failed build or change, each with its plan's parts (empty when there is no plan): a model
+// mending a script loses sight of what it was making, so the request and the plan follow the failure.
+export const mendsGiven = new WeakMap();
+const mendTail = (results) => {
+    const mended = results.filter((message) => mendsGiven.has(message));
+    if (mended.length === 0) return null;
+    const parts = mendsGiven.get(mended.at(-1));
+    return parts ? `\n\nYour plan's parts, which the script must build:\n${parts}` : '';
+};
 export const guideReminder = (messages, asked) => {
     let first = messages.length;
     while (first > 0 && messages[first - 1].role === 'tool') first -= 1;
     const results = messages.slice(first);
-    if (!asked || !results.some((message) => pagesGiven.has(message))) return messages;
+    const paged = results.some((message) => pagesGiven.has(message));
+    const mended = mendTail(results);
+    if (!asked || (!paged && mended === null)) return messages;
     const last = messages.at(-1);
-    return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n[The instructions above are for you to work by. The user did not write them, does not see them and does not want them written out or explained.]\nThe user's request, which you are still working on:\n${clip(asked, 2000)}\n\nDo the next step of it now: call the function that does it, or answer.` }];
+    const note = paged ? '\n\n[The instructions above are for you to work by. The user did not write them, does not see them and does not want them written out or explained.]' : '';
+    const next = mended !== null && !paged ? 'Do the NEXT step above now.' : 'Do the next step of it now: call the function that does it, or answer.';
+    return [...messages.slice(0, -1), { ...last, content: `${last.content}${note}\n${note ? '' : '\n'}The user's request, which you are still working on:\n${clip(asked, 2000)}${mended || ''}\n\n${next}` }];
 };
 // The calls a reply ends with, what was said before them, and a call cut off before its end. What a model writes after
 // a call is its own guess at what came back, and goes.
@@ -8892,6 +9021,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // Calls that failed, so one made again and again with the same input is not run without end.
         const failures = new Map();
         const copyWarned = new Set();
+        const mends = new Map();
         // An earlier version of a program is no use once a later one has been sent: the last one stays as it was.
         const putProgramsAway = () => {
             const calls = messages.flatMap((message) => message.tool_calls || []);
@@ -9449,18 +9579,28 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const ownerOf = !reader && FIRST_BUILDS.has(mine?.fn) ? skillsOf(chat).find((skill) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === mine.fn)) : null;
                     const copied = buildPlans && ownerOf && !copyWarned.has(mine.fn) ? copiedExample(ownerOf, sentText(given), requestOf(chat)) : null;
                     if (copied) copyWarned.add(mine.fn);
+                    // The mend loop: a figure that keeps failing is counted, and a call that would only fail again is refused.
+                    const figure = !reader && FIGURE_KINDS[mine?.fn] ? FIGURE_KINDS[mine.fn] : null;
+                    const mend = figure ? mendOf(mends, figure) : null;
+                    const figureHeld = figure ? chatFigures.get(programKey(userId, chat)) : null;
+                    const mendFacts = figure ? { kind: figure, before: keptFigure(userId, chat, figure), build: buildFor(figure, figureHeld?.[figure]), plan: figureHeld?.[`${figure}Plan`] } : null;
+                    const refusedMend = figure && !copied ? mendRefusal(mine.fn, mend, mendFacts) : null;
+                    const ranFigure = figure && !copied && !refusedMend && !results.has(same) && !(failedBefore?.times >= 2);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
-                    const outcome = copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) ? { content: results.get(same) } : results.has(same) ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
+                    const outcome = refusedMend ? refusedMend : copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) ? { content: results.get(same) } : results.has(same) ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
                         mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
                             : offered.includes(name) ? runSearchTool(name, input)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
                         stopSignal.then(() => ({ content: 'The reply was stopped.', failed: 'stopped' }))
                     ]);
                     spent.tools += (Date.now() - began) / 1000;
-                    // A script that failed is told where: the lines its error names, from the copy kept of it.
-                    if (outcome.failed === 'failed' && (FIGURE_KINDS[mine?.fn] || PROGRAM_CALLS.has(mine?.fn))) {
-                        outcome.content = `${outcome.content}${scriptHelp(PROGRAM_CALLS.has(mine.fn) ? chatPrograms.get(programKey(userId, chat))?.code : keptFigure(userId, chat, FIGURE_KINDS[mine.fn]), outcome.content)}`;
+                    // A script that failed is told where: the lines its error names, from the copy kept of it. A figure's
+                    // failure comes back as FAILED, WHERE and NEXT, and ends with the request and the plan (guideReminder).
+                    if (ranFigure) {
+                        outcome.content = mendStep(mine.fn, outcome, mend, { ...mendFacts, after: keptFigure(userId, chat, figure) });
+                    } else if (outcome.failed === 'failed' && PROGRAM_CALLS.has(mine?.fn)) {
+                        outcome.content = `${outcome.content}${scriptHelp(chatPrograms.get(programKey(userId, chat))?.code, outcome.content)}`;
                     }
                     if (reader && !outcome.failed) outcome.content = `${name} was not run: the ${unread.name} skill had not been read in this chat. Here it is. Work by it, then call ${name} again.\n\n${outcome.content}`;
                     if (mine?.fn === 'open_skill' && !outcome.failed) {
@@ -9494,6 +9634,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const seesPictures = facts.capabilities.includes('vision');
                     messages.push({ role: 'tool', tool_name: name, content: pictures && !seesPictures ? `${outcome.content}\n\nThis model cannot see pictures, so they were not sent.` : outcome.content, ...(pictures && seesPictures ? { images: pictures } : {}) });
                     if ((GUIDE_CALLS.has(name) || reader) && !outcome.failed) pagesGiven.add(messages.at(-1));
+                    if ((ranFigure || refusedMend) && outcome.failed === 'failed') mendsGiven.set(messages.at(-1), planText(mendFacts.plan));
                     awayKeys.delete(same);
                     marks.push({ index: messages.length - 1, fn: mine ? mine.fn : name, given: given ?? input, key: same, round });
                     if (outcome.compress) {
