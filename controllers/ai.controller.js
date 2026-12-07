@@ -11131,7 +11131,7 @@ const sentText = (given) => [
     given?.show && `Show lines ${given.show}`,
     Array.isArray(given?.save) && given.save.length > 0 && `Save ${given.save.join(', ')} in ${given.save_to || 'no folder'}`
 ].filter(Boolean).join('\n\n');
-const TOOL_CALLS_AN_HOUR = 120;
+const TOOL_CALLS_AN_HOUR = 600;
 let permissionWaitMs = 3 * 60 * 1000;
 export const setPermissionWait = (ms) => { permissionWaitMs = ms ?? 3 * 60 * 1000; };
 
@@ -11263,6 +11263,17 @@ const underLimit = (userId) => {
     toolCalls.set(String(userId), window);
     return window.count <= toolCallLimit;
 };
+// Owners and admins have no hourly limit (the owner's word, 2026-12-07); a test that sets its own limit keeps it for all.
+const limitFree = new Map();
+const freeOfLimit = async (userId) => {
+    if (toolCallLimit !== TOOL_CALLS_AN_HOUR) return false;
+    const kept = limitFree.get(String(userId));
+    if (kept && Date.now() - kept.at < 10 * 60 * 1000) return kept.free;
+    const roles = (await User.findById(userId).select('roles').lean().catch(() => null))?.roles || [];
+    const free = hasRight(roles, RIGHTS.MANAGE_ALL_USERS);
+    limitFree.set(String(userId), { free, at: Date.now() });
+    return free;
+};
 
 // A tool that changes something waits here until the person allows or refuses it. With no answer in time it is not run.
 const permissions = new Map();
@@ -11308,7 +11319,7 @@ const notRun = (tool, input, answer) => {
 };
 const runChatTool = async (tool, input, { chat, userId, write, stopped, show, kept, offer, said }) => {
     try {
-        if (!underLimit(userId)) return { content: 'The limit on tool use for this hour has been reached. Answer without tools and say so.', failed: 'limited' };
+        if (!(await freeOfLimit(userId)) && !underLimit(userId)) return { content: 'The limit on tool use for this hour has been reached. Answer without tools and say so.', failed: 'limited' };
         const changes = typeof tool.changes === 'function' ? tool.changes(input) : tool.changes;
         // An Arena step runs with nobody to ask: it acts in connected tools only where the person allowed it on the step.
         if (changes && chat.arena && !(chat.allowedTools || []).includes('*')) return { content: 'This Arena step is not allowed to act in connected tools: the person did not switch that on for it. Do the work without it, and say what was not done.', failed: 'declined' };
