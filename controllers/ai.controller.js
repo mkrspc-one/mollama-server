@@ -10348,6 +10348,62 @@ const replyProgress = (live) => {
     return { phase: 'starting', words: 0 };
 };
 
+// What a person's replies came to, day by day and by model and computer, for the dashboard's charts: replies written,
+// tokens written and the model's own time, over the last `days` (7 to 90) beside the same span before it.
+export const usageOf = async (owner, days = 14, now = Date.now()) => {
+    const span = days * 86400000;
+    const since = new Date(now - 2 * span);
+    const start = new Date(now - span);
+    const rows = await Chat.aggregate([
+        { $match: { service: SERVICE, owner: new mongoose.Types.ObjectId(String(owner)), updatedAt: { $gte: since } } },
+        { $project: { device: 1, arena: 1, messages: { $filter: { input: '$messages', as: 'one', cond: { $and: [{ $eq: ['$$one.role', 'assistant'] }, { $gte: ['$$one.createdAt', since] }] } } } } },
+        { $unwind: '$messages' },
+        { $project: { device: 1, arena: { $ne: ['$arena', null] }, at: '$messages.createdAt', model: '$messages.model', tokens: { $ifNull: ['$messages.stats.evalCount', 0] }, ms: { $ifNull: ['$messages.stats.durationMs', 0] }, failed: { $ne: [{ $ifNull: ['$messages.errorCode', null] }, null] } } }
+    ]);
+    const dayOf = (date) => new Date(date).toISOString().slice(0, 10);
+    const daysList = Array.from({ length: days }, (_, index) => dayOf(now - (days - 1 - index) * 86400000));
+    const byDay = new Map(daysList.map((day) => [day, { day, replies: 0, tokens: 0, seconds: 0 }]));
+    const byModel = new Map();
+    const byDevice = new Map();
+    const totals = { replies: 0, tokens: 0, seconds: 0, failed: 0, arena: 0 };
+    const before = { replies: 0, tokens: 0, seconds: 0 };
+    for (const row of rows) {
+        const seconds = (row.ms || 0) / 1000;
+        if (new Date(row.at) < start) {
+            before.replies += 1;
+            before.tokens += row.tokens;
+            before.seconds += seconds;
+            continue;
+        }
+        totals.replies += 1;
+        totals.tokens += row.tokens;
+        totals.seconds += seconds;
+        if (row.failed) totals.failed += 1;
+        if (row.arena) totals.arena += 1;
+        const day = byDay.get(dayOf(row.at));
+        if (day) Object.assign(day, { replies: day.replies + 1, tokens: day.tokens + row.tokens, seconds: day.seconds + seconds });
+        const model = row.model || 'unknown';
+        const one = byModel.get(model) || { model, name: knownModels.get(model)?.name || friendlyName(model), replies: 0, tokens: 0 };
+        byModel.set(model, { ...one, replies: one.replies + 1, tokens: one.tokens + row.tokens });
+        const device = row.device ? String(row.device) : null;
+        if (device) byDevice.set(device, (byDevice.get(device) || 0) + 1);
+    }
+    const names = byDevice.size ? new Map((await Device.find({ _id: { $in: [...byDevice.keys()] } }).select('name kind hardware').lean()).map((one) => [String(one._id), one.name || 'A computer'])) : new Map();
+    const round = (value) => Math.round(value * 10) / 10;
+    return {
+        days: [...byDay.values()].map((day) => ({ ...day, seconds: round(day.seconds) })),
+        models: [...byModel.values()].sort((a, b) => b.replies - a.replies),
+        computers: [...byDevice.entries()].map(([id, replies]) => ({ id, name: names.get(id) || 'Removed computer', replies })).sort((a, b) => b.replies - a.replies),
+        totals: { ...totals, seconds: round(totals.seconds) },
+        before: { ...before, seconds: round(before.seconds) }
+    };
+};
+
+export const getUsage = asyncHandler(async (req, res) => {
+    const days = Math.min(90, Math.max(7, Math.round(Number(req.query?.days) || 14)));
+    res.status(200).json({ success: true, span: days, ...await usageOf(req.user.id, days) });
+});
+
 export const getActivity = asyncHandler(async (req, res) => {
     const ids = [...liveReplies.keys()];
     const chats = ids.length > 0
@@ -12423,8 +12479,12 @@ export const startRental = asyncHandler(async (req, res) => {
     }
 
     const key = crypto.randomBytes(32).toString('hex');
+    // Two rented machines of one card are told apart by a number: Rented A40, Rented A40 2.
+    const taken = new Set((await Device.find({ service: SERVICE, registeredBy: user, rental: { $ne: null } }).select('name').lean()).map((one) => one.name));
+    let name = `Rented ${cardName(card)}`;
+    for (let number = 2; taken.has(name); number += 1) name = `Rented ${cardName(card)} ${number}`;
     const device = await Device.create({
-        name: `Rented ${cardName(card)}`, kind: 'companion', hostname: `${user}:rented-${rental.id}`, registeredBy: user, keyHash: hashKey(key), rental: rental._id
+        name, kind: 'companion', hostname: `${user}:rented-${rental.id}`, registeredBy: user, keyHash: hashKey(key), rental: rental._id
     });
     rental.device = device._id;
     try {
@@ -13696,6 +13756,11 @@ const finishArena = (live, status, message = '') => {
     clearInterval(live.timer);
     for (const step of run.steps) {
         if (!ARENA_DOERS.has(step.acts) && !['failed', 'stopped'].includes(step.state)) step.state = status === 'stopped' ? 'stopped' : 'done';
+        // Work written before the run stopped is kept, as not reviewed, rather than thrown away with what never ran.
+        if (ARENA_DOERS.has(step.acts) && ['review', 'reviewing'].includes(step.state) && step.result) {
+            arenaLog(step, 'note', 'the run', 'Not reviewed: the run stopped before its review.');
+            arenaEndStep(step, 'done', 'Not reviewed: the run stopped before its review.');
+        }
         if (['waiting', 'working', 'review', 'reviewing', 'asking'].includes(step.state)) arenaEndStep(step, status === 'stopped' ? 'stopped' : 'skipped', status === 'stopped' ? 'Stopped.' : 'Not reached.');
     }
     saveArena(live, true);

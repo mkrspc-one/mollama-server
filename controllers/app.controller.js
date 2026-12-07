@@ -565,6 +565,28 @@ const getLogStats = asyncHandler(async (req, res, next) => {
             {$sort: {count: -1}}
         ]);
 
+        // Requests and errors day by day over the last 30 days, every day present (none is 0), for the admin page's charts.
+        const dailySince = new Date(Date.now() - 29 * 86400000);
+        dailySince.setUTCHours(0, 0, 0, 0);
+        const dailyFound = await Log.aggregate([
+            createMatchStage({timestamp: {$gte: dailySince}}),
+            {
+                $group: {
+                    _id: {$dateToString: {format: '%Y-%m-%d', date: '$timestamp'}},
+                    requests: {$sum: 1},
+                    errors: {$sum: {$cond: [{$gte: ['$statusCode', 500]}, 1, 0]}},
+                    refused: {$sum: {$cond: [{$and: [{$gte: ['$statusCode', 400]}, {$lt: ['$statusCode', 500]}]}, 1, 0]}},
+                    avgResponseTime: {$avg: '$responseTime'}
+                }
+            }
+        ]);
+        const dailyByDay = new Map(dailyFound.map((entry) => [entry._id, entry]));
+        const daily = Array.from({length: 30}, (_, index) => {
+            const day = new Date(dailySince.getTime() + index * 86400000).toISOString().slice(0, 10);
+            const found = dailyByDay.get(day);
+            return {day, requests: found?.requests || 0, errors: found?.errors || 0, refused: found?.refused || 0, avgResponseTime: found ? Math.round(found.avgResponseTime || 0) : 0};
+        });
+
         // Recent activity (hourly breakdown for last 24 hours)
         const recentActivity = await Log.aggregate([
             createMatchStage({timestamp: {$gte: startOfDay}}),
@@ -1247,7 +1269,8 @@ const getLogStats = asyncHandler(async (req, res, next) => {
                 trafficPatterns: {
                     peakHours: peakTrafficHours || [],
                     weekendVsWeekday: weekendVsWeekday || [],
-                    recentActivity: recentActivity || []
+                    recentActivity: recentActivity || [],
+                    daily
                 },
 
                 // Security & Anomaly Detection

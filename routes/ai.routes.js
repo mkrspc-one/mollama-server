@@ -82,6 +82,7 @@ router.validRoutes = [
     '/api/v1/prompts',
     '/api/v1/guide',
     '/api/v1/activity',
+    '/api/v1/usage',
     '/api/v1/guide/seen',
     '/api/v1/prompts/:id',
     '/api/v1/files/browse',
@@ -197,6 +198,7 @@ router.get('/chats/:id/export', ...signedIn, withChatId, validateRequest(chatSch
 const withPromptId = validateRequest(promptSchemas.promptId, 'params');
 
 router.get('/activity', ...signedIn, aiController.getActivity);
+router.get('/usage', ...signedIn, aiController.getUsage);
 router.get('/guide', ...signedIn, aiController.getGuide);
 router.put('/guide', ...signedIn, validateRequest(guideSchemas.update), aiController.updateGuide);
 router.post('/guide/seen', ...signedIn, validateRequest(guideSchemas.seen), aiController.markGuideSeen);
