@@ -5358,6 +5358,8 @@ export const kernelHelp = (code) => {
     const taken = [...code.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*HL\b/g)].flatMap((found) => found[1].split(',').map((one) => one.split(':')[0].trim()).filter(Boolean));
     const called = [...code.matchAll(/\bHL\.([A-Za-z_$][\w$]*)/g)].map((found) => found[1]);
     const lines = [];
+    const methods = [...new Set([...code.matchAll(/(?<![.\w$])hairline\.([A-Za-z_$][\w$]*)\s*\(/g)].map((found) => found[1]))];
+    if (methods.length > 0) lines.push(`hairline has no ${methods.slice(0, 4).map((one) => `.${one}()`).join(', ')}: it is one function, called once as the last thing in the file, hairline({ name, means, rules, range, tour, mount }). Everything that draws is taken from HL in the first line (const { Cam, fit, proj, rings, prism, solid, put, spring, register } = HL;) and used inside mount, as examples/script-shape.js shows.`);
     for (const name of new Set([...taken, ...called])) {
         if (index.has(name)) continue;
         const mine = pairsOf(name);
@@ -6205,6 +6207,46 @@ export const slipFixes = (code, errors) => {
     }
     return null;
 };
+// Small things mended in a model script before it runs, none of them what its writer meant: the whole script indented,
+// a viewer call that exists only in an editor (show_object, show), and no export at all, which is added for the part the
+// script ends with.
+export const tidyModel = (given, name) => {
+    let lines = String(given).split('\n');
+    const filled = lines.filter((line) => line.trim());
+    const margin = Math.min(...filled.map((line) => line.match(/^[ \t]*/)[0].length));
+    if (filled.length > 0 && margin > 0) lines = lines.map((line) => line.slice(Math.min(margin, line.match(/^[ \t]*/)[0].length)));
+    lines = lines.filter((line) => !/^(?:show_object|show|show_all)\(.*\)\s*$/.test(line)).filter((line) => !/^(?:from|import) ocp_vscode\b/.test(line));
+    let code = lines.join('\n');
+    if (!/\bexport_(?:step|stl)\s*\(/.test(code) && /\bbuild123d\b/.test(code)) {
+        const blocks = [...code.matchAll(/^with BuildPart\([^)]*\) as (\w+):/gm)].map((found) => `${found[1]}.part`);
+        const named = [...code.matchAll(/^(result|model|assembly|part)\s*=/gm)].map((found) => found[1]);
+        const target = named.at(-1) || blocks.at(-1);
+        if (target) code = `${code.replace(/\s+$/, '')}\nexport_step(${target}, "./output/${name}.step")\nexport_stl(${target}, "./output/${name}.stl")`;
+    }
+    return code;
+};
+// CadQuery's chained calls in a build123d script: neither library runs it. Said at once, with the shape a build123d
+// script has, instead of one error a round.
+export const cadQueryIn = (code) => {
+    const text = String(code);
+    if (!/\bbuild123d\b/.test(text) || /\bcadquery\b|\bcq\./.test(text)) return null;
+    const lines = text.split('\n');
+    const found = lines.map((line, at) => ({ line, at: at + 1 })).filter(({ line }) => /\.workplane\(|\.cutBlind\(|\.cutThruAll\(|\.faces\(\s*["'][<>|+-]|\bWorkplane\(|\.circle\(|\.rect\(|\.polygon\(|\bLinearExtrude\(|\.sketch\(\)/.test(line.replace(/#.*$/, '')));
+    if (found.length === 0) return null;
+    return [
+        `This script mixes two libraries: it imports build123d but ${found.length === 1 ? `line ${found[0].at} is` : `lines ${found.slice(0, 6).map((one) => one.at).join(', ')} are`} written the CadQuery way (${[...new Set(found.map(({ line }) => line.match(/\.?(workplane|cutBlind|cutThruAll|faces|Workplane|circle|rect|polygon|LinearExtrude|sketch)\(/)?.[1]).filter(Boolean))].slice(0, 4).join(', ')}), which build123d does not have. Nothing was run.`,
+        'A build123d part is written in blocks, not chained calls:',
+        'with BuildPart() as part:',
+        '    Box(40, 30, 10)                      # or Cylinder(radius=10, height=30), Sphere(radius=8)',
+        '    with BuildSketch(Plane.XY.offset(10)) as outline:',
+        '        Circle(radius=6)                 # or Rectangle(20, 10), Ellipse(8, 5), RegularPolygon(radius=5, side_count=6)',
+        '    extrude(amount=15)                   # mode=Mode.SUBTRACT cuts it out instead',
+        '    with Locations((10, 0, 0)):',
+        '        Hole(radius=2)',
+        'result = part.part',
+        'Parts are joined with +, cut with -, and moved with Pos(x, y, z) * shape. Write the whole script again this way and call cad_build.'
+    ].join('\n');
+};
 const buildCad = async (given, input, context, mode) => {
     const { show, kept, chat, userId } = context;
     const name0 = cadName(input?.name, mode === 'model' ? 'model' : 'mechanism');
@@ -6212,13 +6254,19 @@ const buildCad = async (given, input, context, mode) => {
     // script in an unterminated string: the last line that is only """ is dropped when their number is odd.
     const whole = given.replace(/\r\n/g, '\n').trim();
     const lone = (whole.match(/"""/g) || []).length % 2 === 1 ? whole.split('\n').map((line) => line.trim()).lastIndexOf('"""') : -1;
-    const sound = lone >= 0 ? whole.split('\n').filter((_, at) => at !== lone).join('\n') : whole;
+    const sound0 = lone >= 0 ? whole.split('\n').filter((_, at) => at !== lone).join('\n') : whole;
+    const sound = mode === 'model' ? tidyModel(sound0, name0) : sound0;
     const code = mode === 'model' ? tidyExports(sound, name0) : sound;
     const change = 'cad_change';
     const nothing = (why) => ({ content: `Nothing was run. ${why}`, failed: 'failed' });
     if (!code || code.startsWith(PROGRAM_AWAY)) return nothing(`Give the whole script, or mend the last one with ${change}.`);
     if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
     if (mode === 'model' && !/\b(build123d|cadquery)\b/.test(code)) return nothing('A CadSmith model is a build123d or CadQuery script, as references/build123d-guide.md shows: it starts with from build123d import * and ends by exporting to ./output/<name>.step and ./output/<name>.stl.');
+    const foreign = mode === 'model' ? cadQueryIn(code) : null;
+    if (foreign) {
+        keepFigure(userId, chat, { code, name: name0, mode, folder: inHome(String(input?.save_to ?? '').trim() || 'CadSmith') }, 'cad');
+        return { content: foreign, failed: 'failed' };
+    }
     if (mode === 'mechanism' && !/\bmech\b/.test(code)) return nothing('A CadSmith mechanism is written with the skill\'s mech library, as its examples are: def build(...) -> Assembly, ending with run(build()).');
     const name = name0;
     const folder = inHome(String(input?.save_to ?? '').trim() || 'CadSmith');
@@ -10215,7 +10263,8 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const mend = figure ? mendOf(mends, figure) : null;
                     const figureHeld = figure ? chatFigures.get(programKey(userId, chat)) : null;
                     const mendFacts = figure ? { kind: figure, before: keptFigure(userId, chat, figure), build: buildFor(figure, figureHeld?.[figure]), plan: figureHeld?.[`${figure}Plan`] } : null;
-                    const refusedMend = figure && !copied ? (closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : closed.get(figure) === 'shown' ? { content: 'Not run: it is shown to the user as it is, and more changes in this reply are not making it better. Stop changing it. Write your answer to the user: what is shown and what is still off about it, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
+                    const emptyChange = figure && /_change$/.test(mine.fn) && lastBuild && !lastBuild.failed && !['change', 'add', 'show', 'params', 'parts', 'size', 'pieces'].some((key) => given?.[key] !== undefined && given[key] !== null && String(given[key]).trim() !== '' && !(Array.isArray(given[key]) && given[key].length === 0));
+                    const refusedMend = figure && !copied ? (emptyChange ? { content: 'Nothing to change was given, and it is already built and shown to the user. Do not call this again. Write your answer to the user now: what is shown, in a sentence or two.' } : closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : closed.get(figure) === 'shown' ? { content: 'Not run: it is shown to the user as it is, and more changes in this reply are not making it better. Stop changing it. Write your answer to the user: what is shown and what is still off about it, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
                     const ranFigure = figure && !copied && !refusedMend && !results.has(same) && !(failedBefore?.times >= 2);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
