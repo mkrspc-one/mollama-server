@@ -3164,6 +3164,11 @@ export const readTextCalls = (text, tools) => {
         const read = jsonAt(source, one.index + one[0].length);
         if (read) add(one.index, read.end, one[1], read.value, true);
     }
+    // GPT-OSS in words (round 5): commentary to=functions.name <|constrain|>json<|message|>{...}, with or without its marks.
+    for (const one of source.matchAll(/(?:<\|start\|>\s*assistant\s*)?(?:<\|channel\|>\s*)?\bcommentary\s+to=functions\.([\w-]+)(?:\s*<\|constrain\|>\s*\w*|[ \t]+(?:json|code)\b)?\s*(?:<\|message\|>)?\s*/g)) {
+        const read = jsonAt(source, one.index + one[0].length);
+        if (read) add(one.index, read.end, one[1], read.value, true);
+    }
     // Tags, as Gemma 3 writes them: <ask_user question="..." choices=["a", "b"]/>, or the input between the open and close
     // tags. Its name="..." stands for the one input still missing.
     const tagged = [...known.keys()].map((name) => name.replace(/[^\w]/g, '\\$&')).join('|');
@@ -6620,6 +6625,33 @@ const skillOwners = (chat, withFiles) => {
 };
 // The functions that start a skill's work. Each needs its skill's page read first; changes, reads and lookups do not.
 const FIRST_BUILDS = new Set(['hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
+// Build turns (study R7, R8): a skill that builds an object or a figure. Visual Explainer's page is left out, as it is a
+// default skill for ordinary explanations.
+const BUILD_FUNCTIONS = new Set([...FIRST_BUILDS].filter((fn) => fn !== 'visual_explainer_render'));
+export const isBuildSkill = (skill) => (SKILL_FUNCTIONS[skill?.id] || []).some((entry) => BUILD_FUNCTIONS.has(entry.name));
+// Once a build skill is opened in a chat, only these are offered with its own functions, for the rest of the chat, so
+// the list changes once. Web search stays only for a request with search words.
+const BUILD_KEEP = new Set(['look_up_object', 'open_skill_file', 'open_component', 'calculator', 'save_to_files']);
+export const buildToolsOnly = (tools, opened, request) => {
+    const own = new Set(opened.flatMap((skill) => (SKILL_FUNCTIONS[skill.id] || []).map((entry) => entry.name)));
+    const searching = SEARCH_WANTED.test(String(request ?? ''));
+    return tools.filter((tool) => own.has(tool.fn) || BUILD_KEEP.has(tool.fn) || (searching && tool.fn === 'web_search'));
+};
+// Thinking set by the task when the chat sets none (study R7): off on the plain route for Qwen 3 (GPT-OSS cannot turn it
+// off, so low), and high for GPT-OSS on a build turn. A person's own setting always wins.
+const QWEN3 = /^qwen3(?![.\d])/;
+const GPT_OSS = /^gpt-oss\b/;
+const familyName = (model) => String(model ?? '').toLowerCase().replace(/^.*\//, '');
+export const thinkFor = (model, chosen, { plain = false, building = false } = {}) => {
+    if (typeof chosen === 'boolean') return chosen;
+    const base = familyName(model);
+    if (building) return GPT_OSS.test(base) ? 'high' : true;
+    if (plain) return GPT_OSS.test(base) ? 'low' : QWEN3.test(base) ? false : true;
+    return true;
+};
+// GPT-OSS's thinking goes back with its calls within a reply, as its makers ask; its Ollama template shows the thinking
+// of the assistant messages after the last user message.
+export const keepsThinking = (model) => GPT_OSS.test(familyName(model));
 // A first build that is one of the skill's own examples with little changed (a "door" that was the lever example, a
 // plank on a pivot) is sent back once without running: the example shows the calls, not the object asked for. When the
 // request names the example's own object (a pipe clamp from pipe-clamp.py), reusing it is right and nothing is said.
@@ -7096,13 +7128,15 @@ const PLAIN_LINES = () => {
 const MODEL_SAMPLING = [
     { family: /^mistral-nemo\b/, options: { temperature: 0.3 } },
     { family: /^llama3\.[12]\b/, options: { temperature: 0.6, top_p: 0.9 } },
-    { family: /^deepseek-r1\b/, options: { temperature: 0.6, top_p: 0.95 } }
+    { family: /^deepseek-r1\b/, options: { temperature: 0.6, top_p: 0.95 } },
+    // Qwen 3's card: Ollama's settings are its thinking ones, and with thinking off it asks for these.
+    { family: /^qwen3(?![.\d])/, think: false, options: { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0 } }
 ];
 // A chat's own options as Ollama takes them: thinking is a choice of its own, not a sampling option.
 const sampling = (options) => Object.fromEntries(Object.entries(options || {}).filter(([key]) => key !== 'think'));
-export const samplingFor = (model) => {
+export const samplingFor = (model, think) => {
     const base = String(model ?? '').toLowerCase().replace(/^.*\//, '');
-    return MODEL_SAMPLING.find((entry) => entry.family.test(base))?.options || {};
+    return MODEL_SAMPLING.find((entry) => entry.family.test(base) && (entry.think === undefined || entry.think === think))?.options || {};
 };
 // Limits a request sets that code can check, as IFEval checks them: a number of bullets, of sentences, a word limit,
 // only JSON, nothing else. They are said again in one line after the request, and a reply that breaks one is sent
@@ -8159,10 +8193,16 @@ const openComponentTool = () => {
                 parameters: { type: 'object', properties: { component: { type: 'string', description: 'The name of the component, or several names separated by commas, such as Card, Badge' } }, required: ['component'] }
             }
         },
-        run: async (input) => {
+        run: async (input, { kept } = {}) => {
             const found = find(input);
             if (found.length === 0 || found.some((page) => !page)) return { content: `There is no component by that name. The components are: ${COMPONENT_PAGES.map((page) => page.name).join(', ')}.`, failed: 'failed' };
-            return { content: found.map((page) => page.text).join('\n\n') };
+            // A page already given in this reply is not given again (Mistral asked for one 25 times in a row).
+            const pages = found.filter((page, at) => found.indexOf(page) === at);
+            const fresh = pages.filter((page) => kept?.get(`component:${page.name}`) !== 'page');
+            const had = pages.filter((page) => !fresh.includes(page)).map((page) => page.name);
+            for (const page of fresh) kept?.set(`component:${page.name}`, 'page');
+            const note = had.length > 0 ? `${had.join(' and ')}: ${had.length === 1 ? 'its page is' : 'their pages are'} already above in this reply. Write the component now in a \`\`\`component fence.` : '';
+            return { content: [...fresh.map((page) => page.text), note].filter(Boolean).join('\n\n') };
         }
     };
 };
@@ -8358,12 +8398,12 @@ const buildMessages = (chat, listing = false, seeing = false, capacity = Infinit
 
 // What a model wrote in a call is read again with every later step, so it counts too.
 const callTokens = (message) => (message.tool_calls || []).reduce((sum, call) => sum + estimateTokens(JSON.stringify(call.function || {})), 0);
-const promptTokens = (messages) => messages.reduce((sum, message) => sum + estimateTokens(message.content) + callTokens(message) + 4, 0);
+const promptTokens = (messages) => messages.reduce((sum, message) => sum + estimateTokens(message.content) + estimateTokens(message.thinking) + callTokens(message) + 4, 0);
 
 // How the model's room is used by the request being answered: what each part of it takes. Estimates, set right by the
 // service's own count once it has given one. `start` is how many of the messages are the conversation itself.
 const contextParts = (messages, { start, tools, marks }) => {
-    const size = (list) => list.reduce((sum, message) => sum + estimateTokens(message.content) + 4, 0);
+    const size = (list) => list.reduce((sum, message) => sum + estimateTokens(message.content) + estimateTokens(message.thinking) + 4, 0);
     const conversation = messages.slice(0, start);
     const reply = messages.slice(start);
     const from = new Map(marks.map((mark) => [mark.index, mark]));
@@ -8804,8 +8844,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const owners = light ? skillOwners(chat, withFiles) : new Map();
         const before = openedNames(chat);
         const openSkills = new Set(skillsOf(chat).filter((skill) => skill.source === 'mollama' || before.has(skill.name)).map((skill) => skill.id));
-        const offeredTools = () => (!light ? chatTools : chatTools.filter((tool) => (!owners.has(tool.fn) || owners.get(tool.fn).some((id) => openSkills.has(id))) && !(habits.few && FEW_HIDDEN.has(tool.fn)))
+        const buildsOpen = () => skillsOf(chat).filter((skill) => openSkills.has(skill.id) && isBuildSkill(skill));
+        const roomTools = () => (!light ? chatTools : chatTools.filter((tool) => (!owners.has(tool.fn) || owners.get(tool.fn).some((id) => openSkills.has(id))) && !(habits.few && FEW_HIDDEN.has(tool.fn)))
             .map((tool) => (tool.fn === 'open_skill_file' ? skillFileTool(withFiles.filter((skill) => openSkills.has(skill.id))) : tool)));
+        const offeredTools = () => (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools());
+        const searchFunctions = () => (!searching ? [] : buildsOpen().length === 0 ? SEARCH_TOOLS : SEARCH_WANTED.test(String(requestOf(chat) ?? '')) ? SEARCH_TOOLS.filter((tool) => tool.function.name === 'web_search') : []);
+        const buildTurn = () => buildsOpen().length > 0 || offeredTools().some((tool) => BUILD_FUNCTIONS.has(tool.fn));
         const reserveFor = (tools) => (tools.some((tool) => tool.fn === 'run_program' || (light && FIGURE_CALLS.has(tool.fn))) ? Math.max(REPLY_RESERVE * 2, Math.min(PROGRAM_ROOM, Math.floor(capacity / 4))) : REPLY_RESERVE * 2);
         const sizeFor = (list, extra = 0) => {
             const fitted = CONTEXT_STEPS.find((step) => step >= promptTokens(list) + REPLY_RESERVE + extra) || capacity;
@@ -8860,6 +8904,11 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             for (const [key, value] of kept) if (value === 'given') kept.delete(key);
             for (const [key, content] of results) if (content.startsWith(ALREADY_GIVEN)) results.delete(key);
         };
+        // A component page put away or cut can be asked for again.
+        const forgetPages = (mark) => {
+            if (mark.fn !== 'open_component') return;
+            for (const name of namesIn(mark.given?.component)) kept.delete(`component:${COMPONENT_PAGES.find((page) => page.name.toLowerCase() === name.toLowerCase())?.name}`);
+        };
         const away = (mark) => {
             const held = messages[mark.index];
             delete held.images;
@@ -8869,6 +8918,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             mark.away = true;
             awayKeys.add(mark.key);
             forgetGiven(mark);
+            forgetPages(mark);
         };
         const putAway = () => {
             for (const mark of marks) {
@@ -8910,6 +8960,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             const limit = capacity - reserve - uncounted;
             const over = () => promptTokens(messages) - limit;
             if (over() > 0) putProgramsAway();
+            // Thinking sent back with earlier calls goes before what was read; the last step's stays.
+            const thoughts = messages.filter((message) => message.thinking);
+            for (const message of thoughts.slice(0, -1)) {
+                if (over() <= 0) break;
+                delete message.thinking;
+            }
             for (const pages of [false, true]) {
                 for (const mark of marks) {
                     if (over() <= 0) return;
@@ -8925,6 +8981,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 const cut = Math.min(text.length - PUT_AWAY_MIN_CHARS, over() * 4 + 400);
                 if (cut <= 0) continue;
                 forgetGiven(mark);
+                forgetPages(mark);
                 held.content = `${text.slice(0, text.length - cut)}\n\n[Cut here: the last ${cut.toLocaleString('en-GB')} characters are more than this model can read at once. Ask for a smaller part, and keep what you need with save_note.]`;
             }
         };
@@ -8942,15 +8999,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 makeRoom();
                 round += 1;
                 const counted = promptTokens(messages);
+                const think = facts.capabilities.includes('thinking') ? thinkFor(chat.model, chat.options?.think, { plain: plainRoute, building: buildTurn() }) : undefined;
                 const request = {
                     model: chat.model,
                     messages,
                     stream: true,
-                    options: { num_predict: -1, ...samplingFor(chat.model), ...sampling(chat.options), num_ctx: room },
+                    options: { num_predict: -1, ...samplingFor(chat.model, think), ...sampling(chat.options), num_ctx: room },
                     keep_alive: `${settings.keepAliveMinutes}m`
                 };
-                if (facts.capabilities.includes('thinking')) request.think = chat.options?.think !== false;
-                const functions = searching || chatTools.length > 0 ? [...(searching ? SEARCH_TOOLS : []), ...offeredTools().map((tool) => tool.definition)] : [];
+                if (think !== undefined) request.think = think;
+                const functions = searching || chatTools.length > 0 ? [...searchFunctions(), ...offeredTools().map((tool) => tool.definition)] : [];
                 const wordKey = `${currentTarget()?.id ?? ''} ${chat.model}`;
                 const inWords = functions.length > 0 && (facts.wordy || learnedWordy.has(wordKey));
                 let seen = 0;
@@ -8974,6 +9032,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 let stepTokens = 0;
                 write({ type: 'context', context: presentContext(live.context) });
                 let said = '';
+                let thought = '';
                 let endedBy = null;
                 let unread = false;
                 let loopChecked = 0;
@@ -8989,6 +9048,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     if (part.message?.tool_draft) write({ type: 'draft', text: String(part.message.tool_draft) });
                     if (part.message?.thinking) {
                         reply.thinking += part.message.thinking;
+                        thought += part.message.thinking;
                         write({ type: 'thinking', text: part.message.thinking });
                     }
                     if (part.message?.content) {
@@ -9415,7 +9475,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 }
                 if (calls.length === 0 || gone) break;
 
-                messages.push({ role: 'assistant', content: said, tool_calls: calls });
+                messages.push({ role: 'assistant', content: said, tool_calls: calls, ...(thought && keepsThinking(chat.model) ? { thinking: thought } : {}) });
                 lastWords = said.trim();
                 let ended = false;
                 const offered = [...(searching ? SEARCH_TOOLS.map((tool) => tool.function.name) : []), ...chatTools.map((tool) => tool.fn)];
@@ -9451,7 +9511,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     if (copied) copyWarned.add(mine.fn);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
-                    const outcome = copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) ? { content: results.get(same) } : results.has(same) ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
+                    const outcome = copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) && mine?.fn !== 'open_component' ? { content: results.get(same) } : results.has(same) && mine?.fn !== 'open_component' ? { content: `You already called ${mine ? mine.fn : name} with the same input in this reply. What it gave you then is above and has not changed: use it and go on with your answer.\n\n${clip(results.get(same), 2000)}` } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
                         mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
                             : offered.includes(name) ? runSearchTool(name, input)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
