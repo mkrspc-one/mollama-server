@@ -1244,8 +1244,10 @@ const effectiveHardware = (device) => {
     // A Mac read by an older desktop app has no graphics recorded. An Apple chip always has them, so they are worked out here.
     const appleChip = /^Apple /.test(detected.cpu || '') ? 'arm64' : '';
     const [apple] = detected.gpus?.length ? [] : appleGpus({ platform: detected.platform, arch: appleChip, cpu: detected.cpu, memoryMb: detected.memoryMb || 0 });
-    const gpuName = overrides.gpuName || detected.gpus?.[0]?.name || apple?.name || null;
-    const gpuMemoryMb = overrides.gpuMemoryMb ?? (detected.gpuMemoryMb || apple?.memoryMb || 0);
+    // A rented machine's cards hold one model together (Ollama spreads it over them), so their memory is counted together.
+    const several = device?.rental && (detected.gpus?.length || 0) > 1 ? detected.gpus : null;
+    const gpuName = overrides.gpuName || (several ? `${several[0].name} × ${several.length}` : null) || detected.gpus?.[0]?.name || apple?.name || null;
+    const gpuMemoryMb = overrides.gpuMemoryMb ?? (several ? several.reduce((sum, gpu) => sum + (gpu.memoryMb || 0), 0) : null) ?? (detected.gpuMemoryMb || apple?.memoryMb || 0);
 
     return {
         memoryMb: overrides.memoryMb ?? detected.memoryMb ?? null,
@@ -1263,6 +1265,26 @@ const effectiveHardware = (device) => {
         platform: detected.platform || null,
         form: formOf(detected, gpuMemoryMb)
     };
+};
+
+// A rented machine with several cards: their name, how many and each one's memory, from what it reported, else from
+// its rental. It is shown as a pool of its cards, though it is one machine and never pooled with llama.cpp.
+const shortCard = (name) => String(name || '').replace(/^nvidia\s+/i, '').trim();
+export const machineCards = (device, rental = null) => {
+    if (!device?.rental) return null;
+    const gpus = device.hardware?.gpus || [];
+    const count = gpus.length || rental?.card?.count || 1;
+    if (count < 2) return null;
+    return gpus.length
+        ? { gpu: shortCard(gpus[0].name), count, memoryMb: gpus[0].memoryMb || 0 }
+        : { gpu: shortCard(rental.card.gpu), count, memoryMb: Math.round((rental.card.memoryMb || 0) / count) };
+};
+export const machinePoolName = (cards) => `Pool: ${cards.gpu} × ${cards.count}, rented`;
+export const MACHINE_NOTE = (count, name) => `These ${count} cards share one rented machine, ${name}: Ollama spreads a model over them by itself, which is faster than pooling separate computers.`;
+const openRentalsOf = async (devices) => {
+    const ids = devices.filter((device) => device.rental).map((device) => device.rental);
+    if (!ids.length) return new Map();
+    return new Map((await Rental.find({ _id: { $in: ids }, service: SERVICE })).map((rental) => [String(rental.id), rental]));
 };
 
 const homesOf = (computer) => {
@@ -1372,11 +1394,18 @@ export const listDevices = asyncHandler(async (req, res) => {
     const local = localEnabled() ? await getLocalDevice() : null;
     const devices = [...(local ? [local] : []), ...await ownDevices(req.user.id)];
     const target = currentTarget();
+    // In the chat's picker a rented machine with several cards is named like a pool.
+    const picking = req.query?.with === 'online';
+    const rentals = picking ? await openRentalsOf(devices) : new Map();
+    const named = (device, shown) => {
+        const cards = picking ? machineCards(device, rentals.get(String(device.rental))) : null;
+        return cards ? { ...shown, name: machinePoolName(cards), cards: cards.count } : shown;
+    };
 
     res.status(200).json({
         success: true,
         devices: [
-            ...await Promise.all(devices.map(async (device) => presentDevice(device, await ollamaOf(device)))),
+            ...await Promise.all(devices.map(async (device) => named(device, presentDevice(device, await ollamaOf(device))))),
             ...(req.query?.with === 'online' ? [await presentPool(req.user.id)].filter(Boolean) : []),
             ...(req.query?.with === 'online' ? (await shownProviders(req, { usable: true })).map(presentOnlineDevice) : [])
         ],
@@ -1838,6 +1867,12 @@ export const poolScene = ({ computers = [], networks = [], checks = null, main =
         state: pair.verdict === 'blocked' ? 'error' : 'works',
         plug: [pair.a, pair.b].every((id) => (byId.get(id).cables || []).includes('thunderbolt')) ? 'thunderbolt' : 'ethernet'
     }));
+    // The cards of one rented machine are joined by the machine itself: no network, nothing to check.
+    const machines = new Map();
+    for (const one of computers) if (one.machine) machines.set(one.machine, [...(machines.get(one.machine) || []), one]);
+    for (const cards of machines.values()) {
+        for (let at = 1; at < cards.length; at += 1) cables.push({ a: cards[at - 1].id, b: cards[at].id, state: cards[at].online ? 'works' : 'plain', plug: 'machine' });
+    }
     const homes = new Map();
     for (const one of computers) {
         for (const home of one.homes || []) {
@@ -2088,8 +2123,20 @@ const presentPools = async (userId) => {
     };
     // A rented computer stands in the drawing too, apart and dimmed, so nobody wonders where it went. It is never in a
     // group, a check or an order: it is in a data centre, reachable only over the internet, and opens no door.
-    const rented = (await ownDevices(userId)).filter((device) => device.rental).map((device) => {
+    const hired = (await ownDevices(userId)).filter((device) => device.rental);
+    const rentals = await openRentalsOf(hired);
+    const rented = hired.flatMap((device) => {
         const hardware = effectiveHardware(device) || {};
+        // A machine with several cards stands as a pool of its cards, joined by the machine itself.
+        const cards = machineCards(device, rentals.get(String(device.rental)));
+        if (cards) {
+            return Array.from({ length: cards.count }, (unused, at) => ({
+                id: `${device.id}:card:${at + 1}`, machine: device.id, name: `${cards.gpu} ${at + 1}`, online: isOnline(device), form: 'card', platform: hardware.platform || null,
+                gpuMemoryMb: cards.memoryMb, memoryMb: hardware.memoryMb || 0, cards: [], cables: [], homes: [],
+                reason: 'cards', message: MACHINE_NOTE(cards.count, shownName(device)), publicNetworks: [], role: 'off', setup: null, progress: null, lending: false,
+                reachable: null, through: [], over: null, detail: null, known: true, problems: [], together: { count: cards.count, gpuMemoryMb: cards.memoryMb * cards.count, name: shownName(device) }
+            }));
+        }
         return {
             id: device.id, name: shownName(device), online: isOnline(device), form: 'server', platform: hardware.platform || null,
             gpuMemoryMb: hardware.gpuMemoryMb || 0, memoryMb: hardware.memoryMb || 0, cards: hardware.cards || [], cables: [], homes: [],
@@ -11904,7 +11951,7 @@ const holdsOf = (rental) => {
     const extra = (rental.extended || []).filter((one) => one.hold);
     return [{ hold: holdOf(rental), amount: rental.limit - extra.reduce((sum, one) => sum + one.amount, 0) }, ...extra.map((one) => ({ hold: one.hold, amount: one.amount }))];
 };
-const cardName = (card) => `${card.count > 1 ? `${card.count} x ` : ''}${card.gpu}`;
+const cardName = (card) => `${card.gpu}${card.count > 1 ? ` × ${card.count}` : ''}`;
 
 // Who may rent is App Base's rights: RENT_COMPUTERS, held by owners and admins only for now (the owner's word,
 // 2026-11-27, until pricing is settled in Stage 6C). Test credit is not real money, but a rental spends real money at
@@ -12147,7 +12194,7 @@ export const startRental = asyncHandler(async (req, res) => {
         let last = null;
         for (const option of candidates) {
             try {
-                const machine = await option.provider.create({ name: rental.machine.name, flavor: option.card.flavor, script: option.provider.id === 'runpod' ? containerScript(link) : machineScript(link) });
+                const machine = await option.provider.create({ name: rental.machine.name, flavor: option.card.flavor, count: option.card.count || 1, script: option.provider.id === 'runpod' ? containerScript(link) : machineScript(link) });
                 started = { option, machine };
                 break;
             } catch (error) {
