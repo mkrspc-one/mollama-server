@@ -463,6 +463,18 @@ const resolveOllamaHost = async () => {
 
 // Which device a request works on: the server's own computer, one of the person's linked computers, or none.
 const deviceScope = new AsyncLocalStorage();
+// Whether the model answering is a strong coder (2026-12-08): one the public boards rank high for writing code, or an
+// online service a person joined with a key of their own. A strong coder writes build scripts as it sees fit; the others
+// are steered to the forms the server builds from (shape_build, make_file).
+const coderScope = new AsyncLocalStorage();
+export const STRONG_CODER = 90;
+export const strongCoder = async (model, target = currentTarget()) => {
+    if ((guideScore(model, 'coding')?.score ?? 0) >= STRONG_CODER) return true;
+    if (target?.kind !== 'cloud') return false;
+    const provider = await Provider.findOne({ _id: target.id, service: SERVICE }).select('kind').lean().catch(() => null);
+    return Boolean(provider && provider.kind !== CLOUD_SERVICE.id);
+};
+const isStrongCoder = () => coderScope.getStore() === true;
 const LOCAL_TARGET = { kind: 'local', id: null };
 const NO_TARGET = { kind: 'none', id: null };
 const DEVICE_HOST = 'http://device.mollama';
@@ -4267,11 +4279,15 @@ export const HERE_NOTES = {
         ['Before delivery', 'the render\'s report is your check. You cannot see the page, so say only what the report found.']
     ] }
 };
-export const hereNotes = (skill) => {
+// What a strong coder is told in place of a line of HERE_NOTES: both ways are open and it picks.
+const STRONG_NOTES = {
+    'Phase 2: Generate the Python CAD Script': 'write the build123d script for cad_build (never CadQuery; it runs there, nothing is installed). Use shape_build instead where it serves better: soft or organic shapes, and a colour and material for each part; a shape_build step can also be a script of its own (shape "script") for a part only code makes exactly.'
+};
+export const hereNotes = (skill, strong = isStrongCoder()) => {
     const notes = HERE_NOTES[skill?.id];
     const ready = (name) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === name && (!entry.ready || entry.ready()));
     if (!notes || !ready(notes.fn)) return '';
-    const lines = notes.steps.filter(([, , needs]) => !needs || ready(needs)).map(([step, here]) => `- ${step}: ${here}`);
+    const lines = notes.steps.filter(([, , needs]) => !needs || ready(needs)).map(([step, here]) => `- ${step}: ${(strong && STRONG_NOTES[step]) || here}`);
     return `\n\nIN THIS CHAT\nThese steps of the skill work differently here. Follow these lines where they differ from the skill's page.\n${lines.join('\n')}`;
 };
 // A model often names a skill by part of its name ("hairline" for Hairline Create): taken when only one skill fits.
@@ -5617,6 +5633,7 @@ const SHAPE_FORMS = {
     stations: { needs: ['axis', 'sections'], check: (step) => (step.axis && !['x', 'y', 'z'].includes(step.axis) ? 'axis is "x", "y" or "z"' : Array.isArray(step.sections) && (step.sections.length < 2 || step.sections.some((one) => !Number.isFinite(Number(one?.at)) || !one?.shape || !numbers(one?.size, 1))) ? 'sections is at least 2, each {at, shape, size}' : ''), example: '{"make":"hull","shape":"stations","axis":"x","sections":[{"at":0,"shape":"circle","size":[20]},{"at":60,"shape":"oval","size":[40,30]},{"at":120,"shape":"circle","size":[10]}]}' },
     along: { needs: ['path', 'section'], example: '{"make":"handle","shape":"along","path":{"points":[[40,0,20],[60,0,45],[40,0,70]],"smooth":true},"section":{"oval":[12,8]}}' },
     surface: { needs: ['size', 'heights', 'thickness'], example: '{"make":"seat","shape":"surface","size":[400,400],"heights":[[0,5,0],[5,10,5],[0,5,0]],"thickness":20}' },
+    script: { needs: ['code'], check: (step) => (step.code && !/\bpart\s*=/.test(String(step.code)) ? 'code must set part to the solid it makes' : ''), example: '{"make":"gear","shape":"script","code":"from build123d import *\npart = extrude(Circle(20) - Circle(4), 8)"}' },
     organic: { needs: ['blobs'], check: (step) => (Array.isArray(step.blobs) && step.blobs.some((one) => !one?.shape || !numbers(one?.at, 3) || !numbers(one?.size, 1)) ? 'each blob is {shape, at:[x,y,z], size}' : ''), example: '{"make":"duck","shape":"organic","blobs":[{"shape":"ellipsoid","at":[0,0,30],"size":[40,30,25]},{"shape":"sphere","at":[30,0,60],"size":[18]}],"smooth":8}' }
 };
 export const shapeSpecFaults = (input) => {
@@ -5651,7 +5668,7 @@ const SHAPE_BUILD = {
     label: 'Make an object',
     doing: 'Making the object…',
     ready: () => sandboxReady() && Boolean(shapesLibrary()),
-    description: 'Makes a detailed 3D object from a description of how it is made, with colours and textures, and shows it in the chat. Use this instead of writing a script.\nGive: name, steps in order, materials.\nA step makes a part (make: its name, shape: box, cylinder, sphere, cone, torus, tube, turned [outline of r,z points], extruded, stations [cross-sections along an axis], along [a section swept along a path], surface [grid of heights], organic [soft blobs, for living or sculpted shapes]) placed with at, turn or on; or does something (do: hollow, blend [smooth join], join, cut, round, chamfer, holes, row, around, mirror, knurl, ribs, text, studs, seam).\nmaterials: per part, a preset (steel, brass, oak, ceramic, porcelain, glass, rubber, black plastic, colored plastic, fabric, leather, stone...) with color and texture (woodgrain, brushed, fabric, leather, stone, marble, speckle, knit).\nBack: its measured size and three views, or the step that is wrong.',
+    description: 'Makes a detailed 3D object from a description of how it is made, with colours and textures, and shows it in the chat.\nGive: name, steps in order, materials.\nA step makes a part (make: its name, shape: box, cylinder, sphere, cone, torus, tube, turned [outline of r,z points], extruded, stations [cross-sections along an axis], along [a section swept along a path], surface [grid of heights], organic [soft blobs, for living or sculpted shapes], script [code: a build123d script that sets part to the solid it makes]) placed with at, turn or on; or does something (do: hollow, blend [smooth join], join, cut, round, chamfer, holes, row, around, mirror, knurl, ribs, text, studs, seam).\nmaterials: per part, a preset (steel, brass, oak, ceramic, porcelain, glass, rubber, black plastic, colored plastic, fabric, leather, stone...) with color and texture (woodgrain, brushed, fabric, leather, stone, marble, speckle, knit).\nBack: its measured size and three views, or the step that is wrong.',
     parameters: {
         type: 'object',
         properties: {
@@ -9071,7 +9088,7 @@ export const planChat = asyncHandler(async (req, res) => {
         steps = readPlan(answer?.message?.content, skills, functions);
         if (steps) written = 'model';
         // An object is described rather than scripted wherever the shapes library can make it.
-        if (steps && functions.includes('shape_build')) steps = steps.map((step) => (step.fn === 'cad_build' ? { ...step, fn: 'shape_build' } : step));
+        if (steps && functions.includes('shape_build') && !(await strongCoder(chat.model))) steps = steps.map((step) => (step.fn === 'cad_build' ? { ...step, fn: 'shape_build' } : step));
     } catch (error) {
         logger.info('[Chat] The plan was made by rule', { chatId: chat.id, error: clip(error?.message || '', 120) });
     }
@@ -10520,6 +10537,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         if (res) res.status(400).json({ success: false, message: problem });
         return;
     }
+    coderScope.enterWith(await strongCoder(chat.model).catch(() => false));
     if (!chat.titled && chat.messages.filter((message) => message.role === 'user').length === 1) {
         chat.title = titleFrom(chat.messages[0].content);
     }

@@ -28,6 +28,7 @@ MAKE step  {"make": "<part name>", "shape": "<shape>", ...fields, placement}
   along {path:{points:[[x,y,z],...], smooth:bool} or {arc:{from,through,to}},
          section:{circle:[d]} | {oval:[w,h]} | {rect:[w,h]} | {rounded:[w,h,r]}}
   surface {size:[x,y], heights:[[z,...],...] (rows run along y, values along x), thickness}
+  script {code: a build123d script that sets part to the solid it makes; "from build123d import *" is done}
   organic {blobs:[{shape:"sphere|ellipsoid|capsule|box|torus", at:[x,y,z], size:[...], turn:[..], carve:bool}],
            smooth: mm, detail:"low|medium|high"}
      sizes: sphere [radius]; ellipsoid [rx,ry,rz] radii; capsule [radius,length] along z;
@@ -682,7 +683,34 @@ def mk_surface(st):
     return norm(solid), "box"
 
 
-MAKERS = {"box": mk_box, "cylinder": mk_cylinder, "sphere": mk_sphere, "cone": mk_cone, "torus": mk_torus, "tube": mk_tube,
+def mk_script(st):
+    """A part only code makes exactly: a build123d script that sets part to the solid it makes. It is placed, joined,
+    coloured and checked like any other part."""
+    code = getstr(st, "code")
+    space = {"__name__": "shape_script"}
+    exec("from build123d import *", space)
+    try:
+        exec(compile(code, f"step {CUR['n']} script", "exec"), space)
+    except SpecError:
+        raise
+    except Exception as error:
+        import traceback
+        where = [frame for frame in traceback.extract_tb(error.__traceback__) if frame.filename.startswith("step ")]
+        line = f" (script line {where[-1].lineno})" if where else ""
+        fail(f"the script stopped{line}: {type(error).__name__}: {error}")
+    made = space.get("part")
+    if made is None:
+        fail("the script must set part to the solid it makes")
+    if hasattr(made, "part") and not isinstance(made, b.Shape):
+        made = made.part
+    if isinstance(made, (list, tuple)):
+        made = b.Compound(list(made))
+    if not isinstance(made, b.Shape) or not made.solids():
+        fail("part must be a build123d solid (a Part, Solid or Compound with solids)")
+    return made, "box"
+
+
+MAKERS = {"script": mk_script, "box": mk_box, "cylinder": mk_cylinder, "sphere": mk_sphere, "cone": mk_cone, "torus": mk_torus, "tube": mk_tube,
           "turned": mk_turned, "extruded": mk_extruded, "stations": mk_stations, "along": mk_along, "surface": mk_surface}
 CENTRED = {"sphere", "torus"}
 CENTRE_XY = {"cylinder", "cone", "tube"}
