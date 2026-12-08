@@ -5754,22 +5754,46 @@ elif kind == 'xlsx':
     book.save(out)
 elif kind == 'pptx':
     from pptx import Presentation
+    from pptx.util import Inches, Pt
     deck = Presentation()
+    def place(page, index):
+        for shape in page.placeholders:
+            if shape.placeholder_format.idx == index:
+                return shape
+        return None
+    def heading(page, text):
+        shape = page.shapes.title or place(page, 0)
+        if shape is None:
+            shape = page.shapes.add_textbox(Inches(0.5), Inches(0.3), Inches(9), Inches(1))
+            shape.text_frame.paragraphs[0].font.size = Pt(32)
+        shape.text_frame.text = text
     if title:
         first = deck.slides.add_slide(deck.slide_layouts[0])
-        first.shapes.title.text = title
-        if spec.get('subtitle'):
-            first.placeholders[1].text = spec['subtitle']
+        heading(first, title)
+        under = place(first, 1)
+        if under is not None:
+            if spec.get('subtitle'):
+                under.text_frame.text = str(spec['subtitle'])
+            else:
+                under._element.getparent().remove(under._element)
     for slide in spec.get('slides', []):
+        if not isinstance(slide, dict):
+            slide = {'title': str(slide)}
         page = deck.slides.add_slide(deck.slide_layouts[1])
-        page.shapes.title.text = slide.get('title', '')
-        body = page.placeholders[1].text_frame
+        heading(page, str(slide.get('title') or ''))
+        items = slide.get('bullets') or []
+        if isinstance(items, str):
+            items = [items]
+        holder = place(page, 1)
+        if holder is None:
+            holder = page.shapes.add_textbox(Inches(0.5), Inches(1.5), Inches(9), Inches(5))
+        body = holder.text_frame
         body.clear()
-        for index, item in enumerate(slide.get('bullets', [])):
+        for index, item in enumerate(items):
             paragraph = body.paragraphs[0] if index == 0 else body.add_paragraph()
             paragraph.text = str(item)
         if slide.get('notes'):
-            page.notes_slide.notes_text_frame.text = slide['notes']
+            page.notes_slide.notes_text_frame.text = str(slide['notes'])
     deck.save(out)
 print('made', out)
 `;
