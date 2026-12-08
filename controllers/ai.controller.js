@@ -8973,11 +8973,22 @@ const readPlan = (text, skills, functions) => {
 export const planChat = asyncHandler(async (req, res) => {
     const chat = await findChat(req, res);
     if (!chat) return;
+    // Loading the chat's model can take longer than the usual request limit.
+    req.setTimeout(0);
+    res.setTimeout(0);
     const text = String(req.body.content || '').trim();
     const started = Date.now();
+    // The skills the person turned on come first: a skill that is off is only looked for when none of theirs fits,
+    // and skills Mollama wrote for its own pages (the Arena master's) are never brought in.
     const library = skillsFor(chat.owner).filter((skill) => !OWN_PLAN_SKILLS.has(skill.id));
-    const found = searchOn ? (await searchSkills(library, text, { limit: 6 }).catch(() => [])).filter((hit) => hit.matches).slice(0, 3) : [];
-    const skills = found.map((hit) => hit.skill);
+    const onIds = new Set(skillsOf(chat).map((skill) => skill.id));
+    const mine = library.filter((skill) => onIds.has(skill.id));
+    const search = async (from) => (searchOn && from.length ? (await searchSkills(from, text, { limit: 6 }).catch(() => [])).filter((hit) => hit.matches).map((hit) => hit.skill) : []);
+    let skills = (await search(mine)).slice(0, 3);
+    // Search may miss a file skill that is on in the chat; one the request's words name (a Word letter, a PDF) is
+    // offered before anything that is off.
+    if (skills.length === 0) skills = mine.filter((skill) => FILE_SKILLS.some(([words, id]) => id === skill.id && words.test(text)));
+    if (skills.length === 0) skills = (await search(library.filter((skill) => !onIds.has(skill.id) && skill.source !== 'mollama'))).slice(0, 2);
     if (!planNeeded(text) && skills.length === 0) return res.status(200).json({ success: true, needed: false });
     const functions = [...new Set(skills.flatMap((skill) => (SKILL_FUNCTIONS[skill.id] || []).filter((tool) => !tool.ready || tool.ready()).map((tool) => tool.name)))];
     deviceScope.enterWith(await chatTarget(req, chat));
@@ -8987,7 +8998,7 @@ export const planChat = asyncHandler(async (req, res) => {
         installed = ((await ollama.list().catch(() => ({ models: [] }))).models || []).map((model) => model.name);
         const facts = await modelFacts(ollama, chat.model);
         const ask = [
-            'Plan how to do the request below in 2 to 5 short steps, each one thing done. Do not do the request.',
+            'Plan how to do the request below in as few short steps as it needs (1 to 5), each one thing done. When one function does the whole job, the plan is that one step. Do not do the request, and do not add steps to gather information, ask questions or design before the work.',
             skills.length ? `Skills that fit (use their id): ${skills.map((skill) => `${skill.id} (${skill.name})`).join(', ')}.` : 'No skill fits; plan with plain writing.',
             functions.length ? `Functions those skills bring: ${functions.join(', ')}.` : '',
             'Answer with JSON only, in this shape: {"steps":[{"title":"what this step does","skill":"a skill id or empty","function":"a function name or empty"}]}',
