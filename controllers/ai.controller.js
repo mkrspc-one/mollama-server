@@ -467,7 +467,8 @@ const deviceScope = new AsyncLocalStorage();
 // online service a person joined with a key of their own. A strong coder writes build scripts as it sees fit; the others
 // are steered to the forms the server builds from (shape_build, make_file).
 const coderScope = new AsyncLocalStorage();
-export const STRONG_CODER = 90;
+// On SWE-bench Verified's scale (2026-12-08): the share of real issues solved; the best open models solve about 60%.
+export const STRONG_CODER = 55;
 export const strongCoder = async (model, target = currentTarget()) => {
     if ((guideScore(model, 'coding')?.score ?? 0) >= STRONG_CODER) return true;
     if (target?.kind !== 'cloud') return false;
@@ -8850,19 +8851,31 @@ export const trimTail = (text) => {
 // a model's score for a kind of work is the average of its ranks there. A model no board lists has no score; the plan
 // says so rather than guessing. Image and 3D generation have no keyless public scores yet.
 export const GUIDE_SOURCES = {
+    swebench: 'https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json',
     aider: 'https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml',
-    livecodebench: 'https://livecodebench.github.io/performances_generation.json',
-    bigcodebench: 'https://datasets-server.huggingface.co/rows?dataset=bigcode%2Fbigcodebench-results&config=default&split=train',
     openvlm: 'http://opencompass.openxlab.space/assets/OpenVLM.json',
     rapidata: 'https://datasets-server.huggingface.co/rows?dataset=Rapidata%2Fimage-to-3d-single-object-human-feedback-benchmark&config=default&split=train',
     hub: 'https://huggingface.co/api/models/'
 };
 const GUIDE_WEEK = 7 * 24 * 60 * 60 * 1000;
 export const GUIDE_KINDS = { coding: 'writing code and scripts', vision: 'reading pictures', reasoning: 'reasoning', models3d: 'making 3D models' };
-// 3D generators whose weights anyone can download, so the plan may suggest them.
-const OPEN_3D = /trellis|hunyuan ?3d|triposr|tripo ?sr|instantmesh|stable ?fast ?3d|sf3d|spar3d|step1x|lgm|crm/i;
+// The open models Mollama recommends for each specialist job, kept by hand (2026-12-08): the public boards list few of
+// the small open models people run, and older boards ranked 2024 models first. Scores come from current results only.
+export const SPECIALIST_PICKS_FILE = path.join(import.meta.dirname, '..', 'instructions', 'specialist-picks.json');
+let picksRead = null;
+const specialistPicks = () => {
+    if (!picksRead) {
+        try {
+            picksRead = JSON.parse(fs.readFileSync(SPECIALIST_PICKS_FILE, 'utf8'));
+        } catch {
+            picksRead = {};
+        }
+    }
+    return picksRead;
+};
+// 3D generators whose weights anyone can download.
+const OPEN_3D = /trellis|hunyuan ?3d|triposr|tripo ?sr|instantmesh|stable ?fast ?3d|sf3d|spar3d|step1x|lgm|crm/i;
 let guideFetch = (url) => fetch(url, { headers: { 'User-Agent': 'mollama-model-guide/1.0' }, signal: AbortSignal.timeout(60000) });
-export const setGuideFetch = (fn) => { guideFetch = fn || ((url) => fetch(url, { headers: { 'User-Agent': 'mollama-model-guide/1.0' }, signal: AbortSignal.timeout(60000) })); };
 // One name for a model wherever it is listed: "Qwen2.5-Coder-7B-Instruct", "qwen2.5-coder:7b" and "Qwen/Qwen2.5-Coder-7B"
 // are all "qwen2.5 coder 7b".
 export const guideKey = (name) => String(name || '').toLowerCase()
@@ -8876,27 +8889,21 @@ const rankOf = (entries) => {
     sorted.forEach((entry, at) => ranks.set(entry.key, sorted.length > 1 ? Math.round((at / (sorted.length - 1)) * 100) : 100));
     return ranks;
 };
-const readAider = (text) => {
+// SWE-bench Verified: the share of real repository issues a model resolved, the best result each model has.
+export const readSweBench = (data) => {
+    const board = (data?.leaderboards || []).find((one) => /verified/i.test(one?.name || ''));
+    return (board?.results || []).map((row) => ({ name: String(row.model_display || row.name || ''), also: String(row.name || ''), value: Number(row.resolved), date: row.date || null, open: row.os_model === true })).filter((row) => row.name && Number.isFinite(row.value));
+};
+export const readAider = (text) => {
     const rows = [];
     for (const block of String(text).split(/\n- /)) {
         const model = block.match(/\bmodel:\s*(.+)/)?.[1]?.trim();
         const value = Number(block.match(/\bpass_rate_2:\s*([\d.]+)/)?.[1]);
-        if (model && Number.isFinite(value)) rows.push({ name: model, value });
+        const date = block.match(/\bdate:\s*(\S+)/)?.[1] || null;
+        if (model && Number.isFinite(value)) rows.push({ name: model, value, date });
     }
     return rows;
 };
-const readLiveCode = (data) => {
-    const by = new Map();
-    for (const one of data?.performances || []) {
-        const held = by.get(one.model) || { total: 0, count: 0 };
-        held.total += Number(one['pass@1']) || 0;
-        held.count += 1;
-        by.set(one.model, held);
-    }
-    const links = new Map((data?.models || []).map((model) => [model.model_repr, model.link]));
-    return [...by.entries()].filter(([, held]) => held.count >= 50).map(([name, held]) => ({ name, value: held.total / held.count, link: links.get(name) }));
-};
-const readBigCode = (pages) => pages.flatMap((page) => (page?.rows || []).map(({ row }) => ({ name: row.model, value: Number(row.instruct ?? row.complete), link: row.link }))).filter((row) => Number.isFinite(row.value));
 const readVision = (data) => Object.entries(data?.results || {}).map(([name, one]) => {
     const overall = Object.entries(one).filter(([bench]) => bench !== 'META').map(([, scores]) => Number(scores?.Overall)).filter((value) => Number.isFinite(value) && value >= 0 && value <= 100);
     return { name, value: overall.length >= 3 ? overall.reduce((sum, value) => sum + value, 0) / overall.length : NaN, link: one?.META?.OpenSource === 'Yes' ? 'https://huggingface.co/' : undefined };
@@ -8922,11 +8929,34 @@ const readVotes3d = (pages) => {
     }
     return [...won.entries()].filter(([, held]) => held.count >= 10).map(([name, held]) => ({ name, value: (held.total / held.count) * 100, link: OPEN_3D.test(name) ? 'https://huggingface.co/' : undefined }));
 };
+// The makers' own reasoning results on a model's Hugging Face page (GPQA, MMLU-Pro, maths, AIME, BBH), averaged.
 const REASONING_TASKS = /gpqa|mmlu[_-]?pro|math|aime|bbh/i;
-const readHubResults = (data) => {
+export const readHubResults = (data) => {
     const values = (data?.evalResults || []).filter((one) => one?.data && REASONING_TASKS.test(`${one.data.dataset?.id || ''} ${one.data.dataset?.task_id || ''}`)).map((one) => Number(one.data.value)).filter((value) => Number.isFinite(value));
     const scaled = values.map((value) => (value <= 1 ? value * 100 : value));
     return scaled.length ? scaled.reduce((sum, value) => sum + value, 0) / scaled.length : null;
+};
+// The best result of a hand-kept pick on a board, by the names the board lists it under.
+const boardResult = (pick, rows) => {
+    const patterns = (pick.boards || []).map((one) => new RegExp(one, 'i'));
+    const found = (rows || []).filter((row) => patterns.some((pattern) => pattern.test(row.name) || (row.also && pattern.test(row.also))));
+    return found.sort((a, b) => b.value - a.value)[0] || null;
+};
+// Mollama's picks for coding and reasoning, each with its score and where the score came from, best first; a pick no
+// current source scores stays after them, in the list's own order.
+export const scorePicks = (picks, sources, hubScores = new Map()) => {
+    const order = (list) => [...list].sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+    const coding = (picks.coding || []).map((pick, at) => {
+        const swe = boardResult(pick, sources.swebench);
+        const aider = swe ? null : boardResult(pick, sources.aider);
+        const used = swe ? { source: 'SWE-bench Verified', row: swe } : aider ? { source: 'Aider polyglot', row: aider } : null;
+        return { name: pick.ollama, hf: pick.hf, at, score: used ? Math.round(used.row.value * 10) / 10 : null, source: used?.source || null, date: used?.row.date || null };
+    });
+    const reasoning = (picks.reasoning || []).map((pick, at) => {
+        const value = hubScores.get(pick.hf);
+        return { name: pick.ollama, hf: pick.hf, at, score: Number.isFinite(value) ? Math.round(value * 10) / 10 : null, source: Number.isFinite(value) ? 'Hugging Face, self-reported' : null, date: null };
+    });
+    return { coding: order(coding), reasoning: order(reasoning) };
 };
 // Builds the guide from every source that answers; a source that fails is left out, never guessed.
 export const buildModelGuide = async () => {
@@ -8938,17 +8968,8 @@ export const buildModelGuide = async () => {
     const sources = {};
     const settle = async (name, work) => { try { sources[name] = await work(); } catch (error) { logger.warn('[Guide] A source failed', { source: name, error: clip(error?.message || '', 120) }); } };
     await Promise.all([
+        settle('swebench', async () => readSweBench(await read(GUIDE_SOURCES.swebench))),
         settle('aider', async () => readAider(await read(GUIDE_SOURCES.aider, 'text'))),
-        settle('livecodebench', async () => readLiveCode(await read(GUIDE_SOURCES.livecodebench))),
-        settle('bigcodebench', async () => {
-            const pages = [];
-            for (let offset = 0; offset < 1000; offset += 100) {
-                const page = await read(`${GUIDE_SOURCES.bigcodebench}&offset=${offset}&length=100`);
-                pages.push(page);
-                if (!(page?.rows || []).length || offset + 100 >= (page.num_rows_total || 0)) break;
-            }
-            return readBigCode(pages);
-        }),
         settle('openvlm', async () => readVision(await read(GUIDE_SOURCES.openvlm))),
         settle('rapidata', async () => {
             const first = await read(`${GUIDE_SOURCES.rapidata}&offset=0&length=100`);
@@ -8958,40 +8979,37 @@ export const buildModelGuide = async () => {
             return readVotes3d(pages);
         })
     ]);
-    const kinds = { coding: new Map(), vision: new Map(), reasoning: new Map(), models3d: new Map() };
-    const add = (kind, source, rows) => {
-        const keyed = new Map();
-        for (const row of rows || []) {
-            const key = guideKey(row.name);
-            if (key && (!keyed.has(key) || keyed.get(key).value < row.value)) keyed.set(key, { key, value: row.value, name: row.name, link: row.link });
-        }
-        const ranks = rankOf([...keyed.values()]);
-        for (const entry of keyed.values()) {
-            const held = kinds[kind].get(entry.key) || { ranks: [], sources: [], links: [] };
-            held.ranks.push(ranks.get(entry.key));
-            held.sources.push({ source, value: Math.round(entry.value * 10) / 10 });
-            if (entry.link) held.links.push(entry.link);
-            kinds[kind].set(entry.key, held);
-        }
-    };
-    for (const name of ['aider', 'livecodebench', 'bigcodebench']) add('coding', name, sources[name]);
-    add('vision', 'openvlm', sources.openvlm);
-    add('models3d', 'rapidata', sources.rapidata);
-    // Reasoning: the results on the Hugging Face pages the coding boards link to, a few at a time.
-    const repos = [...new Set([...kinds.coding.values()].flatMap((held) => held.links).map((link) => String(link).match(/huggingface\.co\/([\w.-]+\/[\w.-]+)/)?.[1]).filter(Boolean))].slice(0, 200);
-    const reasoning = [];
+    // Reasoning: the makers' own results on each reasoning pick's Hugging Face page, a few at a time.
+    const picks = specialistPicks();
+    const hubScores = new Map();
+    const repos = [...new Set((picks.reasoning || []).map((pick) => pick.hf).filter(Boolean))];
     for (let at = 0; at < repos.length; at += 6) {
         await Promise.all(repos.slice(at, at + 6).map(async (repo) => {
             try {
                 const value = readHubResults(await read(`${GUIDE_SOURCES.hub}${repo}?expand%5B%5D=evalResults`));
-                if (value !== null) reasoning.push({ name: repo, value });
+                if (value !== null) hubScores.set(repo, value);
             } catch { /* a page that does not answer is left out */ }
         }));
     }
-    add('reasoning', 'huggingface', reasoning);
-    // `open`: a board links it to Hugging Face, so it can be downloaded; the others are online services.
-    const shaped = Object.fromEntries(Object.entries(kinds).map(([kind, map]) => [kind, Object.fromEntries([...map.entries()].map(([key, held]) => [key, { score: Math.round(held.ranks.reduce((sum, rank) => sum + rank, 0) / held.ranks.length), sources: held.sources, open: held.links.some((link) => /huggingface\.co/.test(link)) || kind === 'reasoning' }]))]));
-    return { at: new Date(), sources: Object.fromEntries(Object.entries(sources).map(([name, rows]) => [name, rows.length])), kinds: shaped };
+    const scored = scorePicks(picks, sources, hubScores);
+    // The kinds the Arena and the plan checker read: coding and reasoning from the picks (their own scores), vision and
+    // 3D ranked within their boards.
+    const kinds = { coding: {}, reasoning: {}, vision: {}, models3d: {} };
+    for (const kind of ['coding', 'reasoning']) {
+        for (const one of scored[kind]) if (one.score !== null) kinds[kind][guideKey(one.name)] = { score: Math.round(one.score), sources: [{ source: one.source, value: one.score }], open: true };
+    }
+    const ranked = (kind, source, rows) => {
+        const keyed = new Map();
+        for (const row of rows || []) {
+            const key = guideKey(row.name);
+            if (key && (!keyed.has(key) || keyed.get(key).value < row.value)) keyed.set(key, { key, value: row.value, link: row.link });
+        }
+        const ranks = rankOf([...keyed.values()]);
+        for (const entry of keyed.values()) kinds[kind][entry.key] = { score: ranks.get(entry.key), sources: [{ source, value: Math.round(entry.value * 10) / 10 }], open: /huggingface\.co/.test(entry.link || '') };
+    };
+    ranked('vision', 'openvlm', sources.openvlm);
+    ranked('models3d', 'rapidata', sources.rapidata);
+    return { at: new Date(), sources: Object.fromEntries(Object.entries(sources).map(([name, rows]) => [name, rows.length])), kinds, picks: scored };
 };
 let guideHeld = null;
 let guideBuilding = null;
@@ -9981,6 +9999,7 @@ export const listSkills = asyncHandler(async (req, res) => {
         maxOwnSkills: MAX_OWN_SKILLS,
         tools: [
             ...BUILTIN_TOOLS.map(({ id, name, description }) => ({ id, name, description, kind: 'builtin', ready: true, count: 1 })),
+            ...SPECIALISTS.map(({ id, name, description }) => ({ id, name, description, kind: 'specialist', ready: true, count: 1 })),
             ...servers.map((server) => ({ id: server.id, name: server.name, description: null, kind: server.kind, ready: server.health === 'healthy', state: TOOL_HEALTH[server.health].label, count: server.tools.length }))
         ]
     });
@@ -10235,6 +10254,7 @@ const presentChat = (chat, facts = null) => ({
     instructions: instructionsOf(chat),
     skills: skillsOf(chat).map((skill) => skill.id),
     tools: chat.tools || [],
+    specialistModels: chat.specialistModels || {},
     skillsOnly: Boolean(chat.skillsOnly),
     bare: Boolean(chat.bare),
     raw: Boolean(chat.raw),
@@ -10299,6 +10319,7 @@ const applyChatFields = (chat, body) => {
         if (key in body) chat[key] = body[key];
     }
     if ('skills' in body) chat.skills = body.skills ? skillsFor(chat.owner).filter((skill) => body.skills.includes(skill.id)).map((skill) => skill.id).slice(0, MAX_CHAT_SKILLS) : undefined;
+    if ('specialistModels' in body) chat.specialistModels = body.specialistModels && Object.keys(body.specialistModels).length ? Object.fromEntries(Object.entries(body.specialistModels).filter(([, name]) => name)) : undefined;
     if ('tools' in body) {
         chat.tools = body.tools?.length ? [...new Set(body.tools)] : undefined;
         chat.allowedTools = undefined;
@@ -12642,6 +12663,117 @@ const textOfResult = (result) => {
     return text || (result?.structuredContent ? JSON.stringify(result.structuredContent) : 'The tool returned nothing.');
 };
 
+// Specialists (Stage 8A, 2026-12-08): the chat's model hands one job to the person's best model for it, by the public
+// boards of the model guide, on the chat's own computer, and gets its answer back. Each is a tool the person turns on
+// in the chat's Tools; it is offered only when a model better than the one answering is there for that job.
+const SPECIALIST_RULES = {
+    coding: 'You are the coding specialist another model asked for help. Do the task you are given completely: write working code with what it needs, and a line or two on how to use it. No questions back; where something is not said, choose sensibly and say so in one line.',
+    reasoning: 'You are the reasoning specialist another model asked for help. Work the problem through carefully, check each step, and end with the answer on its own line, beginning "Answer:".'
+};
+export const SPECIALISTS = [
+    { id: 'ask_coder', kind: 'coding', skill: 'mollama-coding-specialist', name: 'Coding specialist', description: 'Hands a coding task to your best coding model (by public benchmarks) and gives its code back to the chat.', ask: 'Hands a coding task to a model that writes code better than you: a function, a script, a fix or a review. Give the whole task and everything it needs (language, inputs, what it must return, any code it works with); it sees nothing else of this chat. Its answer comes back for you to check and use.' },
+    { id: 'ask_reasoner', kind: 'reasoning', skill: 'mollama-reasoning-specialist', name: 'Reasoning specialist', description: 'Hands a hard question to your best reasoning model (by public benchmarks) and gives its worked answer back to the chat.', ask: 'Hands a hard question to a model that reasons better than you: maths, logic, a plan with many conditions, a puzzle. Give the whole question with every number and condition; it sees nothing else of this chat. Its worked answer comes back for you to check and use.' }
+];
+const SPECIALIST_SECONDS = 300;
+// The best of the installed models for a job by the public boards, or null when none scores above the one answering.
+export const specialistModel = (kind, installed, current) => {
+    const scoreOf = (name) => guideScore(name, kind)?.score ?? null;
+    const mine = scoreOf(current);
+    const best = [...new Set(installed.map(scoreKey).filter(Boolean))].map((name) => ({ name, score: scoreOf(name) })).filter((one) => one.score !== null && one.name !== scoreKey(current)).sort((a, b) => b.score - a.score)[0];
+    return best && (mine === null || best.score > mine) ? best : null;
+};
+// A specialist's model runs on the computer that has it: the chat's own, or another of the person's computers.
+const specialistTool = (specialist, model, device = null) => ({
+    fn: specialist.id,
+    label: specialist.name,
+    changes: false,
+    definition: { type: 'function', function: { name: specialist.id, description: `${specialist.ask} It is ${model.name}.`, parameters: { type: 'object', properties: { task: { type: 'string', description: 'The whole task or question, with everything it needs' } }, required: ['task'] } } },
+    run: async (input) => {
+        const task = String(input?.task ?? '').trim();
+        if (!task) return { content: 'Nothing was asked: give the whole task in task.', failed: 'failed' };
+        const started = Date.now();
+        const ask = async () => {
+            const ollama = await getOllama();
+            return Promise.race([
+                ollama.chat({ model: model.name, messages: [{ role: 'system', content: SKILL_BY_ID.get(specialist.skill)?.text || SPECIALIST_RULES[specialist.kind] }, { role: 'user', content: clip(task, 20000) }], stream: false, options: { num_ctx: 16384 } }),
+                new Promise((resolve, reject) => { setTimeout(() => reject(new Error('it took more than five minutes')), SPECIALIST_SECONDS * 1000).unref?.(); })
+            ]);
+        };
+        try {
+            const answer = device ? await deviceScope.run(targetOf(device), ask) : await ask();
+            const text = String(answer?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+            if (!text) return { content: `${model.name} gave no answer. Do the task yourself.`, failed: 'failed' };
+            return { content: `${model.name} (the ${specialist.name.toLowerCase()}) answered in ${Math.round((Date.now() - started) / 1000)} s:\n\n${clip(text, 12000)}\n\nCheck it, then use it in your reply in your own words; do not mention the specialist unless asked.` };
+        } catch (error) {
+            return { content: `The ${specialist.name.toLowerCase()} could not answer: ${clip(error?.message || 'it failed', 200)}. Do the task yourself.`, failed: 'failed' };
+        }
+    }
+});
+// The models a specialist may use: the ten best open models for its job on the public boards that Ollama's library
+// has, by their downloadable name, best first; the first is the one Mollama recommends.
+export const SPECIALIST_CHOICES = 10;
+export const specialistChoices = (kind, library) => {
+    const listed = new Set((library || []).flatMap((model) => (model.sizes || []).map((size) => `${model.name}:${String(size).toLowerCase()}`)));
+    return (modelGuide()?.picks?.[kind] || []).filter((one) => listed.size === 0 || listed.has(one.name)).slice(0, SPECIALIST_CHOICES)
+        .map((one) => ({ name: one.name, score: one.score, source: one.source, date: one.date }));
+};
+// The person's own computers that are online, each with the models it holds (a computer that does not answer within a
+// few seconds is listed with none).
+const computersWithModels = async (userId) => {
+    const local = localEnabled() ? await getLocalDevice() : null;
+    const devices = [...(local ? [local] : []), ...await ownDevices(userId)].filter((device) => isOnline(device) && !device.paused);
+    return Promise.all(devices.map(async (device) => {
+        const read = deviceScope.run(targetOf(device), async () => ((await (await getOllama()).list()).models || []).map((model) => model.name)).catch(() => []);
+        const models = await Promise.race([read, new Promise((resolve) => { setTimeout(() => resolve([]), LIST_PATIENCE_MS).unref?.(); })]);
+        return { device, id: String(device._id || device.id), name: device.name, models };
+    }));
+};
+const holds = (computer, name) => computer.models.some((one) => scoreKey(one) === scoreKey(name));
+// A pick is {model, device}; a pick saved as a name alone is taken as that model on any computer that has it.
+const pickOf = (value) => (typeof value === 'string' ? { model: value, device: null } : value && value.model ? { model: String(value.model), device: value.device ? String(value.device) : null } : null);
+export const listSpecialistModels = asyncHandler(async (req, res) => {
+    const specialist = SPECIALISTS.find((one) => one.id === req.params.id);
+    if (!specialist) return res.status(404).json({ success: false, message: 'Specialist not found' });
+    const computers = await computersWithModels(req.user.id);
+    const library = await libraryModels().catch(() => []);
+    const choices = specialistChoices(specialist.kind, library);
+    // Each model's download size, from the library's own page of its sizes.
+    await loadLibrarySizes(choices.map((one) => one.name.split(':')[0])).catch(() => {});
+    const sizeOf = async (name) => (await librarySizes(name.split(':')[0])).get(name.split(':')[1]) || null;
+    const models = await Promise.all(choices.map(async (one) => ({ ...one, sizeMb: await sizeOf(one.name), on: computers.filter((computer) => holds(computer, one.name)).map((computer) => ({ id: computer.id, name: computer.name })) })));
+    res.status(200).json({ success: true, specialist: specialist.id, kind: specialist.kind, recommended: models[0]?.name || null, models, computers: computers.map((computer) => ({ id: computer.id, name: computer.name })) });
+});
+const specialistsForChat = async (chat, chosen) => {
+    // A strong model is never handed a specialist it would do worse than itself: a strong coder (high on the coding
+    // boards, or an online service joined with a key, which the boards do not list) does coding and reasoning itself.
+    const wanted = SPECIALISTS.filter((one) => chosen.includes(one.id));
+    if (wanted.length === 0 || await strongCoder(chat.model).catch(() => false)) return [];
+    const computers = await computersWithModels(chat.owner);
+    // The chat's own computer is read directly, so it is always known even when it is not in the person's list.
+    const ollama = await getOllama().catch(() => null);
+    const hereModels = ollama ? ((await ollama.list().catch(() => ({ models: [] }))).models || []).map((model) => model.name) : [];
+    const here = { ...(computers.find((computer) => computer.id === String(chat.device || currentTarget().id || '')) || { id: 'here', device: null }), models: hereModels };
+    const library = await libraryModels().catch(() => []);
+    const picked = chat.specialistModels || {};
+    // The model a specialist uses, in order: the person's pick on the computer they chose (or any that has it), then
+    // the recommended one wherever it is (this chat's computer first), then the best on this chat's computer.
+    const place = (name, wantedDevice) => {
+        const order = [computers.find((computer) => computer.id === wantedDevice), here, ...computers.filter((computer) => computer.id !== here.id)].filter(Boolean);
+        return order.find((computer) => holds(computer, name)) || null;
+    };
+    return wanted.map((one) => {
+        const pick = pickOf(picked[one.id]);
+        const recommended = specialistChoices(one.kind, library)[0]?.name;
+        for (const name of [pick?.model, recommended].filter(Boolean)) {
+            if (scoreKey(name) === scoreKey(chat.model)) continue;
+            const computer = place(name, pick?.device);
+            if (computer) return specialistTool(one, { name }, computer === here ? null : computer.device);
+        }
+        const model = specialistModel(one.kind, here.models, chat.model);
+        return model ? specialistTool(one, model) : null;
+    }).filter(Boolean);
+};
+
 // Every tool the chat may use this turn, each with the name the model calls it by and the way to run it.
 const toolsForChat = async (chat, userId) => {
     // The built-in tools are always there for a model that can use tools; a chat chooses only among its connected tools.
@@ -12651,6 +12783,10 @@ const toolsForChat = async (chat, userId) => {
         taken.add(tool.id);
         return { fn: tool.id, label: tool.name, changes: false, definition: { type: 'function', function: { name: tool.id, description: tool.description, parameters: tool.parameters } }, run: async (input, context) => ({ content: await tool.run(input, context), failed: null }) };
     });
+    for (const tool of await specialistsForChat(chat, chosen).catch(() => [])) {
+        taken.add(tool.fn);
+        tools.push(tool);
+    }
     const ids = chosen.filter((id) => mongoose.isValidObjectId(id));
     const servers = ids.length ? await ToolServer.find({ _id: { $in: ids }, service: SERVICE, owner: userId, health: 'healthy' }).select('+sealed').sort({ name: 1 }) : [];
     for (const server of servers) {
