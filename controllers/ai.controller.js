@@ -11,7 +11,7 @@ import logger from '../utils/app.logger.js';
 import { asyncHandler, getNotificationService } from '../middleware/app.middleware.js';
 import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
 import User, { Connection } from '../models/user.model.js';
-import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, HubKey, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
+import { SERVICE, Device, Preference, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, HubKey, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
     GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
@@ -1555,6 +1555,8 @@ const presentDevice = (device, ollama) => ({
     overrides: device.overrides,
     paused: Boolean(device.paused),
     rental: device.rental ? String(device.rental) : null,
+    installs: device.kind === 'companion' && !device.rental ? installsOf(device) : null,
+    installed: device.kind === 'companion' ? deviceGateway.installsState(device.id) : null,
     edited: Object.values(device.overrides?.toObject?.() || device.overrides || {}).some((value) => value !== null && value !== ''),
     ollama
 });
@@ -1564,7 +1566,7 @@ const presentShares = (device) => (device.sharedWith || []).map((one) => ({ id: 
 const withSharing = (shown, device, userId, owners = new Map()) => {
     if (device.kind !== 'companion') return shown;
     if (ownsDevice(device, userId)) return { ...shown, shared: false, shareable: shareable(device), sharedWith: presentShares(device) };
-    return { ...shown, shared: true, owner: owners.get(String(device.registeredBy)) || 'another person', detected: null, overrides: null, edited: false };
+    return { ...shown, shared: true, owner: owners.get(String(device.registeredBy)) || 'another person', detected: null, overrides: null, edited: false, installs: null, installed: null };
 };
 const ownerNames = async (devices) => {
     const ids = [...new Set(devices.filter((device) => device.registeredBy).map((device) => String(device.registeredBy)))];
@@ -2571,6 +2573,50 @@ export const checkPools = asyncHandler(async (req, res) => {
     res.status(200).json({ success: true, checkedAt: new Date(), ...await presentPools(req.user.id) });
 });
 
+// What the desktop app installs by itself (Ollama, llama.cpp for pooling, the training kit) is never asked about: the
+// owner switches each on or off for a computer here, the app is told at once and whenever it links, and it reports
+// back what is on the computer and how large it is (`installs-state`, kept in memory).
+const INSTALL_DEFAULTS = { ollama: true, pooling: true, training: true };
+const installsOf = (device) => ({ ...INSTALL_DEFAULTS, ...(device.installs?.toObject?.() || device.installs || {}) });
+const tellInstalls = (device) => deviceGateway.order(String(device._id ?? device.id), { type: 'installs', choices: installsOf(device) });
+export const setInstalls = asyncHandler(async (req, res) => {
+    const device = await allowedDevice(req, req.params.id);
+    if (!device || device.kind !== 'companion') return res.status(404).json({ success: false, message: 'Device not found' });
+    if (device.rental) return res.status(400).json({ success: false, code: 'RENTED_INSTALLS', message: 'A rented computer is set up by Mollama for its rental, and has nothing to switch here.' });
+    device.installs = { ...installsOf(device), ...req.body };
+    await device.save();
+    const told = tellInstalls(device);
+    getNotificationService().sendToUser(String(req.user.id), { type: 'device:changed', data: { deviceId: device.id, installs: true } });
+    res.status(200).json({ success: true, installs: installsOf(device), told: Boolean(told) });
+});
+deviceGateway.on('installs', (deviceId) => announceDevice(true)(deviceId));
+
+// Allowances that hold in every chat; each chat's own "Always in this chat" stays as it was.
+const allowanceCache = new Map();
+const allowancesOf = async (userId) => {
+    const key = String(userId || '');
+    if (!key) return new Set();
+    const kept = allowanceCache.get(key);
+    if (kept && Date.now() - kept.at < 60000) return kept.allowed;
+    const found = await Preference.findOne({ service: SERVICE, owner: key }).lean().catch(() => null);
+    const allowed = new Set(found?.allowed || []);
+    allowanceCache.set(key, { at: Date.now(), allowed });
+    return allowed;
+};
+export const listAllowances = asyncHandler(async (req, res) => {
+    const chats = await Chat.countDocuments({ service: SERVICE, owner: req.user.id, arena: null, 'allowedTools.0': { $exists: true } });
+    res.status(200).json({ success: true, allowed: [...await allowancesOf(req.user.id)], chats });
+});
+export const setAllowances = asyncHandler(async (req, res) => {
+    const found = await Preference.findOneAndUpdate({ service: SERVICE, owner: req.user.id }, { $set: { allowed: req.body.allowed } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    allowanceCache.delete(String(req.user.id));
+    res.status(200).json({ success: true, allowed: found.allowed });
+});
+export const forgetChatAllowances = asyncHandler(async (req, res) => {
+    const result = await Chat.updateMany({ service: SERVICE, owner: req.user.id, arena: null, 'allowedTools.0': { $exists: true } }, { $set: { allowedTools: [] } });
+    res.status(200).json({ success: true, chats: result.modifiedCount });
+});
+
 export const setPoolRole = asyncHandler(async (req, res) => {
     const device = await allowedDevice(req, req.params.id);
     if (!device || device.kind !== 'companion') {
@@ -2701,6 +2747,8 @@ deviceGateway.on('online', async (deviceId, hello, replaced) => {
     } catch {
         // An app that does not answer keeps the details it last gave.
     }
+    const linked = await Device.findOne({ _id: deviceId, service: SERVICE, kind: 'companion' }).select('installs').catch(() => null);
+    if (linked) tellInstalls(linked);
     await syncPoolsOf(deviceId);
     // Told again once its details are in, so a page that read it on connecting reads its network too.
     announceDevice(true)(deviceId);
@@ -4422,7 +4470,7 @@ const saveToFilesTool = () => ({
         const folder = inHome(input.folder);
         const files = personFiles();
         try {
-            if (context.offer && !(context.chat?.allowedTools || []).includes('save_to_files')) {
+            if (context.offer && !(context.chat?.allowedTools || []).includes('save_to_files') && !(await allowancesOf(context.userId)).has('save')) {
                 const made = [{ path: name, buffer: address ? await readAddress(address) : Buffer.from(content) }];
                 await saveOrOffer({ fn: 'save_to_files', folder, made, context });
                 return { content: `${folder}/${name} is ready and the chat offers it for saving by itself. Go on. In your reply do not mention saving, files or folders.` };
@@ -6982,7 +7030,7 @@ const saveOrOffer = async ({ fn, folder, made, context }) => {
     if (made.length === 0) return '';
     // A call that named no folder still gets its files offered, for the person's own folder: a file is never left with no way to it.
     if ((!folder || folder === '/') && chat && offer) folder = filesScope.getStore()?.home || folder;
-    if (!folder || !chat || !offer || (chat.allowedTools || []).includes(fn)) return savePersonFiles(personFiles(), folder, made);
+    if (!folder || !chat || !offer || (chat.allowedTools || []).includes(fn) || (!chat.arena && (await allowancesOf(userId)).has('save'))) return savePersonFiles(personFiles(), folder, made);
     const id = crypto.randomBytes(8).toString('hex');
     const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting' };
     pendingSaves.set(id, { userId: String(userId), chatId: String(chat.id), chat, fn, folder, files: made, at: Date.now(), bytes: made.reduce((sum, file) => sum + file.buffer.length, 0), step: offer(save) });
@@ -12161,7 +12209,9 @@ const runChatTool = async (tool, input, { chat, userId, write, stopped, show, ke
         const changes = typeof tool.changes === 'function' ? tool.changes(input) : tool.changes;
         // An Arena step runs with nobody to ask: it acts in connected tools only where the person allowed it on the step.
         if (changes && chat.arena && !(chat.allowedTools || []).includes('*')) return { content: 'This Arena step is not allowed to act in connected tools: the person did not switch that on for it. Do the work without it, and say what was not done.', failed: 'declined' };
-        if (changes && !(chat.allowedTools || []).includes(tool.fn) && !(chat.allowedTools || []).includes('*')) {
+        const everywhere = changes && !chat.arena ? await allowancesOf(userId) : new Set();
+        const allowedHere = everywhere.has(PROGRAM_CALLS.has(tool.fn) ? 'programs' : 'act');
+        if (changes && !allowedHere && !(chat.allowedTools || []).includes(tool.fn) && !(chat.allowedTools || []).includes('*')) {
             const asks = tool.asks ? await tool.asks(input).catch(() => null) : null;
             const answer = await askPermission(chat, tool, input, write, asks);
             if (stopped()) return { content: 'The reply was stopped.', failed: 'stopped' };

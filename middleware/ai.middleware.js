@@ -546,6 +546,11 @@ export class DeviceGateway extends EventEmitter {
                 this.emit('pool', deviceId, entry.pool);
                 return;
             }
+            if (message.type === 'installs-state') {
+                entry.installs = message.data && typeof message.data === 'object' ? message.data : null;
+                this.emit('installs', deviceId, entry.installs);
+                return;
+            }
             if (message.type === 'folders-state') {
                 entry.folders = foldersFrom(message.data?.folders);
                 this.emit('folders', deviceId, entry.folders);
@@ -605,6 +610,11 @@ export class DeviceGateway extends EventEmitter {
         } catch {
             return false;
         }
+    }
+
+    // What the desktop app last said it has installed, kept in memory only.
+    installsState(deviceId) {
+        return this.devices.get(String(deviceId))?.installs || null;
     }
 
     // What the desktop app last said about its part in a pool, kept in memory only.

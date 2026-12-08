@@ -56,6 +56,12 @@ const deviceSchema = new mongoose.Schema({
     poolRole: { type: String, enum: ['off', 'lend', 'main'], default: 'off' },
     // Set on a rented computer: the rental it belongs to. A rented computer is never part of a pool.
     rental: { type: mongoose.Schema.Types.ObjectId, ref: 'Rental', default: null },
+    // What the desktop app may install on this computer by itself, without asking; switched off it is removed.
+    installs: {
+        ollama: { type: Boolean, default: true },
+        pooling: { type: Boolean, default: true },
+        training: { type: Boolean, default: true }
+    },
     // People the owner lets chat on this computer's models. `as` is what the owner typed; a name that matched no
     // account is kept with no `user`, so adding one never says whether an account exists.
     sharedWith: {
@@ -82,6 +88,17 @@ const settingSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 export const Device = mongoose.models.Device || mongoose.model('Device', deviceSchema);
+
+// What a person allows everywhere, so a chat never asks: `save` (keep what a model makes in their files), `programs` (a
+// program reads the files a call names) and `act` (a model acts in their connected tools). Mollama's own collection.
+const preferenceSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, index: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    allowed: { type: [String], default: [] }
+}, { timestamps: true });
+preferenceSchema.index({ service: 1, owner: 1 }, { unique: true });
+export const Preference = mongoose.models.Preference || mongoose.model('Preference', preferenceSchema);
+export const ALLOWANCES = ['save', 'programs', 'act'];
 export const Setting = mongoose.models.Setting || mongoose.model('Setting', settingSchema);
 
 const personalModelSchema = new mongoose.Schema({
@@ -123,6 +140,8 @@ export const deviceSchemas = {
     deviceId: Joi.object({
         id: Joi.objectId().required()
     }),
+    installs: Joi.object({ ollama: Joi.boolean(), pooling: Joi.boolean(), training: Joi.boolean() }).min(1),
+    allowances: Joi.object({ allowed: Joi.array().max(3).items(Joi.string().valid('save', 'programs', 'act')).unique().required() }),
 
     shareId: Joi.object({
         id: Joi.objectId().required(),

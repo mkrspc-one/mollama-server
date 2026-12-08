@@ -42,6 +42,9 @@ router.validRoutes = [
     '/api/v1/rentals/:id/extend',
     '/api/v1/devices/pools/check',
     '/api/v1/devices/:id/pool',
+    '/api/v1/devices/:id/installs',
+    '/api/v1/allowances',
+    '/api/v1/allowances/chats',
     '/api/v1/devices/:id/pause',
     '/api/v1/devices/:id/resume',
     '/api/v1/devices/:id/shares',
@@ -148,6 +151,10 @@ router.get('/devices/:id', ...signedIn, withDeviceId, aiController.getDevice);
 router.put('/devices/:id', ...manager, withDeviceId, ownedId, validateRequest(deviceSchemas.updateDevice), aiController.updateDevice);
 router.post('/devices/:id/detect', ...manager, withDeviceId, ownedId, aiController.detectDevice);
 router.put('/devices/:id/pool', ...signedIn, withDeviceId, ownedId, validateRequest(deviceSchemas.pool), aiController.setPoolRole);
+router.put('/devices/:id/installs', ...signedIn, withDeviceId, ownedId, validateRequest(deviceSchemas.installs), aiController.setInstalls);
+router.get('/allowances', ...signedIn, aiController.listAllowances);
+router.put('/allowances', ...signedIn, validateRequest(deviceSchemas.allowances), aiController.setAllowances);
+router.delete('/allowances/chats', ...signedIn, aiController.forgetChatAllowances);
 router.post('/devices/:id/pause', ...signedIn, withDeviceId, ownedId, aiController.pauseDevice);
 router.post('/devices/:id/resume', ...signedIn, withDeviceId, ownedId, aiController.resumeDevice);
 router.get('/devices/:id/shares', ...signedIn, withDeviceId, aiController.listShares);
