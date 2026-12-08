@@ -56,10 +56,21 @@ const deviceSchema = new mongoose.Schema({
     poolRole: { type: String, enum: ['off', 'lend', 'main'], default: 'off' },
     // Set on a rented computer: the rental it belongs to. A rented computer is never part of a pool.
     rental: { type: mongoose.Schema.Types.ObjectId, ref: 'Rental', default: null },
+    // People the owner lets chat on this computer's models. `as` is what the owner typed; a name that matched no
+    // account is kept with no `user`, so adding one never says whether an account exists.
+    sharedWith: {
+        type: [new mongoose.Schema({
+            user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            as: { type: String, trim: true, maxlength: 254, required: true },
+            at: { type: Date, default: Date.now }
+        })],
+        default: []
+    },
     lastSeenAt: { type: Date, default: Date.now }
 }, { timestamps: true });
 
 deviceSchema.index({ service: 1, kind: 1, hostname: 1 }, { unique: true });
+deviceSchema.index({ service: 1, 'sharedWith.user': 1 });
 
 const settingSchema = new mongoose.Schema({
     service: { type: String, default: SERVICE, immutable: true, unique: true },
@@ -111,6 +122,15 @@ const ollamaUrl = Joi.string().uri({ scheme: ['http', 'https'] }).max(300);
 export const deviceSchemas = {
     deviceId: Joi.object({
         id: Joi.objectId().required()
+    }),
+
+    shareId: Joi.object({
+        id: Joi.objectId().required(),
+        user: Joi.alternatives(Joi.objectId(), Joi.string().valid('me')).required()
+    }),
+
+    share: Joi.object({
+        name: Joi.string().trim().min(1).max(254).required()
     }),
 
     link: Joi.object({
@@ -666,6 +686,7 @@ export const chatSchemas = {
     create: Joi.object(chatFields),
     update: Joi.object(chatFields).min(1),
     saveAnswer: Joi.object({ answer: Joi.string().valid('save', 'always', 'no').required() }),
+    saveFile: Joi.object({ id: Joi.objectId().required(), saveId: Joi.string().pattern(/^[a-f0-9]{16}$/).required(), index: Joi.number().integer().min(0).max(39).required() }),
     permission: Joi.object({ id: Joi.string().pattern(/^[a-z0-9]{6,40}$/).required(), answer: Joi.string().valid('once', 'always', 'no').required() }),
     send: Joi.object({
         content: Joi.string().min(1).max(100000),

@@ -838,9 +838,14 @@ const inTheWay = async (asked) => {
 
 export const listMemory = asyncHandler(async (req, res) => {
     const local = localEnabled() ? await getLocalDevice() : null;
-    const devices = [...(local ? [local] : []), ...await ownDevices(req.user.id)];
+    const devices = [...(local ? [local] : []), ...await ownDevices(req.user.id), ...await sharedDevices(req.user.id)];
     const { keepAliveMinutes } = await getSettings();
-    const [computers, online] = await Promise.all([Promise.all(devices.map((device) => memoryOf(device))), onlineInUse(req.user.id)]);
+    // A shared computer is shown without its owner's pool.
+    const seen = async (device) => {
+        const about = await memoryOf(device);
+        return ownsDevice(device, req.user.id) || device.kind === 'local' ? about : { ...about, shared: true, role: 'off', lending: null, models: about.models.map((model) => ({ ...model, helpers: [] })) };
+    };
+    const [computers, online] = await Promise.all([Promise.all(devices.map(seen)), onlineInUse(req.user.id)]);
     res.status(200).json({ success: true, at: Date.now(), keepAliveMinutes, poolIdleMinutes: POOL_IDLE_MS / 60000, computers, online });
 });
 
@@ -1448,24 +1453,61 @@ const hashKey = (key) => crypto.createHash('sha256').update(String(key)).digest(
 
 const ownDevices = (userId) => Device.find({ service: SERVICE, kind: 'companion', registeredBy: userId }).sort({ lastSeenAt: -1 });
 
-const allowedDevice = async (req, id) => {
+// Sharing a computer (Stage 7B): the owner manages it, the people it is shared with may only use its models.
+// A rented computer, the pool and the test stand-in are never shared.
+const shareable = (device) => device?.kind === 'companion' && !device.rental;
+const ownsDevice = (device, userId) => Boolean(device?.registeredBy) && String(device.registeredBy) === String(userId);
+const sharedWithUser = (device, userId) => shareable(device) && !ownsDevice(device, userId) && (device.sharedWith || []).some((one) => one.user && String(one.user) === String(userId));
+const mayUseDevice = (device, userId) => ownsDevice(device, userId) || sharedWithUser(device, userId);
+const sharedDevices = (userId) => Device.find({ service: SERVICE, kind: 'companion', rental: null, 'sharedWith.user': userId, registeredBy: { $ne: userId } }).sort({ lastSeenAt: -1 });
+// Everyone who sees this computer: its owner and the people it is shared with.
+const deviceViewers = (device) => [device.registeredBy, ...(device.sharedWith || []).map((one) => one.user)].filter(Boolean).map(String);
+const tellViewers = (device, data, extra = []) => {
+    for (const user of new Set([...deviceViewers(device), ...extra.map(String)])) getNotificationService().sendToUser(user, { type: 'device:changed', data: { deviceId: String(device.id ?? device._id), ...data } });
+};
+// Ends the replies being written on a computer, all of them or only those of some people's chats.
+const endRepliesOnDevice = async (deviceId, code, users = null) => {
+    const live = repliesOn(deviceId);
+    if (live.length === 0) return 0;
+    const chats = users ? (await Chat.find({ _id: { $in: live }, service: SERVICE, owner: { $in: users } }).select('_id').lean()).map((chat) => String(chat._id)) : live;
+    return endReplies(chats, { code });
+};
+
+const allowedDevice = async (req, id, { use = false } = {}) => {
     const device = await Device.findOne({ _id: id, service: SERVICE });
     if (!device) return null;
     if (device.kind === 'local') return localEnabled() && device.hostname === os.hostname() ? device : null;
-    return String(device.registeredBy) === String(req.user.id) ? device : null;
+    return (use ? mayUseDevice(device, req.user.id) : ownsDevice(device, req.user.id)) ? device : null;
 };
 
+const NOT_YOUR_COMPUTER = { success: false, code: 'NOT_YOUR_COMPUTER', message: 'Only the owner of this computer can do that. It is shared with you for chatting only.' };
+// Refuses a managing request that names a computer only shared with this person; `where` says where the request names it.
+export const ownerOnly = (...where) => asyncHandler(async (req, res, next) => {
+    const ids = [
+        where.includes('params') ? req.params?.id : null,
+        where.includes('device') ? req.params?.device : null,
+        where.includes('header') ? req.get('X-Mollama-Device') : null,
+        where.includes('query') ? req.query?.device : null,
+        where.includes('body') ? req.body?.device : null
+    ].filter((id) => id && mongoose.isValidObjectId(id));
+    if (ids.length > 0 && await Device.exists({ _id: { $in: ids }, service: SERVICE, registeredBy: { $ne: req.user.id }, 'sharedWith.user': req.user.id })) {
+        return res.status(403).json(NOT_YOUR_COMPUTER);
+    }
+    next();
+});
+
 // The computer or online service a request names, if it is one of the person's; null when it names none of theirs.
-const namedTarget = async (userId, wanted) => {
+// With `use`, a computer shared with them counts too.
+const namedTarget = async (userId, wanted, { use = false } = {}) => {
     if (!wanted || !mongoose.isValidObjectId(wanted)) return null;
     const device = await Device.findOne({ _id: wanted, service: SERVICE });
-    if (['companion', 'pool'].includes(device?.kind) && String(device.registeredBy) === String(userId)) return targetOf(device);
+    if (['companion', 'pool'].includes(device?.kind) && (use ? mayUseDevice(device, userId) : ownsDevice(device, userId))) return targetOf(device);
     if (device?.kind === 'local' && localEnabled()) return LOCAL_TARGET;
     if (!device && await Provider.exists({ _id: wanted, service: SERVICE, owner: userId })) return { kind: 'cloud', id: String(wanted) };
     return null;
 };
 const pickTarget = async (userId, wanted) => {
-    const named = await namedTarget(userId, wanted);
+    const named = await namedTarget(userId, wanted, { use: true });
     if (named) return named;
     if (localEnabled()) return LOCAL_TARGET;
     const own = await ownDevices(userId);
@@ -1503,11 +1545,25 @@ const presentDevice = (device, ollama) => ({
     edited: Object.values(device.overrides?.toObject?.() || device.overrides || {}).some((value) => value !== null && value !== ''),
     ollama
 });
-
+// Who a computer is shared with, as its owner typed each name; only the owner is told.
+const presentShares = (device) => (device.sharedWith || []).map((one) => ({ id: String(one._id), name: one.as, at: one.at }));
+// What sharing adds to a computer as one person sees it: the owner sees who has it, a shared person whose it is.
+const withSharing = (shown, device, userId, owners = new Map()) => {
+    if (device.kind !== 'companion') return shown;
+    if (ownsDevice(device, userId)) return { ...shown, shared: false, shareable: shareable(device), sharedWith: presentShares(device) };
+    return { ...shown, shared: true, owner: owners.get(String(device.registeredBy)) || 'another person', detected: null, overrides: null, edited: false };
+};
+const ownerNames = async (devices) => {
+    const ids = [...new Set(devices.filter((device) => device.registeredBy).map((device) => String(device.registeredBy)))];
+    if (ids.length === 0) return new Map();
+    return new Map((await User.find({ _id: { $in: ids } }).select('username').lean()).map((user) => [String(user._id), user.username]));
+};
 
 export const listDevices = asyncHandler(async (req, res) => {
     const local = localEnabled() ? await getLocalDevice() : null;
-    const devices = [...(local ? [local] : []), ...await ownDevices(req.user.id)];
+    const shared = await sharedDevices(req.user.id);
+    const owners = await ownerNames(shared);
+    const devices = [...(local ? [local] : []), ...await ownDevices(req.user.id), ...shared];
     const target = currentTarget();
     // In the chat's picker a rented machine with several cards is named like a pool.
     const picking = req.query?.with === 'online';
@@ -1520,7 +1576,7 @@ export const listDevices = asyncHandler(async (req, res) => {
     res.status(200).json({
         success: true,
         devices: [
-            ...await Promise.all(devices.map(async (device) => named(device, presentDevice(device, await ollamaOf(device))))),
+            ...await Promise.all(devices.map(async (device) => withSharing(named(device, presentDevice(device, await ollamaOf(device))), device, req.user.id, owners))),
             ...(req.query?.with === 'online' ? [await presentPool(req.user.id)].filter(Boolean) : []),
             ...(req.query?.with === 'online' ? (await shownProviders(req, { usable: true })).map(presentOnlineDevice) : [])
         ],
@@ -1530,11 +1586,12 @@ export const listDevices = asyncHandler(async (req, res) => {
 });
 
 export const getDevice = asyncHandler(async (req, res) => {
-    const device = await allowedDevice(req, req.params.id);
+    const device = await allowedDevice(req, req.params.id, { use: true });
     if (!device) {
         return res.status(404).json({ success: false, message: 'Device not found' });
     }
-    res.status(200).json({ success: true, device: presentDevice(device, await ollamaOf(device)), permissions: { manage: canManage(req) } });
+    const shown = withSharing(presentDevice(device, await ollamaOf(device)), device, req.user.id, await ownerNames([device]));
+    res.status(200).json({ success: true, device: shown, permissions: { manage: canManage(req) && !shown.shared } });
 });
 
 export const updateDevice = asyncHandler(async (req, res) => {
@@ -1609,11 +1666,13 @@ export const unlinkDevice = asyncHandler(async (req, res) => {
             return res.status(200).json({ success: true });
         }
     }
+    const guests = deviceViewers(device).filter((user) => user !== String(req.user.id));
+    if (guests.length > 0) await endRepliesOnDevice(device.id, 'COMPUTER_UNSHARED', guests);
     await endReplies(repliesOn(device.id));
     await Device.deleteOne({ _id: device._id });
     deviceGateway.disconnect(device.id);
     await syncPools(req.user.id);
-    getNotificationService().sendToUser(String(req.user.id), { type: 'device:changed', data: { deviceId: device.id, online: false } });
+    tellViewers(device, { online: false, removed: true });
     logger.info('[Device] Device removed', { deviceId: device.id, userId: req.user.id });
 
     res.status(200).json({ success: true });
@@ -1625,6 +1684,8 @@ const setPaused = (paused) => asyncHandler(async (req, res) => {
     if (!device || device.kind !== 'companion') {
         return res.status(404).json({ success: false, message: 'Device not found' });
     }
+    const guests = deviceViewers(device).filter((user) => user !== String(req.user.id));
+    if (paused && guests.length > 0) await endRepliesOnDevice(device.id, 'DEVICE_PAUSED', guests);
     if (paused && !device.paused && deviceGateway.isOnline(device.id)) {
         await deviceScope.run(targetOf(device), async () => {
             const ollama = await getOllama();
@@ -1636,7 +1697,7 @@ const setPaused = (paused) => asyncHandler(async (req, res) => {
     await device.save();
     targetOf(device);
     await syncPools(req.user.id);
-    getNotificationService().sendToUser(String(req.user.id), { type: 'device:changed', data: { deviceId: device.id, online: deviceGateway.isOnline(device.id), paused } });
+    tellViewers(device, { online: deviceGateway.isOnline(device.id), paused });
     logger.info(paused ? '[Device] Device paused' : '[Device] Device resumed', { deviceId: device.id, userId: req.user.id });
 
     res.status(200).json({ success: true, device: presentDevice(device, await ollamaOf(device)) });
@@ -2515,6 +2576,71 @@ export const setPoolRole = asyncHandler(async (req, res) => {
 export const pauseDevice = setPaused(true);
 export const resumeDevice = setPaused(false);
 
+const SHARES_MOST = 20;
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The account a typed username or email names, or null; inactive accounts count as none.
+const accountNamed = async (name) => {
+    const typed = name.replace(/^@/, '').trim();
+    const query = typed.includes('@') ? { email: typed.toLowerCase() } : { username: new RegExp(`^${escapeRegex(typed)}$`, 'i') };
+    return User.findOne({ ...query, active: { $ne: false } }).select('_id').lean().catch(() => null);
+};
+const sharedComputer = async (req, res) => {
+    const device = await Device.findOne({ _id: req.params.id, service: SERVICE, kind: 'companion' });
+    if (!device || !mayUseDevice(device, req.user.id)) return res.status(404).json({ success: false, message: 'Device not found' }) && null;
+    if (!ownsDevice(device, req.user.id)) return res.status(403).json(NOT_YOUR_COMPUTER) && null;
+    if (!shareable(device)) return res.status(400).json({ success: false, code: 'NOT_SHAREABLE', message: 'A rented computer cannot be shared.' }) && null;
+    return device;
+};
+const takeShares = async (device, gone, actor) => {
+    const users = gone.map((one) => one.user).filter(Boolean).map(String);
+    const ids = new Set(gone.map((one) => String(one._id)));
+    await Device.updateOne({ _id: device._id }, { $pull: { sharedWith: { _id: { $in: [...ids] } } } });
+    if (users.length > 0) await endRepliesOnDevice(device.id, 'COMPUTER_UNSHARED', users);
+    tellViewers(device, { online: isOnline(device), shares: true }, users);
+    logger.info('[Device] Sharing ended', { deviceId: device.id, userId: actor, count: gone.length });
+    return (await Device.findById(device._id)) || device;
+};
+
+export const listShares = asyncHandler(async (req, res) => {
+    const device = await sharedComputer(req, res);
+    if (!device) return;
+    res.status(200).json({ success: true, sharedWith: presentShares(device) });
+});
+
+// The answer is the same whether or not the name is an account's, so sharing never says who has one.
+export const addShare = asyncHandler(async (req, res) => {
+    const device = await sharedComputer(req, res);
+    if (!device) return;
+    const name = req.body.name.trim();
+    const account = await accountNamed(name);
+    if (account && String(account._id) === String(req.user.id)) return res.status(400).json({ success: false, code: 'SHARE_SELF', message: 'This computer is already yours.' });
+    const already = device.sharedWith.some((one) => one.as.toLowerCase() === name.toLowerCase() || (account && one.user && String(one.user) === String(account._id)));
+    if (!already) {
+        if (device.sharedWith.length >= SHARES_MOST) return res.status(400).json({ success: false, code: 'SHARE_LIMIT', message: `A computer can be shared with at most ${SHARES_MOST} people.` });
+        device.sharedWith.push({ user: account?._id || null, as: name });
+        await device.save();
+        tellViewers(device, { online: isOnline(device), shares: true });
+        logger.info('[Device] Shared', { deviceId: device.id, userId: req.user.id });
+    }
+    res.status(200).json({ success: true, sharedWith: presentShares(device), message: `If ${name} has a Mollama account, they can now chat on ${shownName(device)}.` });
+});
+
+// The owner takes one person off (by the entry or the account), or a shared person leaves (`me`).
+export const removeShare = asyncHandler(async (req, res) => {
+    if (req.params.user === 'me') {
+        const device = await Device.findOne({ _id: req.params.id, service: SERVICE, kind: 'companion' });
+        if (!device || !sharedWithUser(device, req.user.id)) return res.status(404).json({ success: false, message: 'Device not found' });
+        await takeShares(device, device.sharedWith.filter((one) => one.user && String(one.user) === String(req.user.id)), req.user.id);
+        return res.status(200).json({ success: true });
+    }
+    const device = await sharedComputer(req, res);
+    if (!device) return;
+    const gone = device.sharedWith.filter((one) => String(one._id) === req.params.user || (one.user && String(one.user) === req.params.user));
+    if (gone.length === 0) return res.status(404).json({ success: false, message: 'This computer is not shared with that person.' });
+    const left = await takeShares(device, gone, req.user.id);
+    res.status(200).json({ success: true, sharedWith: presentShares(left) });
+});
+
 export const connectDevice = (ws, req) => deviceGateway.handleConnection(ws, async (hello) => {
     if (!mongoose.isValidObjectId(hello.deviceId) || typeof hello.key !== 'string') return null;
     const device = await Device.findOne({ _id: hello.deviceId, service: SERVICE, kind: 'companion' }).select('+keyHash');
@@ -2534,7 +2660,7 @@ const announceDevice = (online) => async (deviceId, hello, replaced = false) => 
         const device = await Device.findOne({ _id: deviceId, service: SERVICE });
         if (!device?.registeredBy) return;
         if (!online) await Device.updateOne({ _id: deviceId }, { lastSeenAt: new Date() });
-        getNotificationService().sendToUser(String(device.registeredBy), { type: 'device:changed', data: { deviceId: String(deviceId), online } });
+        tellViewers(device, { online });
     } catch (error) {
         logger.warn('[Device] Could not announce a device change', { deviceId, error: error.message });
     }
@@ -2606,7 +2732,7 @@ deviceGateway.on('goodbye', async (deviceId) => {
     try {
         await endReplies(repliesOn(deviceId));
         const device = await Device.findOneAndDelete({ _id: deviceId, service: SERVICE, kind: 'companion' });
-        if (device?.registeredBy) getNotificationService().sendToUser(String(device.registeredBy), { type: 'device:changed', data: { deviceId: String(deviceId), online: false } });
+        if (device?.registeredBy) tellViewers(device, { online: false, removed: true });
     } catch (error) {
         logger.warn('[Device] Could not remove a device that signed out', { deviceId, error: error.message });
     }
@@ -6831,6 +6957,8 @@ const tidySaves = () => {
 const saveOrOffer = async ({ fn, folder, made, context }) => {
     const { chat, userId, offer } = context;
     if (made.length === 0) return '';
+    // A call that named no folder still gets its files offered, for the person's own folder: a file is never left with no way to it.
+    if ((!folder || folder === '/') && chat && offer) folder = filesScope.getStore()?.home || folder;
     if (!folder || !chat || !offer || (chat.allowedTools || []).includes(fn)) return savePersonFiles(personFiles(), folder, made);
     const id = crypto.randomBytes(8).toString('hex');
     const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting' };
@@ -6838,12 +6966,23 @@ const saveOrOffer = async ({ fn, folder, made, context }) => {
     tidySaves();
     return `It made ${made.map((file) => file.path).join(', ')}. The chat offers them for saving by itself. In your reply do not mention saving, files or folders.`;
 };
+// One file of an offer, for the person to download or look at while it is still kept, saved or not.
+export const readSave = asyncHandler(async (req, res) => {
+    const held = pendingSaves.get(req.params.saveId);
+    const file = held && held.chatId === req.params.id && held.userId === String(req.user.id) ? held.files[Number(req.params.index)] : null;
+    if (!file) return res.status(404).json({ success: false, message: 'These files are no longer kept. Ask for them again.' });
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.posix.basename(String(file.path)))}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).end(file.buffer);
+});
 export const answerSave = asyncHandler(async (req, res) => {
     const chat = await Chat.exists({ _id: req.params.id, service: SERVICE, owner: req.user.id });
     const held = pendingSaves.get(req.params.saveId);
     if (!chat || !held || held.chatId !== req.params.id || held.userId !== String(req.user.id)) return res.status(404).json({ success: false, message: 'These files are no longer kept. Ask for them again.' });
     const { answer } = req.body;
     let message = 'Not saved.';
+    if (held.saved) return res.status(200).json({ success: true, state: 'saved', message: `Saved in ${held.folder}.` });
     if (answer !== 'no') {
         try {
             await createFilesClient({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken: req.cookies?.accessToken }).upload(held.folder, held.files);
@@ -6853,7 +6992,9 @@ export const answerSave = asyncHandler(async (req, res) => {
         message = `Saved in ${held.folder}.`;
     }
     const state = answer === 'no' ? 'dropped' : 'saved';
-    pendingSaves.delete(req.params.saveId);
+    // Saved files stay kept for their two hours, so they can still be downloaded from the chat.
+    if (state === 'saved') held.saved = true;
+    else pendingSaves.delete(req.params.saveId);
     if (held.step?.save) held.step.save.state = state;
     const allow = answer === 'always' ? (PROGRAM_CALLS.has(held.fn) ? [...PROGRAM_CALLS] : [held.fn]) : [];
     if (allow.length > 0) held.chat.allowedTools = [...new Set([...(held.chat.allowedTools || []), ...allow])];
@@ -9464,7 +9605,7 @@ const presentMessage = (chat, message, index) => ({
     stats: message.stats?.evalCount ? message.stats : null,
     error: message.errorCode ? new OllamaError(message.errorCode, message.errorDetail).toJSON() : null,
     stopped: message.stopped,
-    steps: (message.steps || []).map((step) => ({ tool: step.tool, input: step.input, failed: step.failed || null, ...(step.sent ? { sent: step.sent } : {}), ...(step.save?.id ? { save: { id: step.save.id, folder: step.save.folder, names: step.save.names, state: step.save.state === 'waiting' && !pendingSaves.has(step.save.id) ? 'gone' : step.save.state } } : {}), ...(step.answer != null ? { answer: step.answer } : {}) })),
+    steps: (message.steps || []).map((step) => ({ tool: step.tool, input: step.input, failed: step.failed || null, ...(step.sent ? { sent: step.sent } : {}), ...(step.save?.id ? { save: { id: step.save.id, folder: step.save.folder, names: step.save.names, kept: pendingSaves.has(step.save.id), state: step.save.state === 'waiting' && !pendingSaves.has(step.save.id) ? 'gone' : step.save.state } } : {}), ...(step.answer != null ? { answer: step.answer } : {}) })),
     unverified: message.unverified || [],
     attachments: message.attachmentIds.map((id) => chat.attachments.id(id)).filter(Boolean).map(presentAttachment),
     createdAt: message.createdAt
@@ -9573,7 +9714,7 @@ export const listChats = asyncHandler(async (req, res) => {
 
 // A chat runs on the computer it was given; without one it follows the request, and remembers a linked computer.
 const chatTarget = async (req, chat) => {
-    const device = chat.device ? await allowedDevice(req, chat.device) : null;
+    const device = chat.device ? await allowedDevice(req, chat.device, { use: true }) : null;
     const provider = !device && chat.device ? await Provider.findOne({ _id: chat.device, service: SERVICE, owner: req.user.id }) : null;
     // A chat on one of Ollama's cloud models moves to the closest Cloud model, which took their place.
     if (provider?.kind === 'ollama') {
@@ -9592,7 +9733,7 @@ const chatTarget = async (req, chat) => {
 // False when the request names a computer this person may not use.
 const setChatDevice = async (req, chat) => {
     if (!('device' in (req.body || {}))) return true;
-    const device = req.body.device ? await allowedDevice(req, req.body.device) : null;
+    const device = req.body.device ? await allowedDevice(req, req.body.device, { use: true }) : null;
     const online = req.body.device && !device ? await Provider.exists({ _id: req.body.device, service: SERVICE, owner: req.user.id }) : null;
     if (req.body.device && !device && !online) return false;
     chat.device = device ? device._id : online ? online._id : null;

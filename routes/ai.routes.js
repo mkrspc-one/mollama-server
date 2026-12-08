@@ -44,6 +44,8 @@ router.validRoutes = [
     '/api/v1/devices/:id/pool',
     '/api/v1/devices/:id/pause',
     '/api/v1/devices/:id/resume',
+    '/api/v1/devices/:id/shares',
+    '/api/v1/devices/:id/shares/:user',
     '/api/v1/settings',
     '/api/v1/settings/test-connection',
     '/api/v1/setup/status',
@@ -73,6 +75,7 @@ router.validRoutes = [
     '/api/v1/chats/:id/messages',
     '/api/v1/chats/:id/permission',
     '/api/v1/chats/:id/saves/:saveId',
+    '/api/v1/chats/:id/saves/:saveId/files/:index',
     '/api/v1/chats/:id/reply',
     '/api/v1/chats/:id/live',
     '/api/v1/chats/:id/stop',
@@ -123,8 +126,12 @@ router.validRoutes = [
 const signedIn = [aiController.requireDatabase, authMiddleware.verifyToken(), authMiddleware.checkPermission(RIGHTS.USE_MODELS), noCacheResponse(), aiController.useDevice];
 const manager = [aiController.requireDatabase, authMiddleware.verifyToken(), authMiddleware.checkPermission(RIGHTS.MANAGE_MODELS), noCacheResponse(), aiController.useDevice];
 // Removing or downloading a model goes only to the computer the request names.
-const confirmed = [...manager.slice(0, -1), aiController.useNamedDevice];
+const confirmed = [...manager.slice(0, -1), aiController.ownerOnly('header', 'query'), aiController.useNamedDevice];
 const withDeviceId = validateRequest(deviceSchemas.deviceId, 'params');
+// A computer shared with a person is theirs to chat on only: managing it is refused with NOT_YOUR_COMPUTER.
+const ownedId = aiController.ownerOnly('params');
+const ownedTarget = aiController.ownerOnly('header', 'query');
+const ownedNamed = aiController.ownerOnly('query', 'body');
 
 router.use('/devices', aiController.announceChanges('device:changed'));
 router.use('/models', aiController.announceChanges('models:changed', ['/load']));
@@ -132,17 +139,20 @@ router.use('/chats', aiController.announceChanges('chat:changed'));
 
 router.get('/devices', ...signedIn, aiController.listDevices);
 router.get('/devices/memory', ...signedIn, aiController.listMemory);
-router.post('/devices/:id/memory', ...signedIn, withDeviceId, validateRequest(deviceSchemas.memory), aiController.freeMemory);
+router.post('/devices/:id/memory', ...signedIn, withDeviceId, ownedId, validateRequest(deviceSchemas.memory), aiController.freeMemory);
 router.get('/devices/pools', ...signedIn, aiController.listPools);
 router.post('/devices/pools/check', ...signedIn, aiController.checkPools);
 router.post('/devices/link', ...signedIn, validateRequest(deviceSchemas.link), aiController.linkDevice);
-router.delete('/devices/:id', ...signedIn, withDeviceId, aiController.unlinkDevice);
+router.delete('/devices/:id', ...signedIn, withDeviceId, ownedId, aiController.unlinkDevice);
 router.get('/devices/:id', ...signedIn, withDeviceId, aiController.getDevice);
-router.put('/devices/:id', ...manager, withDeviceId, validateRequest(deviceSchemas.updateDevice), aiController.updateDevice);
-router.post('/devices/:id/detect', ...manager, withDeviceId, aiController.detectDevice);
-router.put('/devices/:id/pool', ...signedIn, withDeviceId, validateRequest(deviceSchemas.pool), aiController.setPoolRole);
-router.post('/devices/:id/pause', ...signedIn, withDeviceId, aiController.pauseDevice);
-router.post('/devices/:id/resume', ...signedIn, withDeviceId, aiController.resumeDevice);
+router.put('/devices/:id', ...manager, withDeviceId, ownedId, validateRequest(deviceSchemas.updateDevice), aiController.updateDevice);
+router.post('/devices/:id/detect', ...manager, withDeviceId, ownedId, aiController.detectDevice);
+router.put('/devices/:id/pool', ...signedIn, withDeviceId, ownedId, validateRequest(deviceSchemas.pool), aiController.setPoolRole);
+router.post('/devices/:id/pause', ...signedIn, withDeviceId, ownedId, aiController.pauseDevice);
+router.post('/devices/:id/resume', ...signedIn, withDeviceId, ownedId, aiController.resumeDevice);
+router.get('/devices/:id/shares', ...signedIn, withDeviceId, aiController.listShares);
+router.post('/devices/:id/shares', ...signedIn, withDeviceId, validateRequest(deviceSchemas.share), aiController.addShare);
+router.delete('/devices/:id/shares/:user', ...signedIn, validateRequest(deviceSchemas.shareId, 'params'), aiController.removeShare);
 
 router.get('/settings', ...signedIn, aiController.readSettings);
 router.put('/settings', ...manager, validateRequest(deviceSchemas.updateSettings), aiController.updateSettings);
@@ -156,22 +166,22 @@ router.get('/models', ...signedIn, aiController.listModels);
 router.get('/models/running', ...signedIn, aiController.listRunning);
 router.post('/models/show', ...signedIn, named, aiController.showModel);
 router.post('/models/delete', ...confirmed, named, aiController.deleteModel);
-router.post('/models/unload', ...manager, named, aiController.unloadModel);
+router.post('/models/unload', ...manager, ownedTarget, named, aiController.unloadModel);
 router.post('/models/load', ...signedIn, validateRequest(modelSchemas.load), aiController.loadModel);
 router.post('/models/scores', ...signedIn, validateRequest(modelSchemas.scores), aiController.getModelScores);
-router.post('/models/create', ...manager, validateRequest(modelSchemas.create), aiController.createModel);
-router.post('/models/update', ...manager, validateRequest(modelSchemas.update), aiController.updateModel);
+router.post('/models/create', ...manager, ownedTarget, validateRequest(modelSchemas.create), aiController.createModel);
+router.post('/models/update', ...manager, ownedTarget, validateRequest(modelSchemas.update), aiController.updateModel);
 
 router.post('/models/pull', ...confirmed, named, aiController.startDownload);
 router.get('/models/downloads', ...signedIn, aiController.listDownloads);
 router.get('/models/downloads/stream', ...signedIn, aiController.streamDownloads);
-router.post('/models/downloads/cancel', ...manager, validateRequest(modelSchemas.downloadAction), aiController.changeDownload);
+router.post('/models/downloads/cancel', ...manager, ownedTarget, validateRequest(modelSchemas.downloadAction), aiController.changeDownload);
 
 router.get('/catalogue', noCacheResponse(), validateRequest(modelSchemas.catalogueQuery, 'query'), aiController.getPublicCatalogue);
 router.get('/huggingface', ...signedIn, validateRequest(modelSchemas.hubSearch, 'query'), aiController.searchHub);
-router.get('/huggingface/files', ...signedIn, validateRequest(modelSchemas.hubFiles, 'query'), aiController.listHubFiles);
-router.get('/devices/:id/catalogue', ...signedIn, withDeviceId, validateRequest(modelSchemas.catalogueQuery, 'query'), aiController.getDeviceCatalogue);
-router.get('/devices/:id/recommended', ...signedIn, withDeviceId, aiController.getDeviceRecommended);
+router.get('/huggingface/files', ...signedIn, ownedNamed, validateRequest(modelSchemas.hubFiles, 'query'), aiController.listHubFiles);
+router.get('/devices/:id/catalogue', ...signedIn, withDeviceId, ownedId, validateRequest(modelSchemas.catalogueQuery, 'query'), aiController.getDeviceCatalogue);
+router.get('/devices/:id/recommended', ...signedIn, withDeviceId, ownedId, aiController.getDeviceRecommended);
 
 const withChatId = validateRequest(chatSchemas.chatId, 'params');
 
@@ -188,6 +198,7 @@ router.delete('/chats/:id', ...signedIn, withChatId, aiController.deleteChat);
 router.post('/chats/:id/messages', ...signedIn, withChatId, validateRequest(chatSchemas.send), aiController.sendMessage);
 router.post('/chats/:id/permission', ...signedIn, withChatId, validateRequest(chatSchemas.permission), aiController.answerPermission);
 router.post('/chats/:id/saves/:saveId', ...signedIn, validateRequest(chatSchemas.saveId, 'params'), validateRequest(chatSchemas.saveAnswer), aiController.answerSave);
+router.get('/chats/:id/saves/:saveId/files/:index', ...signedIn, validateRequest(chatSchemas.saveFile, 'params'), aiController.readSave);
 router.get('/chats/:id/reply', ...signedIn, withChatId, aiController.rejoinReply);
 router.get('/chats/:id/live', ...signedIn, withChatId, aiController.liveReply);
 router.post('/chats/:id/stop', ...signedIn, withChatId, aiController.stopReply);
@@ -237,7 +248,7 @@ router.put('/file-search', ...signedIn, validateRequest(fileSearchSchemas.folder
 router.delete('/file-search', ...signedIn, aiController.removeFileSearch);
 router.post('/file-search/check', ...signedIn, aiController.checkFileSearch);
 router.get('/local-folders', ...signedIn, aiController.getLocalFolders);
-router.delete('/local-folders/:device/:key', ...signedIn, aiController.removeLocalFolder);
+router.delete('/local-folders/:device/:key', ...signedIn, aiController.ownerOnly('device'), aiController.removeLocalFolder);
 
 const withToolServerId = validateRequest(toolSchemas.serverId, 'params');
 router.get('/tools/callback', aiController.requireDatabase, validateRequest(toolSchemas.callback, 'query'), aiController.finishToolServerSignIn);
@@ -259,35 +270,35 @@ router.put('/providers/:id/cloud', ...signedIn, withProviderId, validateRequest(
 
 // Training a model on one of a person's own computers, run there by the desktop app.
 const withTrainingId = validateRequest(trainingSchemas.trainingId, 'params');
-router.get('/trainings', ...signedIn, aiController.listTrainings);
-router.get('/trainings/models', ...signedIn, validateRequest(trainingSchemas.models, 'query'), aiController.listTrainable);
-router.get('/trainings/hub-key', ...signedIn, aiController.getHubKey);
-router.put('/trainings/hub-key', ...signedIn, validateRequest(trainingSchemas.hubKey), aiController.saveHubKey);
-router.delete('/trainings/hub-key', ...signedIn, aiController.removeHubKey);
-router.get('/trainings/base', ...signedIn, validateRequest(trainingSchemas.base, 'query'), aiController.checkTrainingBase);
-router.post('/trainings/plan', ...signedIn, validateRequest(trainingSchemas.plan), aiController.planTraining);
-router.post('/trainings/merge', ...signedIn, validateRequest(trainingSchemas.merge), aiController.mergeTrainings);
-router.post('/trainings', ...signedIn, validateRequest(trainingSchemas.start), aiController.startTraining);
-router.post('/trainings/:id/stop', ...signedIn, withTrainingId, aiController.stopTraining);
-router.delete('/trainings/:id', ...signedIn, withTrainingId, aiController.removeTraining);
+router.get('/trainings', ...signedIn, ownedNamed, aiController.listTrainings);
+router.get('/trainings/models', ...signedIn, ownedNamed, validateRequest(trainingSchemas.models, 'query'), aiController.listTrainable);
+router.get('/trainings/hub-key', ...signedIn, ownedNamed, aiController.getHubKey);
+router.put('/trainings/hub-key', ...signedIn, ownedNamed, validateRequest(trainingSchemas.hubKey), aiController.saveHubKey);
+router.delete('/trainings/hub-key', ...signedIn, ownedNamed, aiController.removeHubKey);
+router.get('/trainings/base', ...signedIn, ownedNamed, validateRequest(trainingSchemas.base, 'query'), aiController.checkTrainingBase);
+router.post('/trainings/plan', ...signedIn, ownedNamed, validateRequest(trainingSchemas.plan), aiController.planTraining);
+router.post('/trainings/merge', ...signedIn, ownedNamed, validateRequest(trainingSchemas.merge), aiController.mergeTrainings);
+router.post('/trainings', ...signedIn, ownedNamed, validateRequest(trainingSchemas.start), aiController.startTraining);
+router.post('/trainings/:id/stop', ...signedIn, ownedNamed, withTrainingId, aiController.stopTraining);
+router.delete('/trainings/:id', ...signedIn, ownedNamed, withTrainingId, aiController.removeTraining);
 
 const withLabId = validateRequest(labSchemas.id, 'params');
 const withLabLesson = validateRequest(labSchemas.lesson, 'params');
-router.get('/lab', ...signedIn, aiController.listLabs);
-router.post('/lab', ...signedIn, validateRequest(labSchemas.create), aiController.createLab);
-router.post('/lab/book', ...signedIn, aiController.receiveUpload, aiController.readLabBook);
-router.get('/lab/helper-terms', ...signedIn, validateRequest(labSchemas.helper, 'query'), aiController.checkHelperTerms);
-router.get('/lab/:id', ...signedIn, withLabId, aiController.getLab);
-router.put('/lab/:id', ...signedIn, withLabId, validateRequest(labSchemas.update), aiController.updateLab);
-router.delete('/lab/:id', ...signedIn, withLabId, aiController.deleteLab);
-router.post('/lab/:id/write', ...signedIn, withLabId, validateRequest(labSchemas.write), aiController.writeLabLessons);
-router.post('/lab/:id/write/stop', ...signedIn, withLabId, aiController.stopLabWriting);
-router.put('/lab/:id/lessons/:lesson', ...signedIn, withLabLesson, validateRequest(labSchemas.editLesson), aiController.editLabLesson);
-router.delete('/lab/:id/lessons/:lesson', ...signedIn, withLabLesson, aiController.removeLabLesson);
-router.post('/lab/:id/train', ...signedIn, withLabId, aiController.trainLab);
-router.post('/lab/:id/exam', ...signedIn, withLabId, aiController.examineLab);
-router.post('/lab/:id/exam/pick', ...signedIn, withLabId, validateRequest(labSchemas.pick), aiController.pickLabBlind);
-router.post('/lab/:id/result', ...signedIn, withLabId, validateRequest(labSchemas.result), aiController.decideLab);
+router.get('/lab', ...signedIn, ownedNamed, aiController.listLabs);
+router.post('/lab', ...signedIn, ownedNamed, validateRequest(labSchemas.create), aiController.createLab);
+router.post('/lab/book', ...signedIn, ownedNamed, aiController.receiveUpload, aiController.readLabBook);
+router.get('/lab/helper-terms', ...signedIn, ownedNamed, validateRequest(labSchemas.helper, 'query'), aiController.checkHelperTerms);
+router.get('/lab/:id', ...signedIn, ownedNamed, withLabId, aiController.getLab);
+router.put('/lab/:id', ...signedIn, ownedNamed, withLabId, validateRequest(labSchemas.update), aiController.updateLab);
+router.delete('/lab/:id', ...signedIn, ownedNamed, withLabId, aiController.deleteLab);
+router.post('/lab/:id/write', ...signedIn, ownedNamed, withLabId, validateRequest(labSchemas.write), aiController.writeLabLessons);
+router.post('/lab/:id/write/stop', ...signedIn, ownedNamed, withLabId, aiController.stopLabWriting);
+router.put('/lab/:id/lessons/:lesson', ...signedIn, ownedNamed, withLabLesson, validateRequest(labSchemas.editLesson), aiController.editLabLesson);
+router.delete('/lab/:id/lessons/:lesson', ...signedIn, ownedNamed, withLabLesson, aiController.removeLabLesson);
+router.post('/lab/:id/train', ...signedIn, ownedNamed, withLabId, aiController.trainLab);
+router.post('/lab/:id/exam', ...signedIn, ownedNamed, withLabId, aiController.examineLab);
+router.post('/lab/:id/exam/pick', ...signedIn, ownedNamed, withLabId, validateRequest(labSchemas.pick), aiController.pickLabBlind);
+router.post('/lab/:id/result', ...signedIn, ownedNamed, withLabId, validateRequest(labSchemas.result), aiController.decideLab);
 
 router.get('/rentals', ...signedIn, aiController.listRentals);
 router.get('/rentals/cards', ...signedIn, aiController.listRentalCards);

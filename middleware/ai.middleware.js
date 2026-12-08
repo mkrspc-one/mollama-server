@@ -215,6 +215,16 @@ const ERROR_TABLE = {
         message: 'None of your computers can run models right now.',
         action: 'Open the Mollama desktop app on one of them and make sure Ollama is running.'
     },
+    COMPUTER_UNSHARED: {
+        status: 410,
+        message: 'This computer is no longer shared with you, so this reply is incomplete.',
+        action: 'Pick one of your own computers, or ask its owner to share it again.'
+    },
+    NOT_YOUR_COMPUTER: {
+        status: 403,
+        message: 'Only the owner of this computer can do that. It is shared with you for chatting only.',
+        action: 'Ask its owner, or use one of your own computers.'
+    },
     DEVICE_PAUSED: {
         status: 503,
         message: 'This computer is paused.',
