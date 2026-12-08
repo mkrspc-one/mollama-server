@@ -5602,8 +5602,26 @@ const shapesLibrary = () => {
 export const setShapesLibrary = (code) => { shapesCode = code; };
 const SHAPES_RUN = "import runpy, sys\nsys.argv = ['mollama_shapes.py', 'spec.json']\nrunpy.run_path('mollama_shapes.py', run_name='__main__')\n";
 const MAX_ASSET_BYTES = 12 * 1024 * 1024;
+// What each shape of the shapes library needs, with one correct step of it (the library's own spec, in its docstring).
+const numbers = (value, count) => Array.isArray(value) && value.length >= count && value.every((one) => Number.isFinite(Number(one)));
+const points = (value, size) => Array.isArray(value) && value.length >= 3 && value.every((one) => numbers(one, size));
+const SHAPE_FORMS = {
+    box: { needs: ['size'], check: (step) => (step.size && !numbers(step.size, 3) ? 'size is [x, y, z]' : ''), example: '{"make":"base","shape":"box","size":[80,60,10]}' },
+    cylinder: { needs: ['radius', 'height'], example: '{"make":"post","shape":"cylinder","radius":6,"height":120}' },
+    sphere: { needs: ['radius'], example: '{"make":"knob","shape":"sphere","radius":12,"at":[0,0,40]}' },
+    cone: { needs: ['bottom', 'top', 'height'], example: '{"make":"shade","shape":"cone","bottom":80,"top":30,"height":90}' },
+    torus: { needs: ['major', 'minor'], example: '{"make":"ring","shape":"torus","major":30,"minor":4}' },
+    tube: { needs: ['outer', 'inner', 'height'], example: '{"make":"pipe","shape":"tube","outer":20,"inner":16,"height":100}' },
+    turned: { needs: ['outline'], check: (step) => (step.outline && !points(step.outline, 2) ? 'outline is at least 3 [r, z] points' : ''), example: '{"make":"body","shape":"turned","outline":[[0,0],[40,0],[42,95],[0,95]],"smooth":true,"sharp":[2]} (an outline of [radius, height] points turned round z)' },
+    extruded: { needs: ['outline', 'depth'], check: (step) => (step.outline && !points(step.outline, 2) ? 'outline is at least 3 [x, y] points' : ''), example: '{"make":"plate","shape":"extruded","outline":[[0,0],[60,0],[60,40],[0,40]],"depth":5}' },
+    stations: { needs: ['axis', 'sections'], check: (step) => (step.axis && !['x', 'y', 'z'].includes(step.axis) ? 'axis is "x", "y" or "z"' : Array.isArray(step.sections) && (step.sections.length < 2 || step.sections.some((one) => !Number.isFinite(Number(one?.at)) || !one?.shape || !numbers(one?.size, 1))) ? 'sections is at least 2, each {at, shape, size}' : ''), example: '{"make":"hull","shape":"stations","axis":"x","sections":[{"at":0,"shape":"circle","size":[20]},{"at":60,"shape":"oval","size":[40,30]},{"at":120,"shape":"circle","size":[10]}]}' },
+    along: { needs: ['path', 'section'], example: '{"make":"handle","shape":"along","path":{"points":[[40,0,20],[60,0,45],[40,0,70]],"smooth":true},"section":{"oval":[12,8]}}' },
+    surface: { needs: ['size', 'heights', 'thickness'], example: '{"make":"seat","shape":"surface","size":[400,400],"heights":[[0,5,0],[5,10,5],[0,5,0]],"thickness":20}' },
+    organic: { needs: ['blobs'], check: (step) => (Array.isArray(step.blobs) && step.blobs.some((one) => !one?.shape || !numbers(one?.at, 3) || !numbers(one?.size, 1)) ? 'each blob is {shape, at:[x,y,z], size}' : ''), example: '{"make":"duck","shape":"organic","blobs":[{"shape":"ellipsoid","at":[0,0,30],"size":[40,30,25]},{"shape":"sphere","at":[30,0,60],"size":[18]}],"smooth":8}' }
+};
 export const shapeSpecFaults = (input) => {
     const faults = [];
+    const shown = new Set();
     if (!String(input?.name ?? '').trim()) faults.push('name is missing.');
     const steps = Array.isArray(input?.steps) ? input.steps : [];
     if (steps.length === 0) faults.push('steps is empty: list how the object is made, each step making a part (make) or doing something to one (do).');
@@ -5611,7 +5629,21 @@ export const shapeSpecFaults = (input) => {
         if (!step || typeof step !== 'object') faults.push(`step ${at + 1} is not an object.`);
         else if (!step.make && !step.do) faults.push(`step ${at + 1} has neither make nor do.`);
         else if (step.make && !String(step.shape ?? '').trim()) faults.push(`step ${at + 1} makes ${step.make} but gives no shape.`);
+        else if (step.make) {
+            const form = SHAPE_FORMS[String(step.shape).trim()];
+            if (!form) faults.push(`step ${at + 1} (${step.make}): no shape called ${step.shape}; the shapes are ${Object.keys(SHAPE_FORMS).join(', ')}.`);
+            else {
+                const lacks = form.needs.filter((field) => step[field] === undefined || step[field] === null || step[field] === '');
+                const bad = form.check ? form.check(step) : '';
+                if (lacks.length || bad) {
+                    faults.push(`step ${at + 1} (${step.make}, ${step.shape}): ${[lacks.length ? `needs ${lacks.join(', ')}` : '', bad].filter(Boolean).join('; ')}.`);
+                    shown.add(String(step.shape).trim());
+                }
+            }
+        }
     });
+    // Every fault at once, and a correct step of each shape that was wrong, so one call can mend them all.
+    if (shown.size) faults.push(`A correct step of each: ${[...shown].map((shape) => SHAPE_FORMS[shape].example).join(' ')}`);
     return faults;
 };
 const SHAPE_BUILD = {
@@ -6632,7 +6664,8 @@ const artFaults = (probe) => {
     return probe.colours < 2 ? ['run: the figure draws nothing: its canvas is one flat colour after forty frames.'] : [];
 };
 const buildArt = async (given, { show, kept, chat, userId }) => {
-    const code = given.code.replace(/\r\n/g, '\n').trim();
+    // A sketch wrapped in XML's CDATA markers (seen from Mistral Small) is the sketch: the markers are taken off.
+    const code = given.code.replace(/\r\n/g, '\n').replace(/<!\[CDATA\[/g, '').replace(/\]\]>/g, '').trim();
     const title = clip(String(given.title || 'Algorithmic art').replace(/["<>]/g, ''), 80);
     const subtitle = clip(String(given.subtitle || ''), 160);
     const nothing = (why) => ({ content: `Nothing was built. ${why}`, failed: 'failed' });
@@ -9037,6 +9070,8 @@ export const planChat = asyncHandler(async (req, res) => {
         const answer = await Promise.race([job.done, new Promise((resolve) => { setTimeout(() => resolve(null), 45000).unref?.(); })]);
         steps = readPlan(answer?.message?.content, skills, functions);
         if (steps) written = 'model';
+        // An object is described rather than scripted wherever the shapes library can make it.
+        if (steps && functions.includes('shape_build')) steps = steps.map((step) => (step.fn === 'cad_build' ? { ...step, fn: 'shape_build' } : step));
     } catch (error) {
         logger.info('[Chat] The plan was made by rule', { chatId: chat.id, error: clip(error?.message || '', 120) });
     }
@@ -9061,7 +9096,7 @@ export const planChat = asyncHandler(async (req, res) => {
 export const planLine = (plan) => {
     const steps = (Array.isArray(plan) ? plan : []).slice(0, PLAN_MOST).filter((step) => step?.title);
     if (steps.length === 0) return '';
-    return `The person agreed this plan; follow it step by step: ${steps.map((step, at) => `${at + 1}. ${clip(String(step.title), 120)}${step.skill ? ` (with ${SKILL_BY_ID.get(step.skill)?.name || step.skill}${step.fn ? `, using ${step.fn}` : ''})` : step.fn ? ` (using ${step.fn})` : ''}`).join(' ')}`;
+    return `The person agreed this plan. Do it now, calling the functions it names; the plan is not part of your reply: ${steps.map((step, at) => `${at + 1}. ${clip(String(step.title), 120)}${step.skill ? ` (with ${SKILL_BY_ID.get(step.skill)?.name || step.skill}${step.fn ? `, using ${step.fn}` : ''})` : step.fn ? ` (using ${step.fn})` : ''}`).join(' ')}`;
 };
 
 export const requestNotes = (chat) => {

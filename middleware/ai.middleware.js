@@ -1567,6 +1567,49 @@ def _hook(kind, error, trace):
         pass
 
 sys.excepthook = _hook
+
+# Pillow slips small models make every time: a font named by a folder it is not in (the snapshot's fonts are system
+# fonts), and ImageDraw.textsize, which Pillow 10 removed.
+def _pillow():
+    try:
+        from PIL import ImageFont, ImageDraw
+    except Exception:
+        return
+    import os
+    found = {}
+    def fonts():
+        if not found:
+            for top in ('/usr/share/fonts', '/usr/local/share/fonts', os.path.expanduser('~/.fonts'), '/root/skills'):
+                for folder, _, names in os.walk(top):
+                    for name in names:
+                        if name.lower().endswith(('.ttf', '.otf', '.ttc')):
+                            found.setdefault(name.lower(), os.path.join(folder, name))
+        return found
+    given = ImageFont.truetype
+    def truetype(font=None, size=10, *args, **kwargs):
+        try:
+            return given(font, size, *args, **kwargs)
+        except OSError:
+            if not isinstance(font, (str, bytes, os.PathLike)):
+                raise
+            import difflib
+            name = os.path.basename(os.fsdecode(font)).lower()
+            known = fonts()
+            match = known.get(name) or next((known[n] for n in difflib.get_close_matches(name, list(known), 1, 0.6)), None)
+            if not match:
+                raise OSError('cannot open font ' + os.fsdecode(font) + '; fonts here include: ' + ', '.join(sorted(known)[:30]))
+            return given(match, size, *args, **kwargs)
+    ImageFont.truetype = truetype
+    if not hasattr(ImageDraw.ImageDraw, 'textsize'):
+        def textsize(self, text, font=None, *args, **kwargs):
+            box = self.textbbox((0, 0), text, font=font, *args, **kwargs)
+            return box[2] - box[0], box[3] - box[1]
+        ImageDraw.ImageDraw.textsize = textsize
+
+try:
+    _pillow()
+except Exception:
+    pass
 try:
     import faulthandler, signal
     faulthandler.register(signal.SIGTERM, all_threads=False, chain=True)
