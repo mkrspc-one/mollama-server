@@ -3641,11 +3641,32 @@ const SCRIPT_BUILDS = [
 // A reply that built (or tried to build) a model, figure or page shows what was built, not the script behind it: a model
 // that called the build and also pasted its script into its words (r7, Mistral Small) left people reading code they never
 // asked for. The script stays with what was built, behind its code button. A request that asks for the code keeps it.
-const BUILD_STEP = /^(?:CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism)\b/i;
+const BUILD_STEP = /^(?:CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism|Make an object)\b/i;
 const SCRIPT_FENCE = /```(?:python|py|js|javascript|mjs)[ \t]*\n[\s\S]*?\n[ \t]*```\n?/gi;
+// Component blocks a model writes around what was built that show nothing real: a loading indicator (r9, Mistral Small:
+// a card with a spinner saying the model was being made, its fence left open), and, once something was built, a mesh
+// typed out by hand in a Model3D of its own. A block left open runs to the next block.
+const WAITING_ONLY = /<(?:CircularProgress|Spinner|Skeleton|Loader|Loading)\b|<ProgressBar\b(?![^>]*\bvalue=)/;
+const SHOWS_SOMETHING = /<(?:Model3D|Frame|Flow|Data|Chart|TreeView|Image|Editor|Sheet|Slides)\b/;
+export const shownOnly = (text, built) => {
+    // A model the shapes library built is kept with the chat and shown from its address; a cad_build model is shown
+    // as its own mesh, so a mesh is only taken as typed by hand beside one shown from an address.
+    const kept = /<Model3D\b[^>]*\bsrc="\/api\/v1\/chats\//.test(String(text ?? ''));
+    return String(text ?? '').split(/(?=```component\b)/).map((part) => {
+        if (!part.startsWith('```component')) return part;
+        const end = part.indexOf('\n```', 12);
+        const block = end >= 0 ? part.slice(0, end + 4) : part;
+        const rest = end >= 0 ? part.slice(end + 4) : '';
+        const body = block.slice(12);
+        const waiting = WAITING_ONLY.test(body) && !SHOWS_SOMETHING.test(body);
+        const typed = built && kept && /<Model3D\b(?![^>]*\bsrc=)/.test(body);
+        return waiting || typed ? rest.replace(/^\n+/, '') : part;
+    }).join('');
+};
 export const dropScripts = (text, steps, asked = '') => {
     if (!(steps || []).some((step) => BUILD_STEP.test(String(step.tool || ''))) || /\b(?:script|code|source|python|javascript)\b/i.test(String(asked))) return String(text ?? '');
-    const kept = String(text ?? '').replace(SCRIPT_FENCE, (block) => (SCRIPT_BUILDS.some((one) => one.code.test(block)) ? '' : block));
+    const built = (steps || []).some((step) => BUILD_STEP.test(String(step.tool || '')) && !step.failed && /^Built /.test(String(step.answer || '')));
+    const kept = shownOnly(String(text ?? '').replace(SCRIPT_FENCE, (block) => (SCRIPT_BUILDS.some((one) => one.code.test(block)) ? '' : block)), built);
     // What was said before the thing that was built (what it would do, its plan, "the script is:") goes when the reply
     // also says something after it: the built thing and the words about it are the answer.
     const shown = kept.search(/```component\b/);
@@ -5668,7 +5689,7 @@ const SHAPE_BUILD = {
     label: 'Make an object',
     doing: 'Making the object…',
     ready: () => sandboxReady() && Boolean(shapesLibrary()),
-    description: 'Makes a detailed 3D object from a description of how it is made, with colours and textures, and shows it in the chat.\nGive: name, steps in order, materials.\nA step makes a part (make: its name, shape: box, cylinder, sphere, cone, torus, tube, turned [outline of r,z points], extruded, stations [cross-sections along an axis], along [a section swept along a path], surface [grid of heights], organic [soft blobs, for living or sculpted shapes], script [code: a build123d script that sets part to the solid it makes]) placed with at, turn or on; or does something (do: hollow, blend [smooth join], join, cut, round, chamfer, holes, row, around, mirror, knurl, ribs, text, studs, seam).\nmaterials: per part, a preset (steel, brass, oak, ceramic, porcelain, glass, rubber, black plastic, colored plastic, fabric, leather, stone...) with color and texture (woodgrain, brushed, fabric, leather, stone, marble, speckle, knit).\nBack: its measured size and three views, or the step that is wrong.',
+    description: 'Makes a detailed 3D object from a description of how it is made, with colours and textures, and shows it in the chat.\nGive: name, steps in order, materials.\nPick each shape by how the real part is made: round things (a mug, bottle, vase, lamp base, knob) are turned from their side outline, then hollowed; a handle, pipe or rail is along a path; a flat cut plate is extruded; a soft living shape is organic.\nA step makes a part (make: its name, shape: box, cylinder, sphere, cone, torus, tube, turned [outline of r,z points], extruded, stations [cross-sections along an axis], along [a section swept along a path], surface [grid of heights], organic [soft blobs, for living or sculpted shapes], script [code: a build123d script that sets part to the solid it makes]) placed with at, turn or on; or does something (do: hollow, blend [smooth join], join, cut, round, chamfer, holes, row, around, mirror, knurl, ribs, text, studs, seam).\nmaterials: per part, a preset (steel, brass, oak, ceramic, porcelain, glass, rubber, black plastic, colored plastic, fabric, leather, stone...) with color and texture (woodgrain, brushed, fabric, leather, stone, marble, speckle, knit).\nBack: its measured size and three views, or the step that is wrong.',
     parameters: {
         type: 'object',
         properties: {
@@ -6002,7 +6023,7 @@ const SKILL_FUNCTIONS = {
         ready: () => sandboxReady(),
         description: 'Does what `node kit/render.mjs <name>.src.html` does in the Visual Explainer skill, then shows the page to the user in the chat: it renders your page source with the skill\'s kit, looks at it in a browser, and gives you the report. Give the whole source page as you would write <name>.src.html, linking the kit with <link rel="stylesheet" data-ve-kit>. Every <svg> needs an aria-label saying what it shows (aria-hidden="true" when it is decoration). The page is shown in the app\'s own theme, which takes the place of the kit\'s colours and fonts, so pick no register or palette and add no theme picker. ' + APP_COLOURS + ' The kit\'s own variables (var(--bg), var(--surface), var(--border), var(--text), var(--text-dim), var(--accent), var(--success), var(--warn), var(--risk), var(--info)) follow the theme too. When the report lists a ✗, mend it with visual_explainer_change. Nothing is saved to the user\'s files.',
         parameters: { type: 'object', properties: { page: { type: 'string', description: 'The whole page source, as <name>.src.html' }, unfinished: PART_UNFINISHED, title: { type: 'string', description: 'A few words naming the page' } }, required: ['page'] },
-        run: async (input, context) => (input?.unfinished === true ? keepPart('visual_explainer', input.page, { title: input?.title }, context, 'visual_explainer_change') : buildExplainer(String(input?.page ?? ''), input?.title, context))
+        run: async (input, context) => (input?.unfinished === true ? keepPart('visual_explainer', givenPage(input), { title: input?.title }, context, 'visual_explainer_change') : buildExplainer(givenPage(input), input?.title, context))
     }, {
         name: 'visual_explainer_change',
         label: 'Visual Explainer render',
@@ -7239,10 +7260,13 @@ const labelSizes = (report) => {
     const lines = [...least].filter(([, size]) => size > 0).map(([label, size]) => `“${label}”: make its font-size ${(Math.ceil((12.2 / size) * 100) / 100).toFixed(2)} times what it is`);
     return lines.length > 0 ? `\nEnough, in one change: ${lines.join('; ')}, for every label of that size, and move any that would then lie on the drawing.` : '';
 };
+// The page a model gave, under page or under the name it reached for instead (html, source, code, content).
+const givenPage = (input) => String(['page', 'html', 'source', 'code', 'content', 'src'].map((key) => input?.[key]).find((value) => typeof value === 'string' && value.trim()) ?? '');
 const buildExplainer = async (given, named, { show, kept, chat, userId }) => {
     const title = clip(String(named || 'Visual explainer').replace(/["<>]/g, ''), 80);
     const source = given.replace(/\r\n/g, '\n').trim();
-    if (!source || source.startsWith(PROGRAM_AWAY)) return { content: 'Nothing was rendered. Give the whole page, or mend the last one with visual_explainer_change.', failed: 'failed' };
+    if (!source) return { content: 'Nothing was rendered: page was empty. Put the whole page source, from <!DOCTYPE html> to </html>, in page.', failed: 'failed' };
+    if (source.startsWith(PROGRAM_AWAY)) return { content: 'Nothing was rendered. Give the whole page, or mend the last one with visual_explainer_change.', failed: 'failed' };
     if (source.length > MAX_PROGRAM_CHARS) return { content: `Nothing was rendered. A page may be at most ${MAX_PROGRAM_CHARS.toLocaleString('en-GB')} characters.`, failed: 'failed' };
     const { page, added } = tidyExplainer(source, title);
     keepFigure(userId, chat, { code: page, title }, 'visual_explainer');
@@ -9006,116 +9030,6 @@ export const guideScore = (name, kind) => {
     return bare !== key && found[bare] ? found[bare] : null;
 };
 
-// The plan step (2026-12-08): a request that is more than a quick answer is planned before it runs. The server finds
-// the skills that fit and the functions they bring, the chat's own model writes a few short steps with them, and each
-// step is given the best model for its kind of work from the scores (Mollama's own benchmarks and the public tests),
-// naming a better one not yet on the computer. The person runs the plan, changes it, or has it answered straight away.
-const PLAN_MOST = 5;
-const OWN_PLAN_SKILLS = new Set(['components', 'skill-map']);
-export const planNeeded = (text) => {
-    const asked = String(text || '');
-    return DRAW_ASKED.test(asked) || ASKS_EXTRAS.test(asked) || EXPLAINS.test(asked) || asked.includes('```') || FILE_SKILLS.some(([words]) => words.test(asked)) || asked.length > 600;
-};
-// The kind of work a step does, for its model: a build or a file is a script or a form, so coding; a step with a picture
-// is reading pictures; the rest is reasoning.
-const planKind = (skill, fn, pictures) => (pictures ? 'vision' : (skill && BUILD_SKILLS.test(skill.id)) || fn === 'make_file' || fn === 'shape_build' || fn === 'run_program' ? 'coding' : 'reasoning');
-// The best of the person's models for a kind of work by the public boards, and a downloadable one clearly better.
-export const planModels = (kind, installed, current) => {
-    const scoreOf = (name) => guideScore(name, kind)?.score ?? null;
-    const mine = [...new Set([current, ...installed].map(scoreKey).filter(Boolean))].map((name) => ({ name, score: scoreOf(name) })).filter((one) => one.score !== null).sort((a, b) => b.score - a.score);
-    const best = mine[0] || (current ? { name: scoreKey(current), score: null } : null);
-    const sizeOf = (key) => Number(key.match(/ (\d+(?:\.\d+)?)b$/)?.[1]) || null;
-    const all = Object.entries(modelGuide()?.kinds?.[kind] || {}).filter(([key, one]) => one.open && sizeOf(key) && sizeOf(key) <= 72)
-        .map(([key, one]) => ({ name: key, score: one.score, billions: sizeOf(key), sources: one.sources })).sort((a, b) => b.score - a.score);
-    const mineKeys = new Set(mine.map((one) => guideKey(one.name)));
-    const top = all.find((one) => !mineKeys.has(one.name));
-    const better = top && (best?.score === null || best?.score === undefined || top.score - (best?.score ?? 0) >= SCORE_RULES.better) ? { ...top, downloadGb: Math.round(top.billions * 0.6 * 10) / 10 } : null;
-    return { best, better };
-};
-const readPlan = (text, skills, functions) => {
-    const found = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*\}/);
-    if (!found) return null;
-    let parsed;
-    try { parsed = JSON.parse(found[0]); } catch { return null; }
-    const steps = (Array.isArray(parsed?.steps) ? parsed.steps : []).slice(0, PLAN_MOST).map((step) => ({
-        title: clip(String(step?.title ?? '').replace(/\s+/g, ' ').trim(), 120),
-        skill: skills.find((skill) => skill.id === step?.skill || skill.name === step?.skill)?.id || null,
-        fn: functions.includes(step?.function) ? step.function : null
-    })).filter((step) => step.title);
-    return steps.length > 0 ? steps : null;
-};
-export const planChat = asyncHandler(async (req, res) => {
-    const chat = await findChat(req, res);
-    if (!chat) return;
-    // Loading the chat's model can take longer than the usual request limit.
-    req.setTimeout(0);
-    res.setTimeout(0);
-    const text = String(req.body.content || '').trim();
-    const started = Date.now();
-    // The skills the person turned on come first: a skill that is off is only looked for when none of theirs fits,
-    // and skills Mollama wrote for its own pages (the Arena master's) are never brought in.
-    const library = skillsFor(chat.owner).filter((skill) => !OWN_PLAN_SKILLS.has(skill.id));
-    const onIds = new Set(skillsOf(chat).map((skill) => skill.id));
-    const mine = library.filter((skill) => onIds.has(skill.id));
-    const search = async (from) => (searchOn && from.length ? (await searchSkills(from, text, { limit: 6 }).catch(() => [])).filter((hit) => hit.matches).map((hit) => hit.skill) : []);
-    let skills = (await search(mine)).slice(0, 3);
-    // Search may miss a file skill that is on in the chat; one the request's words name (a Word letter, a PDF) is
-    // offered before anything that is off.
-    if (skills.length === 0) skills = mine.filter((skill) => FILE_SKILLS.some(([words, id]) => id === skill.id && words.test(text)));
-    if (skills.length === 0) skills = (await search(library.filter((skill) => !onIds.has(skill.id) && skill.source !== 'mollama'))).slice(0, 2);
-    if (!planNeeded(text) && skills.length === 0) return res.status(200).json({ success: true, needed: false });
-    const functions = [...new Set(skills.flatMap((skill) => (SKILL_FUNCTIONS[skill.id] || []).filter((tool) => !tool.ready || tool.ready()).map((tool) => tool.name)))];
-    deviceScope.enterWith(await chatTarget(req, chat));
-    let steps = null, written = 'rule', installed = [];
-    try {
-        const ollama = await getOllama();
-        installed = ((await ollama.list().catch(() => ({ models: [] }))).models || []).map((model) => model.name);
-        const facts = await modelFacts(ollama, chat.model);
-        const ask = [
-            'Plan how to do the request below in as few short steps as it needs (1 to 5), each one thing done. When one function does the whole job, the plan is that one step. Do not do the request, and do not add steps to gather information, ask questions or design before the work.',
-            skills.length ? `Skills that fit (use their id): ${skills.map((skill) => `${skill.id} (${skill.name})`).join(', ')}.` : 'No skill fits; plan with plain writing.',
-            functions.length ? `Functions those skills bring: ${functions.join(', ')}.` : '',
-            'Answer with JSON only, in this shape: {"steps":[{"title":"what this step does","skill":"a skill id or empty","function":"a function name or empty"}]}',
-            `The request:\n${clip(text, 4000)}`
-        ].filter(Boolean).join('\n\n');
-        const job = queue.add({
-            userId: req.user.id,
-            lane: currentLane(),
-            priority: 'interactive',
-            run: () => ollama.chat({ model: chat.model, messages: [{ role: 'user', content: ask }], stream: false, ...(facts.capabilities.includes('thinking') ? { think: false } : {}), options: { ...sampling(chat.options), num_ctx: Math.min(8192, capacityFor(chat, facts)) } })
-        });
-        const answer = await Promise.race([job.done, new Promise((resolve) => { setTimeout(() => resolve(null), 45000).unref?.(); })]);
-        steps = readPlan(answer?.message?.content, skills, functions);
-        if (steps) written = 'model';
-        // An object is described rather than scripted wherever the shapes library can make it.
-        if (steps && functions.includes('shape_build') && !(await strongCoder(chat.model))) steps = steps.map((step) => (step.fn === 'cad_build' ? { ...step, fn: 'shape_build' } : step));
-    } catch (error) {
-        logger.info('[Chat] The plan was made by rule', { chatId: chat.id, error: clip(error?.message || '', 120) });
-    }
-    // With no plan from the model, one from what was found: a step for each skill, then the answer.
-    if (!steps) steps = [...skills.map((skill) => ({ title: `Use ${skill.name}`, skill: skill.id, fn: (SKILL_FUNCTIONS[skill.id] || [])[0]?.name || null })), { title: 'Write the answer', skill: null, fn: null }].slice(0, PLAN_MOST);
-    const named = new Map(library.map((skill) => [skill.id, skill]));
-    const pictures = (chat.attachments || []).some((attachment) => !attachment.sent && attachment.image);
-    res.status(200).json({
-        success: true,
-        needed: true,
-        written,
-        seconds: Math.round((Date.now() - started) / 100) / 10,
-        model: chat.model,
-        steps: steps.map((step, index) => {
-            const skill = step.skill ? named.get(step.skill) : null;
-            const kind = planKind(skill, step.fn, pictures && index === 0);
-            return { title: step.title, skill: skill ? { id: skill.id, name: skill.name, on: skillsOf(chat).some((one) => one.id === skill.id) } : null, fn: step.fn, kind, ...planModels(kind, installed, chat.model) };
-        })
-    });
-});
-// The plan the person ran, said to the model after their request.
-export const planLine = (plan) => {
-    const steps = (Array.isArray(plan) ? plan : []).slice(0, PLAN_MOST).filter((step) => step?.title);
-    if (steps.length === 0) return '';
-    return `The person agreed this plan. Do it now, calling the functions it names; the plan is not part of your reply: ${steps.map((step, at) => `${at + 1}. ${clip(String(step.title), 120)}${step.skill ? ` (with ${SKILL_BY_ID.get(step.skill)?.name || step.skill}${step.fn ? `, using ${step.fn}` : ''})` : step.fn ? ` (using ${step.fn})` : ''}`).join(' ')}`;
-};
-
 export const requestNotes = (chat) => {
     const asked = requestOf(chat);
     const notes = [];
@@ -9126,8 +9040,6 @@ export const requestNotes = (chat) => {
     if (turned) notes.push(`The person turned on ${turned.name}. Do their request before it now, with that skill: open it first.`);
     const flag = redFlagIn(asked);
     if (flag) notes.push(`"${flag}" can be a sign of an emergency: say so first and tell them to get urgent care now.`);
-    const planned = last?.plan?.length ? planLine(last.plan) : '';
-    if (planned) notes.push(planned);
     return notes;
 };
 // Functions on the plain route only when the request shows the need for them.
@@ -10513,11 +10425,7 @@ const changeTurn = (chat, body) => {
     waiting.forEach((attachment) => {
         attachment.sent = true;
     });
-    chat.messages.push({ role: 'user', content: body.content, attachmentIds: waiting.map((attachment) => attachment._id), ...(Array.isArray(body.plan) && body.plan.length ? { plan: body.plan } : {}) });
-    // A plan's skills are turned on for the chat, within the most it may have.
-    for (const id of (body.plan || []).map((step) => step.skill).filter(Boolean)) {
-        if (Array.isArray(chat.skills) && !chat.skills.includes(id) && chat.skills.length < MAX_CHAT_SKILLS && SKILL_BY_ID.has(id)) chat.skills.push(id);
-    }
+    chat.messages.push({ role: 'user', content: body.content, attachmentIds: waiting.map((attachment) => attachment._id) });
     const asked = turnOnNamed(chat.owner, body.content);
     if (asked) {
         const on = Array.isArray(chat.skills) ? chat.skills : skillsOf(chat).map((skill) => skill.id);
@@ -11301,7 +11209,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 // tried ("I don't have the tools", r8) or stopped at a failed build. Sent back, up to three times a reply.
                 if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 3 && (!corrected || !reply.steps.some((step) => BUILD_STEP.test(String(step.tool || '')))) && !buildClaim(said, lastBuild)) {
                     const builder = skillsOf(chat).find(isBuildSkill);
-                    const buildFn = builder ? (SKILL_FUNCTIONS[builder.id] || []).map((entry) => entry.name).find((one) => FIRST_BUILDS.has(one)) : null;
+                    // A model that is not a strong coder is pointed at the shapes library where the skill has it.
+                    const builderFns = builder ? (SKILL_FUNCTIONS[builder.id] || []).filter((entry) => !entry.ready || entry.ready()).map((entry) => entry.name) : [];
+                    const buildFn = builderFns.includes('shape_build') && !isStrongCoder() ? 'shape_build' : builderFns.find((one) => FIRST_BUILDS.has(one)) || null;
                     const tried = reply.steps.filter((step) => BUILD_STEP.test(String(step.tool || '')));
                     const outOfTries = [...mends.values()].some((mend) => mend.stopped);
                     const wanted = /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? ''));

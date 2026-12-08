@@ -78,7 +78,6 @@ router.validRoutes = [
     '/api/v1/chats/:id/messages',
     '/api/v1/chats/:id/permission',
     '/api/v1/chats/:id/saves/:saveId',
-    '/api/v1/chats/:id/plan',
     '/api/v1/chats/:id/assets/:assetId',
     '/api/v1/chats/:id/saves/:saveId/files/:index',
     '/api/v1/chats/:id/reply',
@@ -207,7 +206,6 @@ router.delete('/chats/:id', ...signedIn, withChatId, aiController.deleteChat);
 router.post('/chats/:id/messages', ...signedIn, withChatId, validateRequest(chatSchemas.send), aiController.sendMessage);
 router.post('/chats/:id/permission', ...signedIn, withChatId, validateRequest(chatSchemas.permission), aiController.answerPermission);
 router.get('/chats/:id/assets/:assetId', ...signedIn, validateRequest(chatSchemas.assetId, 'params'), aiController.readAsset);
-router.post('/chats/:id/plan', ...signedIn, withChatId, validateRequest(chatSchemas.plan), aiController.planChat);
 router.post('/chats/:id/saves/:saveId', ...signedIn, validateRequest(chatSchemas.saveId, 'params'), validateRequest(chatSchemas.saveAnswer), aiController.answerSave);
 router.get('/chats/:id/saves/:saveId/files/:index', ...signedIn, validateRequest(chatSchemas.saveFile, 'params'), aiController.readSave);
 router.get('/chats/:id/reply', ...signedIn, withChatId, aiController.rejoinReply);

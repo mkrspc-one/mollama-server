@@ -357,8 +357,6 @@ const chatAttachmentSchema = new mongoose.Schema({
 
 const chatMessageSchema = new mongoose.Schema({
     role: { type: String, enum: ['user', 'assistant'], required: true },
-    // The plan the person ran with this message: its steps, each with its skill and function.
-    plan: { type: [new mongoose.Schema({ title: String, skill: String, fn: String }, { _id: false })], default: undefined },
     content: { type: String, default: '' },
     thinking: { type: String, default: '' },
     model: { type: String, default: null },
@@ -736,12 +734,10 @@ export const chatSchemas = {
         live: Joi.boolean(),
         anyway: Joi.boolean(),
         editIndex: Joi.number().integer().min(0).max(199),
-        plan: Joi.array().max(5).items(Joi.object({ title: Joi.string().trim().min(1).max(160).required(), skill: Joi.string().pattern(/^[a-z0-9-]{1,60}$/).allow(null, ''), fn: Joi.string().pattern(/^[a-z_]{1,40}$/).allow(null, '') }))
     }).or('content', 'regenerate').without('regenerate', ['content', 'editIndex']).with('editIndex', 'content'),
     attachUpload: Joi.object({ name: Joi.string().trim().min(1).max(255).required(), index: Joi.boolean() }),
     attachFile: Joi.object({ path: filePath.required(), index: Joi.boolean() }),
     exportQuery: Joi.object({ format: Joi.string().valid('markdown', 'jsonl').default('markdown') }),
-    plan: Joi.object({ content: Joi.string().trim().min(1).max(100000).required() }),
     assetId: Joi.object({ id: Joi.objectId().required(), assetId: Joi.objectId().required() }),
     browse: Joi.object({ path: filePath.default('/') }),
     remote: Joi.object({ url: Joi.string().uri({ scheme: ['http', 'https'] }).max(2000).required() }),
