@@ -382,6 +382,10 @@ const chatSchema = new mongoose.Schema({
     allowedTools: { type: [String], default: undefined },
     // A chat that plans with skills alone (the Arena's master model): no built-in or connected tools, no web search.
     skillsOnly: { type: Boolean, default: false },
+    // The benchmark's comparison: no reply is sent back and no note is added; only what a model never sees stays on.
+    bare: { type: Boolean, default: false },
+    // With bare: the finished reply is not tidied either, so it is kept exactly as the model wrote it.
+    raw: { type: Boolean, default: false },
     webSearch: { type: Boolean, default: true },
     summary: { type: String, default: '' },
     // A long chat's earlier messages folded into a memory: the model is sent the memory and the messages after it.
@@ -649,6 +653,8 @@ const chatFields = {
     tools: Joi.array().max(40).items(Joi.string().pattern(/^[a-z0-9_]{1,40}$/)).allow(null),
     webSearch: Joi.boolean(),
     skillsOnly: Joi.boolean(),
+    bare: Joi.boolean(),
+    raw: Joi.boolean(),
     options: generationOptions
 };
 

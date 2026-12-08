@@ -9481,6 +9481,8 @@ const presentChat = (chat, facts = null) => ({
     skills: skillsOf(chat).map((skill) => skill.id),
     tools: chat.tools || [],
     skillsOnly: Boolean(chat.skillsOnly),
+    bare: Boolean(chat.bare),
+    raw: Boolean(chat.raw),
     summary: chat.summary,
     memoryThrough: memoryStart(chat),
     memory: memoryStart(chat) > 0 ? chat.memory : '',
@@ -9601,6 +9603,9 @@ export const createChat = asyncHandler(async (req, res) => {
     await ownSkillsOf(req.user.id);
     const chat = new Chat({ owner: req.user.id });
     applyChatFields(chat, req.body || {});
+    const mayCompare = hasRight(req.user.roles, RIGHTS.MANAGE_ALL_USERS);
+    chat.raw = Boolean(req.body?.raw) && mayCompare;
+    chat.bare = (Boolean(req.body?.bare) || chat.raw) && mayCompare;
     if (!(await setChatDevice(req, chat))) return res.status(404).json({ success: false, message: 'Device not found' });
     deviceScope.enterWith(await chatTarget(req, chat));
     await chat.save();
@@ -9822,9 +9827,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const messages = [...prompt];
         // Limits the request sets are said again in one line after it, in what is sent only. Not in the Arena's and the
         // Lab's own chats, whose prompts quote limits as examples (Exact formats).
-        const limits = chat.arena ? null : requestLimits(requestOf(chat));
+        const limits = chat.arena || chat.bare ? null : requestLimits(requestOf(chat));
         const askedAt = messages.map((message) => message.role).lastIndexOf('user');
-        const notes = [...(limits ? [limitsLine(limits)] : []), ...(chat.arena ? [] : requestNotes(chat))];
+        const notes = [...(limits ? [limitsLine(limits)] : []), ...(chat.arena || chat.bare ? [] : requestNotes(chat))];
         if (notes.length > 0 && askedAt >= 0 && typeof messages[askedAt].content === 'string') messages[askedAt] = { ...messages[askedAt], content: `${messages[askedAt].content}\n\n(${notes.join(' ')})` };
         // With web search on, its own page reader does the built-in one's job, so only one of the two is offered.
         const { listed } = sortSkills(chat, facts.capabilities.includes('tools'), capacityFor(chat, facts));
@@ -10354,6 +10359,8 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     correcting = true;
                     continue;
                 }
+                // A bare chat is never sent back for a fault: its reply stands as written.
+                if (chat.bare && calls.length === 0 && !gone && !blankText(reply.content)) break;
                 // What the model drew is checked once, and it is given one chance to put right what cannot be drawn.
                 if (calls.length === 0 && !gone && corrected && draws && said.includes('```component')) {
                     // What is still a wrong value after the one correction is dropped, so the rest draws.
@@ -10587,7 +10594,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     if (PROGRAM_CALLS.has(mine?.fn)) programming = true;
                     const failedBefore = failures.get(same);
                     const ownerOf = !reader && FIRST_BUILDS.has(mine?.fn) ? skillsOf(chat).find((skill) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === mine.fn)) : null;
-                    const copied = buildPlans && ownerOf && !copyWarned.has(mine.fn) ? copiedExample(ownerOf, sentText(given), requestOf(chat)) : null;
+                    const copied = buildPlans && !chat.bare && ownerOf && !copyWarned.has(mine.fn) ? copiedExample(ownerOf, sentText(given), requestOf(chat)) : null;
                     if (copied) copyWarned.add(mine.fn);
                     // The mend loop: a figure that keeps failing is counted, and a call that would only fail again is refused.
                     const figure = !reader && FIGURE_KINDS[mine?.fn] ? FIGURE_KINDS[mine.fn] : null;
@@ -10756,9 +10763,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
     // 631 short replies ended with them). A question asked with ask_user keeps its buttons.
     // A reply stopped or ended by an error is kept exactly as far as it got. An Arena reply is work handed on, whose
     // last line ("If you have any questions, contact us", the one-line assumption a step is asked for) is part of it.
-    if (!chat.arena) reply.content = dropScripts(reply.content, reply.steps, [...chat.messages].reverse().find((one) => one.role === 'user')?.content);
-    if (!chat.arena && !reply.stopped && !reply.errorCode) reply.content = dropWorkTalk(reply.content, requestOf(chat));
-    if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode && !chat.arena) reply.content = trimTail(tidyShort(reply.content));
+    if (!chat.arena && !chat.raw) reply.content = dropScripts(reply.content, reply.steps, [...chat.messages].reverse().find((one) => one.role === 'user')?.content);
+    if (!chat.arena && !chat.raw && !reply.stopped && !reply.errorCode) reply.content = dropWorkTalk(reply.content, requestOf(chat));
+    if (!reply.steps.some((step) => step.tool === ASK_STEP) && !reply.stopped && !reply.errorCode && !chat.arena && !chat.raw) reply.content = trimTail(tidyShort(reply.content));
     // A reply that wrote nothing at all says so, rather than leaving no message behind.
     if (blankText(reply.content) && !reply.errorCode && !reply.stopped && reply.stats?.requests) {
         reply.content = '';
