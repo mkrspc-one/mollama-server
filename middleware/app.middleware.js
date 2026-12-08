@@ -171,6 +171,17 @@ const formatMethod = (method) => {
 /**
  * Custom HTTP request logging middleware - simplified
  */
+// What people write (chat messages, documents, notes, lessons) is kept out of the logs: each such field is logged as its length only.
+const WRITTEN_FIELDS = new Set(['content', 'message', 'messages', 'text', 'thinking', 'attachments', 'memory', 'notes', 'draft', 'book', 'lessons', 'lesson', 'question', 'answer', 'instructions', 'prompt', 'comment', 'pairs']);
+const withoutWritten = (value, keep = null, depth = 0) => {
+    if (!value || typeof value !== 'object' || depth > 6) return value;
+    if (Array.isArray(value)) return value.slice(0, 50).map((item) => withoutWritten(item, null, depth + 1));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+        WRITTEN_FIELDS.has(key) && key !== keep && item != null
+            ? `[${typeof item === 'string' ? item.length + ' characters' : Array.isArray(item) ? item.length + ' items' : typeof item} not logged]`
+            : withoutWritten(item, null, depth + 1)]));
+};
+
 const createHttpLogger = () => {
     return async (req, res, next) => {
         const startHrTime = process.hrtime();
@@ -178,7 +189,7 @@ const createHttpLogger = () => {
         // Capture request body for logging
         let requestBody = null;
         if (req.body && Object.keys(req.body).length > 0) {
-            requestBody = sanitizeObject(req.body);
+            requestBody = withoutWritten(sanitizeObject(req.body));
         }
 
         // Capture important request headers
@@ -237,7 +248,7 @@ const createHttpLogger = () => {
                 userAgent: req.get('User-Agent'),
                 userId: req.user ? req.user.id : null,
                 requestBody: requestBody,
-                responseBody: responseBody,
+                responseBody: withoutWritten(responseBody, 'message'),
                 requestHeaders: Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined,
                 responseHeaders: Object.keys(responseHeaders).length > 0 ? responseHeaders : undefined,
                 contentType: res.getHeader('content-type'),

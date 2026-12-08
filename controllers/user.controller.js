@@ -58,15 +58,11 @@ const formatUserResponse = (user) => {
 };
 // Helper function to format public user response (limited info)
 const formatPublicUserResponse = (user) => {
-    const roles = normalizeRoles(user.roles);
-    
     return {
         id: user._id || user.id,
         firstName: user.firstName,
         lastName: user.lastName,
-        username: user.username,
-        email: user.email,
-        roles: roles
+        username: user.username
     };
 };
 
@@ -74,16 +70,21 @@ const userController = {
     // Get public users (authenticated users only - limited info)
     getPublicUsers: asyncHandler(async (req, res, next) => {
         try {
-            // Parse filters and options using the universal filter system
-            const {filters, options} = parseFilters(req.query);
-
-            // Only show active users by default
-            if (!filters.active) {
-                filters.active = true;
+            // Only names and usernames are public; an email finds its person only when typed whole.
+            const { options } = parseFilters(req.query);
+            const filters = { active: true };
+            const typed = String(req.query.search || '').trim().slice(0, 100);
+            if (typed) {
+                const escapedSearch = typed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const searchRegex = { $regex: escapedSearch, $options: 'i' };
+                filters.$or = [{ username: searchRegex }, { firstName: searchRegex }, { lastName: searchRegex }];
+                if (typed.includes('@')) filters.$or.push({ email: typed.toLowerCase() });
             }
+            if (typeof req.query.filter_username === 'string') filters.username = req.query.filter_username;
+            if (typeof req.query.filter_email === 'string') filters.email = req.query.filter_email.toLowerCase();
+            options.sort = ['firstName', 'lastName', 'username'].includes(req.query.sortBy) ? { [req.query.sortBy]: req.query.sortOrder === 'asc' ? 1 : -1 } : {};
 
-            // Create the base query - only select public fields
-            let query = User.find(filters).select('firstName lastName username email roles');
+            let query = User.find(filters).select('firstName lastName username');
 
             // Apply sorting (default to firstName)
             if (Object.keys(options.sort).length > 0) {

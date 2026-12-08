@@ -95,6 +95,9 @@ const userSchema = new mongoose.Schema({
     profilePhoto: {
         type: String, default: 'default.jpg'
     },
+    // When the person agreed to the Terms and confirmed their age at sign-up, and which version of the Terms.
+    termsAcceptedAt: {type: Date},
+    termsVersion: {type: String, maxlength: 40},
     // The theme and its light or dark variant the person last chose, as "theme:mode". Shared by every app on this account.
     favoriteTheme: {
         type: String, match: /^[a-z0-9-]{1,80}:(light|dark)$/

@@ -34,7 +34,8 @@ export const authSchemas = {
             .messages({
                 'password.complexity': 'Password must contain 8-30 characters with at least one uppercase letter, one lowercase letter, one number, and one special character',
                 'any.required': 'Password is required'
-            }), roles: Joi.array().items(Joi.string().valid(...VALID_ROLES))
+            }), roles: Joi.array().items(Joi.string().valid(...VALID_ROLES)),
+        acceptTerms: Joi.boolean()
     }),
 
     login: Joi.object({

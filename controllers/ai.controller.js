@@ -12764,15 +12764,23 @@ export const SERVERLESS_RULES = { centsPerSecond: Number(process.env.RUNPOD_SPEC
 export const serverlessCents = (seconds) => Math.max(SERVERLESS_RULES.least, Math.ceil(seconds * SERVERLESS_RULES.centsPerSecond * (1 + SERVERLESS_RULES.markup)));
 const serverlessReady = () => Boolean(process.env.RUNPOD_API_KEY && process.env.RUNPOD_SPECIALIST_ENDPOINT) && billingOn();
 let serverlessFetch = (url, options) => fetch(url, options);
-export const setServerlessFetch = (fn) => { serverlessFetch = fn || ((url, options) => fetch(url, options)); };
-const runServerless = async (job) => {
+let serverlessPause = 5000;
+export const setServerlessFetch = (fn, pause = 5000) => { serverlessFetch = fn || ((url, options) => fetch(url, options)); serverlessPause = pause; };
+export const runServerless = async (job) => {
     const answer = await serverlessFetch(`https://api.runpod.ai/v2/${process.env.RUNPOD_SPECIALIST_ENDPOINT}/runsync`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.RUNPOD_API_KEY}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: job }),
         signal: AbortSignal.timeout(MEDIA_SECONDS * 1000)
     });
-    const body = await answer.json().catch(() => ({}));
+    let body = await answer.json().catch(() => ({}));
+    // runsync gives up waiting after about a minute and a half (a cold worker takes longer): the job is then read until it ends.
+    const ends = Date.now() + MEDIA_SECONDS * 1000;
+    while (answer.ok && body.id && ['IN_QUEUE', 'IN_PROGRESS'].includes(body.status) && Date.now() < ends) {
+        await new Promise((resolve) => { setTimeout(resolve, serverlessPause); });
+        const read = await serverlessFetch(`https://api.runpod.ai/v2/${process.env.RUNPOD_SPECIALIST_ENDPOINT}/status/${body.id}`, { headers: { Authorization: `Bearer ${process.env.RUNPOD_API_KEY}` }, signal: AbortSignal.timeout(30000) });
+        body = await read.json().catch(() => body);
+    }
     if (!answer.ok || body.status !== 'COMPLETED') throw new Error(body.error || body.status || `RunPod answered ${answer.status}`);
     return { ...(body.output || {}), billedSeconds: Math.ceil((Number(body.executionTime) || 0) / 1000) };
 };

@@ -35,7 +35,11 @@ import {
     parseExpiryToMs,
     TOKEN_COOKIE_OPTIONS
 } from '../middleware/auth.middleware.js';
+
 
+// The Terms a person agrees to at sign-up (the date they were last changed) and the youngest age that may sign up (a placeholder until the owner decides).
+const TERMS_VERSION = '2026-12-08';
+const MIN_AGE = 16;
 /**
  * Helper function to normalize user roles
  * @param {String|Array} roles - User roles
@@ -297,6 +301,11 @@ const authController = {
                 return res.status(400).json({success: false, message: 'All fields are required.'});
             }
 
+            // A person signing themselves up must agree to the Terms and confirm their age; an admin making an account does not.
+            if (!req.user && req.body.acceptTerms !== true) {
+                return res.status(400).json({success: false, code: 'TERMS_NOT_ACCEPTED', message: `Agree to the Terms and confirm you are ${MIN_AGE} or older to create an account.`});
+            }
+
             // Check if email already exists (better error handling)
             const existingEmail = await User.findOne({email});
             if (existingEmail) {
@@ -332,7 +341,8 @@ const authController = {
                 password: hashedPassword,
                 roles: roleProcessing.assignedRoles,
                 pendingRoles: roleProcessing.pendingRoles,
-                roleApprovalStatus: roleProcessing.roleApprovalStatus
+                roleApprovalStatus: roleProcessing.roleApprovalStatus,
+                ...(req.body.acceptTerms === true ? {termsAcceptedAt: new Date(), termsVersion: TERMS_VERSION} : {})
             };
 
             // Add role approval request if there is one
