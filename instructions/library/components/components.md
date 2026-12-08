@@ -48,7 +48,6 @@ These are all there are: what each draws, its attributes (* must be given) and w
 - ButtonGroup: several buttons in a row. Attributes: none. Holds: Button tags.
 - FloatingActionButton: a round button pinned to a corner of the Card it is directly inside. Attributes: icon*, send, position, color, size, badge, badgeColor, draggable. Holds nothing.
 - ProgressBar: a bar filled to a share of its length. Attributes: value*, max, label, showPercentage, color, size, striped, animated. Holds nothing.
-- CircularProgress: a spinning ring. Attributes: size, color. Holds nothing.
 - Data: a table of records, from Rows you write or from a CSV or JSON file. Attributes: variant, src. Holds: Row tags (any attributes: each is a column) and Column tags (key, as, colors, label).
 - Chart: a chart of numbers. Attributes: kind, x, y, series, size, title, unit, emphasis, height, src. Holds: Row tags (each attribute a column).
 - Flow: a diagram of boxes joined by connectors. Attributes: height, arrange, minimap, background. Holds: Node tags (id*, label, color, shape, size, weight, align, width, height, x, y, group), Edge tags (source*, target*, label, type, color, arrow, start, dashed, animated, width) and Group tags (id*, label, color).

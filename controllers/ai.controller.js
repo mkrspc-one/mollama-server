@@ -3408,6 +3408,10 @@ export const runawayAt = (text) => {
         while (at >= line[2].length && source.slice(at - line[2].length, at) === line[2]) at -= line[2].length;
         return at + line[2].length;
     }
+    // A few characters with a letter or digit in them written a hundred times over (r9, qwen2.5-coder: "40, " eight
+    // thousand times inside a call it wrote as text) ends the step after the first of them.
+    const short = source.slice(start).match(/([^\n]{2,29}?)\1{99,}([^\n]*)$/);
+    if (short && /[A-Za-z0-9]/.test(short[1]) && short[1].startsWith(short[2])) return start + short.index + short[1].length;
     const found = source.slice(start).match(/([\s\S]{30,400}?)\1{3,}([\s\S]*)$/);
     if (!found || !found[1].startsWith(found[2]) || !/[a-z]{3}/i.test(found[1]) || new Set(found[1]).size < 8) return -1;
     // Where one copy ends and the next begins is ambiguous: a sentence's closing marks stay with the first.

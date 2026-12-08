@@ -6,7 +6,7 @@ Written as `<Container> ... </Container>`. Plain text written directly inside, w
 
 | Attribute | Values | What it does on screen |
 |---|---|---|
-| layout | block, flex, flex-column, grid | How the components inside are arranged. **block** (the default): each Card, Container, Button, Divider, ProgressBar, Input, Select and Switch takes a full line, while Typography, Badge, Icon and CircularProgress flow side by side like words. **flex**: side by side in a row that wraps. **flex-column**: stacked top to bottom. **grid**: equal-width columns. |
+| layout | block, flex, flex-column, grid | How the components inside are arranged. **block** (the default): each Card, Container, Button, Divider, ProgressBar, Input, Select and Switch takes a full line, while Typography, Badge and Icon flow side by side like words. **flex**: side by side in a row that wraps. **flex-column**: stacked top to bottom. **grid**: equal-width columns. |
 | columns | 1 to 6, or auto, auto-sm, auto-lg | For grid. A number gives that many equal columns. auto fits as many columns of at least 250px as there is room for (auto-sm 200px, auto-lg 300px). In a Container, numbered columns reduce on narrow windows: one column at 640px wide or less, at most two up to 900px, at most three up to 1200px. In a Card they never reduce. |
 | gap | none 0, xs 4px, sm 8px, md 12px, lg 16px, xl 24px | Space between the components inside. It only has an effect in flex, flex-column and grid, not in block. Default sm. |
 | padding | none 0, xs 4px, sm 8px, md 12px, lg 16px, xl 24px | Space between the edge of the box and what is inside. Default none. |
