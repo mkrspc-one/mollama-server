@@ -4719,10 +4719,36 @@ const keepPart = (kind, code, extra, { userId, chat }, change) => {
     keepFigure(userId, chat, extra ? { ...extra, code: text } : text, kind);
     return { content: `Kept, not built yet: ${linesOf(text).length} lines so far. Go on with add in ${change}, and leave unfinished out with the last part.` };
 };
+// What a build or change call was given under other names is read as the names the functions take: small models send
+// script, source or python for code, changes or edits for change, and old/new, search or text inside a change.
+export const alignBuild = (input) => {
+    if (!input || typeof input !== 'object') return input;
+    const out = { ...input };
+    const first = (keys) => keys.map((key) => out[key]).find((value) => value !== undefined && value !== null && String(value).trim() !== '');
+    if (!String(out.code ?? '').trim()) {
+        const code = first(['script', 'source', 'python', 'program', 'content', 'figure', 'file', 'text']);
+        if (typeof code === 'string') out.code = code;
+    }
+    let change = out.change ?? out.changes ?? out.edits ?? out.edit ?? out.patch ?? out.replacements;
+    if (typeof change === 'string') {
+        try { change = JSON.parse(change); } catch { change = undefined; }
+    }
+    if (change && !Array.isArray(change) && typeof change === 'object') change = [change];
+    if (!change && (out.lines || out.find || out.old || out.search) && (out.replace ?? out.new ?? out.with ?? out.text) !== undefined) change = [{ lines: out.lines, find: out.find ?? out.old ?? out.search, replace: out.replace ?? out.new ?? out.with ?? out.text }];
+    if (Array.isArray(change)) {
+        out.change = change.filter((one) => one && typeof one === 'object').map((one) => {
+            const lines = one.lines ?? one.line ?? one.range ?? (one.start !== undefined ? `${one.start}-${one.end ?? one.start}` : (one.from !== undefined && one.to !== undefined ? `${one.from}-${one.to}` : undefined));
+            const find = one.find ?? one.old ?? one.search ?? one.old_text ?? one.before ?? one.original;
+            const replace = one.replace ?? one.new ?? one.with ?? one.new_text ?? one.text ?? one.content ?? one.code ?? one.after ?? one.replacement;
+            return { ...(lines !== undefined && String(lines).trim() ? { lines: String(lines) } : {}), ...(find !== undefined && !(lines !== undefined && String(lines).trim()) ? { find: String(find) } : {}), replace: String(replace ?? ''), ...(one.all === true ? { all: true } : {}) };
+        });
+    }
+    return out;
+};
 const editHeld = (code, input, otherwise = false, fit = false) => {
     const changes = Array.isArray(input?.change) ? input.change : input?.change ? [input.change] : [];
     const add = typeof input?.add === 'string' && input.add.trim() ? input.add.replace(/\r\n/g, '\n') : '';
-    if (changes.length === 0 && !add) return { code, problem: otherwise ? null : 'Give the pieces to change.' };
+    if (changes.length === 0 && !add) return { code, problem: otherwise ? null : `No change was in the call${Object.keys(input || {}).length > 0 ? ` (it held only: ${Object.keys(input).slice(0, 6).join(', ')})` : ' (it was empty)'}. Give change as a list, each piece with the lines it replaces and the new text: {"change": [{"lines": "12-14", "replace": "the new lines"}]}.` };
     const edited = changes.length > 0 ? applyChanges(code, changes, fit) : { code };
     if (edited.problem) return edited;
     return { code: add ? `${edited.code.replace(/\s+$/, '')}\n${add.replace(/^\n+/, '')}` : edited.code };
@@ -4981,9 +5007,34 @@ const MEDICARE_SPENDING = {
 const WIKI = 'https://en.wikipedia.org/w/api.php';
 const OBJECT_SECTIONS = /design|descri|construct|part|component|operat|usage|\buse|mechan|structur|type|variant|feature|anatom|shape|form|dimension|size|function|work|princip/i;
 const OTHER_SECTIONS = /histor|etymolog|referenc|see also|external|further|notes?$|bibliograph|gallery|culture|popular|legal|patent|manufacturers|compan|market|citation|sources/i;
+const FORM_WORDS = /\b(shaped?|cylind\w+|round(?:ed)?|flat|hollow|curv\w+|taper\w*|cone|conical|spher\w+|rectang\w+|square|hexagon\w*|oval|narrow|thick|thin|diameter|radius|lengths?|height|width|long|wide|tall|consists? of|comprises?|composed of|made up of|attached to|mounted|fitted with|handles?|blades?|lids?|spouts?|rims?|bases?|bodies|body|necks?|caps?|stems?|pivots?|hinges?|legs?|wheels?|axles?|tips?|barrels?|shafts?|bowls?|frames?|boards?|beams?|fulcrum|\d+(?:\.\d+)?\s?(?:mm|cm|millimet\w+|centimet\w+|inch(?:es)?|in\b))\b/i;
+const NOT_FORM = /\b(?:1[5-9]\d\d|20\d\d)\b|\b(?:century|centuries|invented|patent\w*|sales|sold|market\w*|billion|million|compan(?:y|ies)|brand\w*|manufacturer\w*|popular\w*|histor\w+|collect\w+|hobby|war\b|king|queen|emperor)\b/i;
+// The article that is the object asked for: one whose title adds no word the request lacks (a desk fan is "Fan
+// (machine)", not "Ceiling fan"), else the search's first.
+export const objectArticle = (asked, titles) => {
+    const words = new Set((String(asked).toLowerCase().match(/[a-z]+/g) || []).map((one) => one.replace(/(es|s)$/, '')));
+    const fits = (title) => (String(title).replace(/\(.*?\)/g, '').toLowerCase().match(/[a-z]+/g) || []).every((one) => words.has(one.replace(/(es|s)$/, '')));
+    return titles.find(fits) || titles[0] || null;
+};
 export const objectText = (extract, most = 4000) => {
     const pieces = String(extract || '').split(/^(={2,})\s*(.+?)\s*\1\s*$/m);
-    const parts = [clip(pieces[0].trim(), 1500)];
+    // An article opens with what the thing is, then its history, uses and sales, which say nothing of its form. What
+    // is sent is its first sentence and, from the whole article but history and the like, the sentences on its shape,
+    // its parts and its sizes, in the article's order.
+    const sentencesOf = (text) => String(text || '').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+(?=[A-Z("])/).map((one) => one.trim()).filter((one) => one.length > 25 && one.length < 420);
+    const opening = sentencesOf(pieces[0]);
+    const bodies = [pieces[0]];
+    for (let at = 1; at + 2 < pieces.length + 1; at += 3) if (!NOT_PART_SECTIONS.test(pieces[at + 1] || '')) bodies.push(pieces[at + 2] || '');
+    const form = [];
+    let room = 1300;
+    for (const sentence of sentencesOf(bodies.join(' ')).slice(1)) {
+        if (!FORM_WORDS.test(sentence) || NOT_FORM.test(sentence) || form.includes(sentence)) continue;
+        if (sentence.length > room) continue;
+        form.push(sentence);
+        room -= sentence.length;
+        if (room < 80) break;
+    }
+    const parts = [form.length >= 2 ? `${opening[0] || ''}\nIts form, from the article:\n${form.map((one) => `- ${one}`).join('\n')}` : clip(pieces[0].trim(), 1500)];
     for (let at = 1; at + 2 < pieces.length + 1; at += 3) {
         const heading = pieces[at + 1] || '';
         const body = String(pieces[at + 2] || '').trim();
@@ -5031,6 +5082,207 @@ export const objectParts = (extract, title = '', most = 10) => {
             return by.length === 1 ? `${by[0]} ${entry.head}` : by.length === 2 ? `${entry.head} (${by.join(', ')})` : entry.head;
         });
 };
+// References for an object about to be built (2026-12-07, on the owner's word): a few real 3D models of its kind, found
+// in Poly Haven (CC0, its open API) and Wikimedia Commons (3D files, the same API as the article), measured here and
+// told to the model as form: proportions and how the cross-section runs along the length. Several, so a model takes
+// what they share and copies none. The files are never shown to the person, kept or sent on: only what was measured.
+const POLY = 'https://api.polyhaven.com';
+const COMMONS = 'https://commons.wikimedia.org/w/api.php';
+const REFERENCE_BYTES = 12 * 1024 * 1024;
+const REFERENCES_MOST = 3;
+const REFERENCE_WAIT_MS = 15000;
+const referencesKept = new Map();
+const remoteBytes = async (address, most = REFERENCE_BYTES) => {
+    const { stream } = await fetchRemote(address);
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of stream) {
+        chunks.push(chunk);
+        size += chunk.length;
+        if (size > most) {
+            stream.destroy?.();
+            return null;
+        }
+    }
+    return Buffer.concat(chunks);
+};
+// The corner points of an STL file, binary or written out, thinned to at most 60,000.
+export const stlPoints = (buffer) => {
+    const points = [];
+    const count = buffer.length >= 84 ? buffer.readUInt32LE(80) : 0;
+    if (count > 0 && 84 + count * 50 === buffer.length) {
+        const step = Math.max(1, Math.ceil((count * 3) / 60000));
+        for (let at = 0; at < count * 3; at += step) {
+            const from = 84 + Math.floor(at / 3) * 50 + 12 + (at % 3) * 12;
+            points.push([buffer.readFloatLE(from), buffer.readFloatLE(from + 4), buffer.readFloatLE(from + 8)]);
+        }
+        return points;
+    }
+    const found = buffer.toString('latin1').matchAll(/vertex\s+(-?[\d.eE+-]+)\s+(-?[\d.eE+-]+)\s+(-?[\d.eE+-]+)/g);
+    for (const one of found) points.push([Number(one[1]), Number(one[2]), Number(one[3])]);
+    const step = Math.max(1, Math.ceil(points.length / 60000));
+    return points.filter((_, at) => at % step === 0);
+};
+// The corner points of a glTF scene, each mesh moved to where its node puts it. buffers: the .bin files by their name.
+export const gltfPoints = (gltf, buffers) => {
+    const points = [];
+    const times = (a, b) => {
+        const out = new Array(16).fill(0);
+        for (let row = 0; row < 4; row += 1) for (let col = 0; col < 4; col += 1) for (let k = 0; k < 4; k += 1) out[col * 4 + row] += a[k * 4 + row] * b[col * 4 + k];
+        return out;
+    };
+    const local = (node) => {
+        if (Array.isArray(node.matrix) && node.matrix.length === 16) return node.matrix;
+        const [x, y, z, w] = node.rotation || [0, 0, 0, 1];
+        const [sx, sy, sz] = node.scale || [1, 1, 1];
+        const [tx, ty, tz] = node.translation || [0, 0, 0];
+        return [(1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0, 2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0, 2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0, tx, ty, tz, 1];
+    };
+    const read = (index, matrix) => {
+        const accessor = gltf.accessors?.[index];
+        const view = gltf.bufferViews?.[accessor?.bufferView];
+        const buffer = buffers.get(gltf.buffers?.[view?.buffer]?.uri) || buffers.values().next().value;
+        if (!accessor || !view || !buffer || accessor.componentType !== 5126 || accessor.type !== 'VEC3') return;
+        const stride = view.byteStride || 12;
+        const start = (view.byteOffset || 0) + (accessor.byteOffset || 0);
+        const step = Math.max(1, Math.ceil(accessor.count / 20000));
+        for (let at = 0; at < accessor.count; at += step) {
+            const from = start + at * stride;
+            if (from + 12 > buffer.length) break;
+            const [x, y, z] = [buffer.readFloatLE(from), buffer.readFloatLE(from + 4), buffer.readFloatLE(from + 8)];
+            points.push([matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12], matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13], matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]]);
+        }
+    };
+    const walk = (index, parent, depth) => {
+        const node = gltf.nodes?.[index];
+        if (!node || depth > 24) return;
+        const matrix = times(parent, local(node));
+        for (const primitive of gltf.meshes?.[node.mesh]?.primitives || []) if (primitive.attributes?.POSITION !== undefined) read(primitive.attributes.POSITION, matrix);
+        for (const child of node.children || []) walk(child, matrix, depth + 1);
+    };
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const roots = gltf.scenes?.[gltf.scene ?? 0]?.nodes || (gltf.nodes || []).map((_, at) => at);
+    for (const root of roots) walk(root, identity, 0);
+    return points;
+};
+// The form of a cloud of points, whichever way up it lies and in whatever unit: its three extents as proportions of
+// the longest (100), and how wide it is across at eight places along its length, as a share of its widest.
+export const shapeOf = (points) => {
+    const clean = points.filter((point) => point.every(Number.isFinite));
+    if (clean.length < 12) return null;
+    const low = [0, 1, 2].map((axis) => clean.reduce((least, point) => Math.min(least, point[axis]), Infinity));
+    const high = [0, 1, 2].map((axis) => clean.reduce((most, point) => Math.max(most, point[axis]), -Infinity));
+    const extent = [0, 1, 2].map((axis) => high[axis] - low[axis]);
+    const order = [0, 1, 2].sort((a, b) => extent[b] - extent[a]);
+    const [long, mid] = order;
+    if (!(extent[long] > 0)) return null;
+    const stations = 8;
+    const spans = Array.from({ length: stations }, () => [Infinity, -Infinity]);
+    for (const point of clean) {
+        const at = Math.min(stations - 1, Math.floor(((point[long] - low[long]) / extent[long]) * stations));
+        spans[at][0] = Math.min(spans[at][0], point[mid]);
+        spans[at][1] = Math.max(spans[at][1], point[mid]);
+    }
+    const widths = spans.map(([least, most]) => (most >= least ? most - least : 0));
+    // A long flat stretch has no corners of its own: it is as wide as the nearest places that have some.
+    for (let at = 0; at < stations; at += 1) {
+        if (widths[at] > 0) continue;
+        const before = widths.slice(0, at).reverse().find((one) => one > 0);
+        const after = widths.slice(at + 1).find((one) => one > 0);
+        widths[at] = before && after ? (before + after) / 2 : before || after || 0;
+    }
+    const widest = Math.max(...widths, 1e-9);
+    return { proportions: order.map((axis) => Math.round((extent[axis] / extent[long]) * 100)), along: widths.map((width) => Math.round((width / widest) * 100)) };
+};
+const oneWord = (word) => String(word).toLowerCase().replace(/(?<=(?:s|sh|ch|x|z))es$/, '').replace(/(?<=[a-z]{3})(?<!s)s$/, '');
+const wordsOf = (text) => (String(text).toLowerCase().match(/[a-z]+/g) || []).map(oneWord);
+// Which of a catalogue's entries are the object asked for: its last word (a desk fan is a fan) must be one of the
+// entry's own name words, entries naming more of the request first. entries: [{ id, name, tags }].
+export const referenceNames = (asked, entries, most = REFERENCES_MOST) => {
+    const words = wordsOf(asked);
+    const head = words.at(-1);
+    if (!head || head.length < 3) return [];
+    return entries.map((entry) => {
+        const name = wordsOf(entry.name);
+        const tags = new Set((entry.tags || []).flatMap(wordsOf));
+        const named = name.includes(head);
+        return { entry, named, score: (named ? 10 : 0) + words.filter((word) => name.includes(word)).length * 2 + words.filter((word) => tags.has(word)).length - name.length * 0.1 };
+    }).filter((one) => one.named).sort((a, b) => b.score - a.score).slice(0, most).map((one) => one.entry);
+};
+const whereWidest = (along) => {
+    const at = along.indexOf(Math.max(...along));
+    const even = Math.min(...along) >= 75;
+    return even ? 'about as wide all along its length' : at <= 1 || at >= along.length - 2 ? 'widest at one end, narrower toward the other' : 'widest in its middle, narrower toward both ends';
+};
+// What a model is told of the references: each one's form in a line, then what they share. Never where they are from
+// in a way that invites opening them, and never the files.
+export const referenceText = (references) => {
+    const measured = references.filter((one) => one.form);
+    if (measured.length === 0) return '';
+    const lines = measured.map((one) => `- ${one.name}: its length, width and thickness are as ${one.form.proportions.join(' : ')}. Across its width at eight places along its length: ${one.form.along.join(', ')} (percent of its widest). It is ${whereWidest(one.form.along)}.`);
+    const ratio = (pick) => measured.map((one) => one.form.proportions[0] / Math.max(1, one.form.proportions[pick]));
+    const range = (values) => {
+        const [least, most] = [Math.min(...values), Math.max(...values)].map((value) => Math.round(value * 10) / 10);
+        return least === most ? `about ${least}` : `${least} to ${most}`;
+    };
+    const shared = measured.length > 1 ? `\nWhat they share: ${range(ratio(1))} times longer than wide, ${range(ratio(2))} times longer than thick.` : '';
+    return `REFERENCES: ${measured.length} real ${measured.length === 1 ? 'model' : 'models'} of this kind, measured for you (${[...new Set(measured.map((one) => one.source))].join(', ')}). They are for understanding the form. The user does not see them and they are not what you build: take what they share and make your own, to the sizes the request gives.\n${lines.join('\n')}${shared}`;
+};
+const polyCatalogue = async () => {
+    const held = referencesKept.get('poly');
+    if (held && Date.now() - held.at < 24 * 60 * 60 * 1000) return held.entries;
+    const all = await medicalJson(`${POLY}/assets?t=models`);
+    const entries = Object.entries(all || {}).map(([id, one]) => ({ id, name: one.name || id, tags: one.tags || [], source: 'Poly Haven' }));
+    referencesKept.set('poly', { entries, at: Date.now() });
+    return entries;
+};
+const polyForm = async (entry) => {
+    const files = (await medicalJson(`${POLY}/files/${encodeURIComponent(entry.id)}`))?.gltf;
+    const pick = files?.['1k']?.gltf || files?.['2k']?.gltf || Object.values(files || {})[0]?.gltf;
+    const bins = Object.entries(pick?.include || {}).filter(([name]) => /\.bin$/i.test(name));
+    if (!pick?.url || bins.length === 0 || bins.some(([, one]) => one.size > REFERENCE_BYTES)) return null;
+    const gltf = JSON.parse((await remoteBytes(pick.url, 4 * 1024 * 1024))?.toString('utf8') || 'null');
+    const buffers = new Map();
+    for (const [name, one] of bins.slice(0, 3)) {
+        const bytes = await remoteBytes(one.url);
+        if (bytes) buffers.set(name, bytes);
+    }
+    return gltf && buffers.size > 0 ? shapeOf(gltfPoints(gltf, buffers)) : null;
+};
+const commonsForms = async (asked, most) => {
+    const head = wordsOf(asked).at(-1);
+    const hits = (await medicalJson(`${COMMONS}?action=query&generator=search&gsrsearch=${encodeURIComponent(`${asked} filetype:3d`)}&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|size&format=json&formatversion=2`)).query?.pages || [];
+    const fitting = hits.map((page) => ({ name: String(page.title || '').replace(/^File:/, '').replace(/\.stl$/i, ''), info: page.imageinfo?.[0] }))
+        .filter((one) => one.info?.url && /\.stl(?:\?|$)/i.test(one.info.url) && one.info.size <= REFERENCE_BYTES && wordsOf(one.name).includes(head)).slice(0, most);
+    const out = [];
+    for (const one of fitting) {
+        const bytes = await remoteBytes(one.info.url).catch(() => null);
+        const form = bytes ? shapeOf(stlPoints(bytes)) : null;
+        if (form) out.push({ name: one.name.replace(/[_-]+/g, ' ').slice(0, 60), source: 'Wikimedia Commons', form });
+    }
+    return out;
+};
+// Up to three measured references for the object asked for, Poly Haven's first. Whatever fails gives fewer, never an
+// error: a build goes on without them.
+const referencesFor = async (asked) => {
+    const key = `for:${wordsOf(asked).join(' ')}`;
+    const held = referencesKept.get(key);
+    if (held && Date.now() - held.at < 60 * 60 * 1000) return held.references;
+    const work = (async () => {
+        const references = [];
+        const entries = await polyCatalogue().catch(() => []);
+        for (const entry of referenceNames(asked, entries, 2)) {
+            const form = await polyForm(entry).catch(() => null);
+            if (form) references.push({ name: entry.name, source: 'Poly Haven', form });
+        }
+        if (references.length < REFERENCES_MOST) references.push(...await commonsForms(asked, REFERENCES_MOST - references.length).catch(() => []));
+        return references.slice(0, REFERENCES_MOST);
+    })();
+    const references = await Promise.race([work, new Promise((resolve) => setTimeout(() => resolve([]), REFERENCE_WAIT_MS))]);
+    if (references.length > 0) referencesKept.set(key, { references, at: Date.now() });
+    if (referencesKept.size > 200) referencesKept.delete(referencesKept.keys().next().value);
+    return references;
+};
 const remoteImage = async (address) => {
     try {
         const { stream, contentType } = await fetchRemote(address);
@@ -5064,14 +5316,16 @@ const LOOK_UP_OBJECT = {
         const words = medicalTerm(input?.name, 120);
         if (!words) return { content: 'Nothing was looked up: no name was given. You do not need it: go on and build what the request describes.', failed: 'failed' };
         try {
-            const found = (await medicalJson(`${WIKI}?action=query&list=search&srsearch=${encodeURIComponent(words)}&srlimit=1&srnamespace=0&format=json&formatversion=2`)).query?.search?.[0];
+            const hits = (await medicalJson(`${WIKI}?action=query&list=search&srsearch=${encodeURIComponent(words)}&srlimit=5&srnamespace=0&format=json&formatversion=2`)).query?.search || [];
+            const found = { title: objectArticle(words, hits.map((one) => one.title)) };
             if (!found?.title) return { content: `Nothing was found on "${words}". Try the object's usual name, and plan its parts from what you know of the real thing. ${PLAN_NEXT}` };
             const page = (await medicalJson(`${WIKI}?action=query&prop=extracts|pageimages&explaintext=1&exsectionformat=wiki&piprop=thumbnail&pithumbsize=512&redirects=1&format=json&formatversion=2&titles=${encodeURIComponent(found.title)}`)).query?.pages?.[0] || {};
             const picture = page.thumbnail?.source ? await remoteImage(page.thumbnail.source) : null;
             const title = page.title || found.title;
             const named = objectParts(page.extract, title);
+            const references = referenceText(await referencesFor(words).catch(() => []));
             return {
-                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', PLAN_NEXT].filter(Boolean).join('\n\n'),
+                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', PLAN_NEXT].filter(Boolean).join('\n\n'),
                 ...(picture ? { images: [picture] } : {})
             };
         } catch (error) {
@@ -6168,6 +6422,37 @@ export const tidyExports = (code, name) => {
 // (r7: Mistral wrote polar_array for polarArray, Qwen extrude(2) for extrude(amount=2), and neither mended it in 8 tries).
 // Only the same word in another case or with underscores, or the keyword build123d itself asks for, is changed.
 const SLIP_KEYWORDS = { extrude: 'amount', fillet: 'radius', chamfer: 'length', offset: 'amount' };
+// The inputs build123d's calls really take (read from build123d 0.12 with inspect; the same list as the skill's
+// examples/techniques/CALLS.md), said with an error that shows a model guessed one.
+const CAD_CALLS = {
+    Box: 'Box(length, width, height)', Cylinder: 'Cylinder(radius, height)', Sphere: 'Sphere(radius)', Cone: 'Cone(bottom_radius, top_radius, height)', Torus: 'Torus(major_radius, minor_radius)',
+    Hole: 'Hole(radius, depth=None)', CounterBoreHole: 'CounterBoreHole(radius, counter_bore_radius, counter_bore_depth)', Circle: 'Circle(radius)', Rectangle: 'Rectangle(width, height)',
+    RectangleRounded: 'RectangleRounded(width, height, radius)', Ellipse: 'Ellipse(x_radius, y_radius)', RegularPolygon: 'RegularPolygon(radius, side_count)', Polygon: 'Polygon((x1, y1), (x2, y2), (x3, y3), ...)',
+    SlotOverall: 'SlotOverall(width, height)', Trapezoid: 'Trapezoid(width, height, left_side_angle)', Text: 'Text("abc", font_size)', Line: 'Line((x1, y1), (x2, y2))', Polyline: 'Polyline((x1, y1), (x2, y2), ..., close=True)',
+    Spline: 'Spline((x1, y1), (x2, y2), ...)', RadiusArc: 'RadiusArc(start_point, end_point, radius)', ThreePointArc: 'ThreePointArc((x1, y1), (x2, y2), (x3, y3))', CenterArc: 'CenterArc(center, radius, start_angle, arc_size)',
+    extrude: 'extrude(amount=10) after a sketch; also both=True, taper=5, mode=Mode.SUBTRACT', revolve: 'revolve(axis=Axis.Z, revolution_arc=360)', loft: 'loft() after two or more sketches on different planes', sweep: 'sweep(path=line)',
+    fillet: 'fillet(part.edges(), radius=2): the edges first, as a list such as part.edges() or part.edges().filter_by(Axis.Z)', chamfer: 'chamfer(part.edges(), length=1)', offset: 'offset(amount=-2, openings=part.faces().sort_by(Axis.Z)[-1])',
+    mirror: 'mirror(about=Plane.YZ)', Pos: 'Pos(x, y, z) * shape', Rot: 'Rot(x_degrees, y_degrees, z_degrees) * shape', Location: 'Location((x, y, z)): one tuple; to move a shape use Pos(x, y, z) * shape',
+    Locations: 'with Locations((x, y, z), ...):', PolarLocations: 'with PolarLocations(radius, count):', GridLocations: 'with GridLocations(x_spacing, y_spacing, x_count, y_count):',
+    export_step: 'export_step(result, "./output/NAME.step")', export_stl: 'export_stl(result, "./output/NAME.stl")', Plane: 'Plane.XY, Plane.XZ, Plane.YZ, and Plane.XY.offset(20)', Axis: 'Axis.X, Axis.Y, Axis.Z'
+};
+const CAD_NOT = { Cube: 'Box(side, side, side)', Square: 'Rectangle(side, side)', Oval: 'Ellipse(x_radius, y_radius)', Rect: 'Rectangle(width, height)', Vec: 'a plain tuple (x, y, z), or Pos(x, y, z) * shape to move', Vector: 'a plain tuple (x, y, z)', Gear: 'no ready gear: sketch the toothed outline and extrude it (examples/techniques/toothed-disc.py)', LinearExtrude: 'extrude(amount=10)', Extrude: 'extrude(amount=10)', Fillet: 'fillet(part.edges(), radius=2)', Union: 'a + b', Cut: 'a - b', Translate: 'Pos(x, y, z) * shape', Rotate: 'Rot(x, y, z) * shape', Workplane: 'with BuildSketch(Plane.XY):', Prism: 'a sketch then extrude(amount=height)', Wedge: 'Polygon(...) in a sketch, then extrude' };
+export const cadCallHelp = (said) => {
+    const text = String(said ?? '');
+    const lines = [];
+    const guessed = text.match(/\b([A-Za-z_]\w*?)(?:\.__init__)?\(\) (?:got (?:an unexpected keyword argument|multiple values for argument) '\w+'|missing \d+ required|takes \d+ positional)/);
+    const owner = guessed && (CAD_CALLS[guessed[1]] ? guessed[1] : guessed[1].split('.').pop());
+    if (owner && CAD_CALLS[owner]) lines.push(`${owner} is written: ${CAD_CALLS[owner]}.`);
+    const missing = text.match(/NameError: name '(\w+)' is not defined/);
+    if (missing && CAD_NOT[missing[1]]) lines.push(`build123d has no ${missing[1]}. Write: ${CAD_NOT[missing[1]]}.`);
+    const noAttribute = text.match(/'(BuildPart|BuildSketch|Box|Cylinder|Part|Solid|Compound|ShapeList|Sketch)' (?:object )?has no attribute '(\w+)'/);
+    if (noAttribute) {
+        const [, kind, name] = noAttribute;
+        const instead = { translate: 'Pos(x, y, z) * shape', move: 'Pos(x, y, z) * shape', moved: 'Pos(x, y, z) * shape', rotate: 'Rot(x, y, z) * shape', fillet: 'fillet(part.edges(), radius=2), on its own line inside the BuildPart block', chamfer: 'chamfer(part.edges(), length=1)', offset: 'offset(amount=-2, openings=face), on its own line inside the BuildPart block', add: 'a + b, or put the shape inside the BuildPart block', cut: 'a - b', union: 'a + b', export_stl: 'export_stl(result, "./output/NAME.stl")', export_step: 'export_step(result, "./output/NAME.step")', workplane: 'with BuildSketch(Plane.XY.offset(height)):', align: 'the align= input when the shape is made: Box(1, 2, 3, align=(Align.CENTER, Align.CENTER, Align.MIN))', extrude: 'extrude(amount=10), on its own line after the sketch', sketch: 'with BuildSketch(Plane.XY):' }[name];
+        if (instead) lines.push(`${/^Build/.test(kind) ? `A ${kind} block is not a shape: its solid is its .part. ` : ''}There is no .${name}() here. Write: ${instead}.`);
+    }
+    return lines.length > 0 ? `\n\nThe real call (from examples/techniques/CALLS.md):\n${lines.join('\n')}` : '';
+};
 export const slipFixes = (code, errors) => {
     const plain = (word) => String(word).toLowerCase().replace(/_/g, '');
     const text = String(errors ?? '');
@@ -6270,7 +6555,7 @@ const buildCad = async (given, input, context, mode) => {
     const code = mode === 'model' ? tidyExports(sound, name0) : sound;
     const change = 'cad_change';
     const nothing = (why) => ({ content: `Nothing was run. ${why}`, failed: 'failed' });
-    if (!code || code.startsWith(PROGRAM_AWAY)) return nothing(`Give the whole script, or mend the last one with ${change}.`);
+    if (!code || code.startsWith(PROGRAM_AWAY)) return nothing(`${!code ? `The call held no script${Object.keys(input || {}).length > 0 ? ` (it held only: ${Object.keys(input).slice(0, 6).join(', ')})` : ''}: the whole script goes in code, as text. ` : ''}Give the whole script, or mend the last one with ${change}.`);
     if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
     if (mode === 'model' && !/\b(build123d|cadquery)\b/.test(code)) return nothing('A CadSmith model is a build123d or CadQuery script, as references/build123d-guide.md shows: it starts with from build123d import * and ends by exporting to ./output/<name>.step and ./output/<name>.stl.');
     const foreign = mode === 'model' ? cadQueryIn(code) : null;
@@ -9569,6 +9854,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const figureCalls = new Map();
         const shownOnce = new Set();
         let webSearches = 0;
+        let askRefusals = 0;
         const closeFigure = (kind, why) => { if (!closed.has(kind)) closed.set(kind, why); };
         const closedFns = () => new Set([...closed.keys()].flatMap((kind) => [MEND_BUILDS[kind], MEND_CHANGES[kind], ...(kind === 'cad' ? ['mech_run'] : [])]));
         // The same call sent again and again (r8: one skill opened 27 times, never a build): the second time it is told what
@@ -9585,7 +9871,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         };
         const offeredTools = () => {
             const shut = new Set([...closedFns(), ...shutFns]);
-            return (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools()).filter((tool) => !shut.has(tool.fn));
+            // Reading a drawing is offered only when the request brings one.
+            const drawing = /svg/i.test(String(requestOf(chat) ?? ''));
+            return (buildsOpen().length > 0 ? buildToolsOnly(roomTools(), buildsOpen(), requestOf(chat)) : roomTools()).filter((tool) => !shut.has(tool.fn) && (tool.fn !== 'hairline_read' || drawing));
         };
         const searchFunctions = () => (!searching || shutFns.has('web_search') ? [] : buildsOpen().length === 0 ? SEARCH_TOOLS : SEARCH_WANTED.test(String(requestOf(chat) ?? '')) ? SEARCH_TOOLS.filter((tool) => tool.function.name === 'web_search') : []);
         const buildTurn = () => buildsOpen().length > 0 || offeredTools().some((tool) => BUILD_FUNCTIONS.has(tool.fn));
@@ -9597,7 +9885,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
             // Room kept ahead (for a program, for search) never pushes the model off its card: only what is really
             // sent does.
             if (!onCard || sized <= onCard) return sized;
-            const needed = CONTEXT_STEPS.find((step) => step >= promptTokens(list) + REPLY_RESERVE) || capacity;
+            // A third is added to the count: code takes more tokens than the count allows for, and a prompt past its
+            // context is cut from the front by Ollama, which loses the request itself ("no user query found").
+            const needed = CONTEXT_STEPS.find((step) => step >= Math.ceil(promptTokens(list) * 1.33) + REPLY_RESERVE) || capacity;
             return Math.min(capacity, Math.max(onCard, needed));
         };
         // Room is kept for the largest skill that may be opened, so opening one never overflows what the model can read.
@@ -10262,7 +10552,8 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const unread = FIRST_BUILDS.has(real?.fn) ? unreadOwner(chat, real.fn, openSkills) : null;
                     const reader = unread ? chatTools.find((tool) => tool.fn === 'open_skill') : null;
                     const mine = reader || real || opener;
-                    const given = reader ? { skill: unread.name } : opener ? opener.slip(name) : toolArguments(call.function?.arguments);
+                    const given0 = reader ? { skill: unread.name } : opener ? opener.slip(name) : toolArguments(call.function?.arguments);
+                    const given = FIGURE_KINDS[name] && !reader ? alignBuild(given0) : given0;
                     const input = mine?.shown ? mine.shown(given) : mine ? clip(JSON.stringify(given), 500) : toolInput(name, call.function?.arguments);
                     const step = { tool: mine ? mine.label : name, input, failed: null };
                     const sent = PROGRAM_CALLS.has(mine?.fn) || FIGURE_CALLS.has(mine?.fn) ? sentText(given) : '';
@@ -10298,6 +10589,11 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         stopSignal.then(() => ({ content: 'The reply was stopped.', failed: 'stopped' }))
                     ]);
                     spent.tools += (Date.now() - began) / 1000;
+                    // A question refused twice in a reply is not asked a third time: the function closes.
+                    if (name === 'ask_user' && outcome.content === ASK_FIRST && (askRefusals += 1) >= 2) {
+                        shutFns.add('ask_user');
+                        outcome.content = `Asking is closed for this reply. Do the work now${buildTurn() ? ': open the skill if you have not and call its build function with your whole script' : ''}.`;
+                    }
                     // A build that was asked for is not researched on the web: after three searches searching closes.
                     if (name === 'web_search' && !mine && buildTurn() && /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? '')) && !SEARCH_WANTED.test(String(requestOf(chat) ?? '')) && (webSearches += 1) >= 3) {
                         shutFns.add('web_search');
@@ -10307,6 +10603,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // failure comes back as FAILED, WHERE and NEXT, and ends with the request and the plan (guideReminder).
                     if (ranFigure) {
                         outcome.content = mendStep(mine.fn, outcome, mend, { ...mendFacts, after: keptFigure(userId, chat, figure) });
+                        if (figure === 'cad' && outcome.failed) outcome.content = `${outcome.content}${cadCallHelp(outcome.content)}`;
                         // A third clean build in one reply closes it: one more is a real change, twenty-five is a loop.
                         if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
                             cleanBuilds.set(figure, (cleanBuilds.get(figure) || 0) + 1);

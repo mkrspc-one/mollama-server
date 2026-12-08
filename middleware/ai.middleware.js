@@ -320,12 +320,12 @@ const ERROR_TABLE = {
 const CONNECTION_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EHOSTUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 
 // What Ollama says when a model's function call is not something it can parse.
-export const UNREADABLE_CALL = /tool call|invalid character .{1,12}(looking for|after|in )|unexpected end of JSON|cannot unmarshal/i;
+export const UNREADABLE_CALL = /tool call|invalid character .{1,12}(looking for|after|in )|unexpected end of JSON|cannot unmarshal|XML syntax error|closed by <\//i;
 const RULES = [
     ['DISK_FULL', /no space left|not enough (disk )?space|insufficient disk/i],
     ['OUT_OF_MEMORY', /requires more system memory|out of memory|insufficient memory|not enough memory|cuda error.*memory/i],
     ['NO_TOOL_SUPPORT', /does not support (tools|tool use|function calling)|support tool use|(tools?|function calling|tool use) (is|are) not (supported|enabled|available)/i],
-    ['TOO_LONG', /context length|context window|exceeds? (the )?(maximum |available )?context|prompt is too long/i],
+    ['TOO_LONG', /context length|context window|exceeds? (the )?(maximum |available )?context|prompt is too long|no user query found/i],
     ['DOWNLOAD_INTERRUPTED', /unexpected eof|connection reset|stalled|max retries exceeded|pull.*interrupted/i],
     ['MODEL_MISSING', /model.*not found|not found.*model|try pulling it first|file does not exist|manifest.*(unknown|not found)/i],
     ['CALL_UNREADABLE', UNREADABLE_CALL]
