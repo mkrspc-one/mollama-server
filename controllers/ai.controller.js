@@ -1449,6 +1449,18 @@ const isOnline = (device) => device.kind === 'local' || (device.kind === 'pool' 
 const ollamaOf = (device) => (device.paused
     ? { ...UNREACHED, paused: true }
     : isOnline(device) ? deviceScope.run(targetOf(device), async () => readOllama(await getOllama())) : UNREACHED);
+// A list of computers never waits long on one that is slow to answer (just linked, waking, busy loading a model):
+// after three seconds that one is shown as it last answered, and its real answer is kept for the next list.
+const LIST_PATIENCE_MS = 3000;
+const lastOllama = new Map();
+const promptOllama = (device) => {
+    const asked = Promise.resolve(ollamaOf(device)).catch(() => UNREACHED).then((status) => {
+        if (!device.paused && isOnline(device)) lastOllama.set(String(device.id), status);
+        return status;
+    });
+    if (device.paused || !isOnline(device)) return asked;
+    return Promise.race([asked, new Promise((resolve) => { setTimeout(() => resolve(lastOllama.get(String(device.id)) || { ...UNREACHED, slow: true }), LIST_PATIENCE_MS).unref?.(); })]);
+};
 const hashKey = (key) => crypto.createHash('sha256').update(String(key)).digest('hex');
 
 const ownDevices = (userId) => Device.find({ service: SERVICE, kind: 'companion', registeredBy: userId }).sort({ lastSeenAt: -1 });
@@ -1577,7 +1589,7 @@ export const listDevices = asyncHandler(async (req, res) => {
     res.status(200).json({
         success: true,
         devices: [
-            ...await Promise.all(devices.map(async (device) => withSharing(named(device, presentDevice(device, await ollamaOf(device))), device, req.user.id, owners))),
+            ...await Promise.all(devices.map(async (device) => withSharing(named(device, presentDevice(device, await promptOllama(device))), device, req.user.id, owners))),
             ...(req.query?.with === 'online' ? [await presentPool(req.user.id)].filter(Boolean) : []),
             ...(req.query?.with === 'online' ? (await shownProviders(req, { usable: true })).map(presentOnlineDevice) : [])
         ],
