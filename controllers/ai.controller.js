@@ -4857,7 +4857,7 @@ const PUBMED_SEARCH = {
             return [`${one(article, 'ArticleTitle')}`, `${authors.slice(0, 3).join(', ')}${authors.length > 3 ? ' et al.' : ''} ${one(article, 'Title')}, ${one(date, 'Year') || one(date, 'MedlineDate')}.${kinds.length > 0 ? ` ${kinds.join(', ')}.` : ''}`,
                 `PMID ${pmid}, https://pubmed.ncbi.nlm.nih.gov/${pmid}/${doi ? `, doi ${xmlText(doi)}` : ''}`, abstract ? clip(abstract, wanted.length > 0 ? 4000 : 900) : 'No abstract.'].join('\n');
         });
-        return { content: [total === null ? '' : `${total.toLocaleString('en-GB')} papers match; these are the first ${papers.length}.`, ...papers].filter(Boolean).join('\n\n') };
+        return { content: [total === null ? '' : `${total.toLocaleString('en-GB')} papers match; these are the first ${papers.length}. Name each paper you use by its PMID.`, ...papers].filter(Boolean).join('\n\n') };
     })
 };
 const TRIALS_SEARCH = {
@@ -5361,7 +5361,8 @@ export const piecesFault = (models, main, planned) => {
     if (!planned || !main) return null;
     const others = (models || []).filter((one) => one !== main && one.triangles > 0 && /\.stl$/i.test(one.file) && !/\.light\.stl$/i.test(one.file));
     const apart = others.reduce((sum, one) => sum + one.bodies, 0);
-    if (main.bodies === planned || (others.length > 0 && apart === planned)) return null;
+    // One whole solid where the plan counted several is a good model whose parts were joined, not a fault.
+    if (main.bodies === planned || main.bodies === 1 || (others.length > 0 && apart === planned)) return null;
     return `It is ${main.bodies === 1 ? 'one solid piece' : `${main.bodies} separate pieces`}, but the plan says ${planned === 1 ? 'one' : planned}: ${main.bodies > planned ? 'parts that should be joined do not touch, or touch only at an edge. Make each overlap the part it joins' : 'parts that should be apart are joined'}.`;
 };
 // Said after a size or pieces fault: the plan may be what is wrong.
@@ -8075,7 +8076,7 @@ export const requestNumbers = async (text) => {
 export const gateChance = (numbers) => (routeGate && Array.isArray(numbers) && numbers.length === routeGate.weights.length
     ? 1 / (1 + Math.exp(-(routeGate.bias + numbers.reduce((sum, value, at) => sum + value * routeGate.weights[at], 0))))
     : null);
-const ASKS_EXTRAS = /\b(?:chart|graph|table|tabla|tableau|timeline|spreadsheet|excel|word (?:doc|file)|docx|pdf|power ?point|slides?|csv|3d|plot|visuali[sz]e|infographic|illustrat\w*)\b/i;
+const ASKS_EXTRAS = /\b(?:chart|graph|table|tabla|tableau|timeline|spreadsheet|excel|word (?:doc\w*|file|letter|report|memo|form)|docx|pdf|power ?point|slides?|csv|3d|plot|visuali[sz]e|infographic|illustrat\w*)\b/i;
 // What the Components skill is for: a walk through how something works, and things set side by side.
 const EXPLAINS = /\bwalk me through\b|\bstep[- ]by[- ]step\b|\bhow (?:does|do|is|are) .{1,80}\b(?:work|made|get)\b|\b(?:compare|comparison|versus|difference between|pros and cons)\b|\bvs\.?\s/i;
 const PLAIN_DROP = new Set(['open_component', 'open_skill_file', 'open_skill', 'find_skill', 'ask_user', 'compress_context', 'list_my_files', 'read_my_file', 'save_to_files', 'index_my_folder']);
@@ -8316,6 +8317,7 @@ export const routeChat = async (chat) => {
     if (chatMatches.get(chat)?.near || [...(chatMatches.get(chat)?.skills.values() || [])].some((hit) => hit.skill.source !== 'mollama')) return full('a skill may fit');
     if (DRAW_ASKED.test(text) || ASKS_EXTRAS.test(text)) return full('a drawing, table or file is asked');
     if (EXPLAINS.test(text)) return full('a walk-through or a comparison');
+    if (text.includes('```')) return full('carries code');
     if (text.length > 600 || (asked.attachments || []).length > 0) return full('long, or carries files');
     if (earlier && ((earlier.steps || []).length > 0 || /```component\b/.test(earlier.content || ''))) return full('carries on earlier work');
     const chance = gateChance(await requestNumbers(text).catch(() => null));
@@ -10445,7 +10447,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 }
                 // A build skill is on and the request asks for something made, but the reply ends with nothing built: it never
                 // tried ("I don't have the tools", r8) or stopped at a failed build. Sent back, up to three times a reply.
-                if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 3 && !corrected && !buildClaim(said, lastBuild)) {
+                if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 3 && (!corrected || !reply.steps.some((step) => BUILD_STEP.test(String(step.tool || '')))) && !buildClaim(said, lastBuild)) {
                     const builder = skillsOf(chat).find(isBuildSkill);
                     const buildFn = builder ? (SKILL_FUNCTIONS[builder.id] || []).map((entry) => entry.name).find((one) => FIRST_BUILDS.has(one)) : null;
                     const tried = reply.steps.filter((step) => BUILD_STEP.test(String(step.tool || '')));
