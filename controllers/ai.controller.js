@@ -6990,6 +6990,12 @@ const checkOffice = async (chat, userId, made) => {
     }
     return lines.length > 0 ? { text: lines.join('\n\n'), failed } : null;
 };
+// A file a program writes reaches the person only from the folder the program runs in. Small models write to /tmp, to
+// /mnt/data or to a folder they made up, so a quoted path to a file in a folder outside the computer's own is read as
+// that file's name here.
+const FILE_SKILLS = [[/\b(?:excel|xlsx|spreadsheet)\b/i, 'anthropic-xlsx', 'an Excel file'], [/\b(?:word (?:letter|doc|document|file)|docx)\b/i, 'anthropic-docx', 'a Word file'], [/\b(?:powerpoint|pptx|slide deck|\d+-slide)\b/i, 'anthropic-pptx', 'a PowerPoint file'], [/\bpdf\b/i, 'anthropic-pdf', 'a PDF file']];
+const WRITES_A_FILE = /\.save\(|\.to_(?:excel|csv|json)\(|\bopen\([^)\n]*,\s*["'][wax]b?\+?["']|savefig\(|writeFile(?:Sync)?\(|\.write_(?:text|bytes|pdf)\(|\.output\(|\.build\(/;
+export const herePaths = (code) => String(code ?? '').replace(/(["'`])\/(?!(?:root|usr|etc|bin|lib|lib64|opt|var|proc|dev|sys|sbin|run|srv|snap)\/)(?:[\w .-]+\/)+([\w .()-]+\.(?:xlsx|xlsm|docx|pptx|pdf|csv|tsv|txt|md|json|html|png|jpe?g|gif|svg|zip|step|stl|obj|ics|xml))\1/gi, '$1$2$1');
 const runProgram = async ({ fn, language, code, input, context }) => {
     const { chat, userId, kept } = context;
     const minutes = Number.isFinite(Number(input?.minutes)) ? Math.min(Math.max(Math.round(Number(input.minutes)), 1), MAX_PROGRAM_SECONDS / 60) : 5;
@@ -7004,7 +7010,7 @@ const runProgram = async ({ fn, language, code, input, context }) => {
     }
     let answer;
     try {
-        answer = await runInSandbox({ language, code, files: given, seconds: minutes * 60, keep: chat ? `${userId}:${chat.id}` : null });
+        answer = await runInSandbox({ language, code: herePaths(code), files: given, seconds: minutes * 60, keep: chat ? `${userId}:${chat.id}` : null });
     } catch (error) {
         return { content: `Nothing was run. ${error.message}`, failed: 'failed' };
     }
@@ -7018,6 +7024,8 @@ const runProgram = async ({ fn, language, code, input, context }) => {
         report.content += `\n\n${checked.text}`;
         if (checked.failed) report.failed = 'failed';
     }
+    // A program that writes a file and leaves none here has given the person nothing, whatever it printed.
+    if (!report.failed && toSave.length === 0 && shots.length === 0 && WRITES_A_FILE.test(code)) report.content += '\n\nNo file came out of it: nothing new is in the folder it runs in, so the user has nothing yet. Do not say a file was made or saved. Write the file by a plain name in the current folder (such as budget.xlsx, with no folder in front) and run it again.';
     if (answer.fresh) report.content = `This run started on a fresh computer: the files earlier runs left are gone.\n\n${report.content}`;
     if (report.failed && chat) report.content += `\n\nThe program is kept. To mend it, send only what changes with change_program.${guideLine(chat, code, answer.stderr, kept)}`;
     if (look.length === 0) return report;
@@ -10443,9 +10451,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const tried = reply.steps.filter((step) => BUILD_STEP.test(String(step.tool || '')));
                     const outOfTries = [...mends.values()].some((mend) => mend.stopped);
                     const wanted = /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? ''));
-                    const push = !buildFn || !wanted || outOfTries ? null
+                    const buildPush = !buildFn || !wanted || outOfTries ? null
                         : tried.length === 0 ? `You can make this here: the ${builder.name} skill is on and its function ${buildFn} builds it and shows it in the chat. Do not send the user to other software. Open the skill with open_skill if you have not, then call ${buildFn} with your whole script. Do not mention this note.`
                             : tried.at(-1).failed ? `Your build failed, so nothing is shown yet, and you stopped. Do not answer yet: mend the script (the error and its lines are above) or call ${buildFn} again with the whole script, until it builds. Do not mention this note.` : null;
+                    // A file that was asked for (a Word letter, a spreadsheet, a deck, a PDF) with its skill on is made
+                    // by a program: the text of it, or a script for the user to run, is not the file.
+                    const fileKind = FILE_SKILLS.find(([words, id]) => words.test(String(requestOf(chat) ?? '')) && skillsOf(chat).some((skill) => skill.id === id));
+                    const fileMade = reply.steps.some((step) => step.save || /^(?:It made |Saved in )/m.test(String(step.answer || '')));
+                    const filePush = !buildPush && fileKind && !fileMade && offeredTools().some((tool) => tool.fn === 'run_program')
+                        ? `The user asked for ${fileKind[2]}, and none has been made: ${reply.steps.some((step) => step.tool === 'Program') ? 'no file came out of the program' : 'text or a script in the chat is not the file'}. Make it now with run_program (the ${SKILL_BY_ID.get(fileKind[1])?.name || 'file'} skill is on; open it with open_skill for how), writing the file by a plain name in the current folder. Do not mention this note.` : null;
+                    const push = buildPush || filePush;
                     if (push) {
                         buildPushes += 1;
                         correcting = true;
