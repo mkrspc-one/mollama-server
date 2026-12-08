@@ -1,6 +1,6 @@
 # Mollama's picture and 3D specialists for RunPod Serverless (Stage 8A). The versions are the ones the desktop app
-# installs (MEDIA_PACKAGES in mollama/desktop/electron/main.js), measured on an 8 GB card; the model weights are baked in
-# so a job never downloads them. Build from this folder: docker build -t <registry>/mollama-specialists:1 .
+# installs (MEDIA_PACKAGES in mollama/desktop/electron/main.js), measured on an 8 GB card. Built and pushed to
+# ghcr.io/mkrspc-one/mollama-specialists by .github/workflows/specialists.yml when a specialists-* tag is pushed.
 FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 HF_HOME=/app/hf U2NET_HOME=/app/u2net
@@ -13,7 +13,8 @@ RUN curl -sL https://github.com/VAST-AI-Research/TripoSR/archive/107cefdc244c391
     && mkdir -p /app/triposr && tar -xzf /tmp/t.tgz -C /tmp && cp -r /tmp/TripoSR-*/tsr /app/triposr/ && rm -rf /tmp/t.tgz /tmp/TripoSR-*
 COPY isosurface.py /app/triposr/tsr/models/isosurface.py
 COPY worker.py handler.py /app/
-# The weights, fetched once at build: SD-Turbo, TripoSR and rembg's cut-out model.
-RUN python -c "from huggingface_hub import snapshot_download as s; s('stabilityai/sd-turbo', allow_patterns=['*.json','*.txt','*fp16*']); s('stabilityai/TripoSR')" \
+# TripoSR's and rembg's weights (MIT, Apache) are fetched once at build. SD-Turbo's are left out of this public image
+# until its licence is settled (legal/REVIEW.md, Q10): a worker fetches them on its first picture job.
+RUN python -c "from huggingface_hub import snapshot_download as s; s('stabilityai/TripoSR')" \
     && python -c "import rembg; rembg.new_session()"
 CMD ["python", "-u", "/app/handler.py"]
