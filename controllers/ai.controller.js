@@ -10,7 +10,7 @@ import mongoose from 'mongoose';
 import logger from '../utils/app.logger.js';
 import { asyncHandler, getNotificationService } from '../middleware/app.middleware.js';
 import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
-import User from '../models/user.model.js';
+import User, { Connection } from '../models/user.model.js';
 import { SERVICE, Device, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, HubKey, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
@@ -1574,7 +1574,12 @@ const ownerNames = async (devices) => {
 
 export const listDevices = asyncHandler(async (req, res) => {
     const local = localEnabled() ? await getLocalDevice() : null;
-    const shared = await sharedDevices(req.user.id);
+    // A computer whose owner is no longer connected to this person stops being shared with them, here, when it is listed.
+    const shared = [];
+    for (const device of await sharedDevices(req.user.id)) {
+        if (await connectedTo(device.registeredBy, req.user.id)) shared.push(device);
+        else await takeShares(device, device.sharedWith.filter((one) => one.user && String(one.user) === String(req.user.id)), req.user.id);
+    }
     const owners = await ownerNames(shared);
     const devices = [...(local ? [local] : []), ...await ownDevices(req.user.id), ...shared];
     const target = currentTarget();
@@ -2621,6 +2626,9 @@ export const listShares = asyncHandler(async (req, res) => {
 });
 
 // The answer is the same whether or not the name is an account's, so sharing never says who has one.
+// A computer is shared only with someone its owner is connected to. Connections are the accounts' own, asked for and
+// accepted through the template's user routes (the same ones FilesystemOne uses); nothing of them is kept here.
+const connectedTo = async (mine, theirs) => Boolean(await Connection.exists({ status: 'accepted', $or: [{ requester: mine, recipient: theirs }, { requester: theirs, recipient: mine }] }));
 export const addShare = asyncHandler(async (req, res) => {
     const device = await sharedComputer(req, res);
     if (!device) return;
@@ -2628,6 +2636,8 @@ export const addShare = asyncHandler(async (req, res) => {
     const account = await accountNamed(name);
     if (account && String(account._id) === String(req.user.id)) return res.status(400).json({ success: false, code: 'SHARE_SELF', message: 'This computer is already yours.' });
     const already = device.sharedWith.some((one) => one.as.toLowerCase() === name.toLowerCase() || (account && one.user && String(one.user) === String(account._id)));
+    // Said the same way whether or not the account exists.
+    if (!already && !(account && await connectedTo(req.user.id, account._id))) return res.status(400).json({ success: false, code: 'NOT_CONNECTED', message: `You are not connected with ${name}.`, action: 'Ask them to connect first, and share once they accept.' });
     if (!already) {
         if (device.sharedWith.length >= SHARES_MOST) return res.status(400).json({ success: false, code: 'SHARE_LIMIT', message: `A computer can be shared with at most ${SHARES_MOST} people.` });
         device.sharedWith.push({ user: account?._id || null, as: name });
@@ -2635,7 +2645,7 @@ export const addShare = asyncHandler(async (req, res) => {
         tellViewers(device, { online: isOnline(device), shares: true });
         logger.info('[Device] Shared', { deviceId: device.id, userId: req.user.id });
     }
-    res.status(200).json({ success: true, sharedWith: presentShares(device), message: `If ${name} has a Mollama account, they can now chat on ${shownName(device)}.${device.rental ? ' It is rented: what they run on it is paid from your credit.' : ''}` });
+    res.status(200).json({ success: true, sharedWith: presentShares(device), message: `${name} can now chat on ${shownName(device)}.${device.rental ? ' It is rented: what they run on it is paid from your credit.' : ''}` });
 });
 
 // The owner takes one person off (by the entry or the account), or a shared person leaves (`me`).

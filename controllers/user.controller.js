@@ -3,7 +3,7 @@ import {defineStat} from './stats.controller.js';
 import {Connection} from '../models/user.model.js';
 import Log from '../models/log.model.js';
 import mongoose from 'mongoose';
-import {asyncHandler} from '../middleware/app.middleware.js';
+import {asyncHandler, getNotificationService} from '../middleware/app.middleware.js';
 import {AppError} from '../middleware/error.middleware.js';
 import bcrypt from 'bcryptjs';
 import {hasRight, RIGHTS, ROLES} from '../config/rights.js';
@@ -20,6 +20,15 @@ import {
     applyFiltersToAggregation
 } from './app.controller.js';
 import {sendPasswordChangedEmail} from './auth.controller.js';
+
+// A request to connect, and its acceptance, are told to the other person; an app's own pages say where such a notice opens.
+const tellConnection = (userId, type, title, message) => {
+    try {
+        getNotificationService().notify(String(userId), type, {level: 'info', title, message});
+    } catch (error) {
+        logger.warn(`[Connection] Notice not sent: ${error.message}`);
+    }
+};
 
 // Helper function to format user response
 const formatUserResponse = (user) => {
@@ -1329,6 +1338,7 @@ const userController = {
                 if (existing.requester.toString() === recipientId) {
                     existing.status = 'accepted';
                     await existing.save();
+                    tellConnection(recipientId, 'connection:accepted', 'Connected', `${req.user.username} accepted your request to connect.`);
 
                     await Promise.all([
                         cache.del(`connections:${requesterId}`),
@@ -1383,6 +1393,7 @@ const userController = {
         ]);
 
         logger.info(`[Connection] ${requesterId} sent connection request to ${recipientId}`);
+        tellConnection(recipientId, 'connection:asked', 'A request to connect', `${req.user.username} wants to connect with you.`);
 
         res.status(200).json({
             success: true,
@@ -1427,6 +1438,7 @@ const userController = {
         ]);
 
         logger.info(`[Connection] ${currentUserId} ${action}ed request from ${requesterId}`);
+        if (action === 'accept') tellConnection(requesterId, 'connection:accepted', 'Connected', `${req.user.username} accepted your request to connect.`);
 
         res.status(200).json({
             success: true,
