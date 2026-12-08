@@ -11159,6 +11159,18 @@ export const usageOf = async (owner, days = 14, now = Date.now()) => {
         if (device) byDevice.set(device, (byDevice.get(device) || 0) + 1);
     }
     const names = byDevice.size ? new Map((await Device.find({ _id: { $in: [...byDevice.keys()] } }).select('name kind hardware').lean()).map((one) => [String(one._id), one.name || 'A computer'])) : new Map();
+    // A computer no longer on the account is named by what it was: a rented card and the day it was rented, or the
+    // online service a chat ran on. Only one with no record left is a removed computer.
+    const gone = [...byDevice.keys()].filter((id) => !names.has(id));
+    if (gone.length > 0) {
+        const day = (date) => (date ? new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : null);
+        for (const rental of await Rental.find({ service: SERVICE, device: { $in: gone } }).select('device card startedAt createdAt').lean()) {
+            names.set(String(rental.device), `Rented ${cardName(rental.card)}${day(rental.startedAt || rental.createdAt) ? `, ${day(rental.startedAt || rental.createdAt)}` : ''}`);
+        }
+        for (const provider of await Provider.find({ _id: { $in: gone.filter((id) => !names.has(id)) }, service: SERVICE }).select('name kind').lean()) {
+            names.set(String(provider._id), provider.kind === 'cloud' ? 'Cloud' : provider.name || 'An online service');
+        }
+    }
     const round = (value) => Math.round(value * 10) / 10;
     return {
         days: [...byDay.values()].map((day) => ({ ...day, seconds: round(day.seconds) })),
