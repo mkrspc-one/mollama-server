@@ -708,6 +708,16 @@ export class DeviceGateway extends EventEmitter {
         });
     }
 
+    // Pictures and 3D models made on the person's own graphics card (Stage 8A): "specialists" in the app's hello.
+    canMake(deviceId) {
+        return Boolean(this.devices.get(String(deviceId))?.abilities.includes('specialists'));
+    }
+
+    // The first job on a computer sets its kit up, a large download, so it is given half an hour.
+    async make(deviceId, job, ms = 30 * 60 * 1000) {
+        return this.request(deviceId, { type: 'specialist', job }, ms);
+    }
+
     async embed(deviceId, texts, ms = 180000) {
         const data = await this.request(deviceId, { type: 'embed', texts }, ms);
         return (data.numbers || []).map((one) => Buffer.from(String(one), 'base64'));

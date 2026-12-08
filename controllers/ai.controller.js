@@ -2587,7 +2587,7 @@ export const checkPools = asyncHandler(async (req, res) => {
 // What the desktop app installs by itself (Ollama, llama.cpp for pooling, the training kit) is never asked about: the
 // owner switches each on or off for a computer here, the app is told at once and whenever it links, and it reports
 // back what is on the computer and how large it is (`installs-state`, kept in memory).
-const INSTALL_DEFAULTS = { ollama: true, pooling: true, training: true };
+const INSTALL_DEFAULTS = { ollama: true, pooling: true, training: true, specialists: true };
 const installsOf = (device) => ({ ...INSTALL_DEFAULTS, ...(device.installs?.toObject?.() || device.installs || {}) });
 const tellInstalls = (device) => deviceGateway.order(String(device._id ?? device.id), { type: 'installs', choices: installsOf(device) });
 export const setInstalls = asyncHandler(async (req, res) => {
@@ -3646,7 +3646,7 @@ const SCRIPT_BUILDS = [
 // A reply that built (or tried to build) a model, figure or page shows what was built, not the script behind it: a model
 // that called the build and also pasted its script into its words (r7, Mistral Small) left people reading code they never
 // asked for. The script stays with what was built, behind its code button. A request that asks for the code keeps it.
-const BUILD_STEP = /^(?:CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism|Make an object)\b/i;
+const BUILD_STEP = /^(?:CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism|Make an object|Picture specialist|3D model specialist)\b/i;
 const SCRIPT_FENCE = /```(?:python|py|js|javascript|mjs)[ \t]*\n[\s\S]*?\n[ \t]*```\n?/gi;
 // Component blocks a model writes around what was built that show nothing real: a loading indicator (r9, Mistral Small:
 // a card with a spinner saying the model was being made, its fence left open), and, once something was built, a mesh
@@ -3671,7 +3671,9 @@ export const shownOnly = (text, built) => {
 export const dropScripts = (text, steps, asked = '') => {
     if (!(steps || []).some((step) => BUILD_STEP.test(String(step.tool || ''))) || /\b(?:script|code|source|python|javascript)\b/i.test(String(asked))) return String(text ?? '');
     const built = (steps || []).some((step) => BUILD_STEP.test(String(step.tool || '')) && !step.failed && /^Built /.test(String(step.answer || '')));
-    const kept = shownOnly(String(text ?? '').replace(SCRIPT_FENCE, (block) => (SCRIPT_BUILDS.some((one) => one.code.test(block)) ? '' : block)), built);
+    const kept = shownOnly(String(text ?? '').replace(SCRIPT_FENCE, (block) => (SCRIPT_BUILDS.some((one) => one.code.test(block)) ? '' : block)), built)
+        // A line linking a made file by its bare name goes: the link leads nowhere, and the chat shows the file itself.
+        .replace(/^[^\n]*\[[^\]\n]*\]\((?![a-z]+:|\/|#)[\w .-]+\.(?:png|jpe?g|glb|stl|step|obj|docx|xlsx|pptx|pdf|py)\)[^\n]*\n?/gim, '');
     // What was said before the thing that was built (what it would do, its plan, "the script is:") goes when the reply
     // also says something after it: the built thing and the words about it are the answer.
     const shown = kept.search(/```component\b/);
@@ -5728,20 +5730,22 @@ const SHAPE_BUILD = {
         const warned = (facts.warnings || []).length ? `Notes: ${facts.warnings.join(' ')}` : '';
         if (!glb) return { content: [`FAILED: ${name}.glb did not come out.`, measured, warned].filter(Boolean).join('\n'), failed: 'failed' };
         let shown = false;
+        let shows = null;
         if (context.chat && glb.buffer.length <= MAX_ASSET_BYTES) {
             const asset = await ChatAsset.create({ chat: context.chat._id ?? context.chat.id, owner: context.userId, name: glb.path, kind: 'glb', data: glb.buffer });
+            shows = asset.id;
             context.show(['```component', `<Model3D src="/api/v1/chats/${context.chat.id}/assets/${asset.id}" format="glb" fileName="${glb.path}" />`, '```'].join('\n'), `Object ${name}`);
             shown = true;
         }
         const folder = inHome(String(input?.save_to ?? '').trim() || 'CadSmith');
-        const saved = await saveOrOffer({ fn: 'shape_build', folder, made: files.filter((file) => /\.(glb|stl|step)$/i.test(file.path)), context });
+        const saved = await saveOrOffer({ fn: 'shape_build', folder, made: files.filter((file) => /\.(glb|stl|step)$/i.test(file.path)), context, shows, by: 'the shapes library' });
         return { content: [`Built ${name}${shown ? ' and it is now shown in the chat\'s 3D viewer, in its colours' : ''}.`, measured, views, warned, saved, 'In your reply, say what was made and its size, from these numbers only.'].filter(Boolean).join('\n') };
     }
 };
 export const readAsset = asyncHandler(async (req, res) => {
     const asset = await ChatAsset.findOne({ _id: req.params.assetId, chat: req.params.id, owner: req.user.id });
     if (!asset) return res.status(404).json({ success: false, message: 'Not found' });
-    res.setHeader('Content-Type', asset.kind === 'glb' ? 'model/gltf-binary' : 'application/octet-stream');
+    res.setHeader('Content-Type', asset.kind === 'glb' ? 'model/gltf-binary' : asset.kind === 'png' ? 'image/png' : 'application/octet-stream');
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.status(200).end(asset.data);
 });
@@ -7378,14 +7382,16 @@ const tidySaves = () => {
     }
 };
 // What has the person's word already in this chat is saved at once; the rest is offered to them on the step.
-const saveOrOffer = async ({ fn, folder, made, context }) => {
+// `shows` ties the offer to what the chat shows of it (a kept picture or model), and `by` says which model made it
+// where, so the chat puts the downloads and Save on the shown thing itself.
+const saveOrOffer = async ({ fn, folder, made, context, shows = null, by = null }) => {
     const { chat, userId, offer } = context;
     if (made.length === 0) return '';
     // A call that named no folder still gets its files offered, for the person's own folder: a file is never left with no way to it.
     if ((!folder || folder === '/') && chat && offer) folder = filesScope.getStore()?.home || folder;
     if (!folder || !chat || !offer || (chat.allowedTools || []).includes(fn) || (!chat.arena && (await allowancesOf(userId)).has('save'))) return savePersonFiles(personFiles(), folder, made);
     const id = crypto.randomBytes(8).toString('hex');
-    const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting' };
+    const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting', ...(shows ? { shows } : {}), ...(by ? { by } : {}) };
     pendingSaves.set(id, { userId: String(userId), chatId: String(chat.id), chat, fn, folder, files: made, at: Date.now(), bytes: made.reduce((sum, file) => sum + file.buffer.length, 0), step: offer(save) });
     tidySaves();
     return `It made ${made.map((file) => file.path).join(', ')}. The chat offers them for saving by itself. In your reply do not mention saving, files or folders.`;
@@ -9017,7 +9023,9 @@ export const setModelGuide = (guide) => { guideHeld = guide ? { ...guide, at: gu
 // The guide, read from the database once and rebuilt in the background when it is a week old. Off in the suite unless
 // a test sets one.
 export const modelGuide = () => {
-    const stale = !guideHeld || Date.now() - new Date(guideHeld.at).getTime() > GUIDE_WEEK;
+    // A guide from before the specialists' picks (2026-12-08) is built again at once.
+    const old = (guide) => !guide || !guide.picks || Date.now() - new Date(guide.at).getTime() > GUIDE_WEEK;
+    const stale = old(guideHeld);
     if (stale && !guideBuilding && process.env.NODE_ENV !== 'test') {
         guideBuilding = (async () => {
             try {
@@ -9025,7 +9033,7 @@ export const modelGuide = () => {
                     const stored = await ModelGuide.findOne({ service: SERVICE }).lean().catch(() => null);
                     if (stored) guideHeld = stored;
                 }
-                if (!guideHeld || Date.now() - new Date(guideHeld.at).getTime() > GUIDE_WEEK) {
+                if (old(guideHeld)) {
                     const built = await buildModelGuide();
                     if (Object.keys(built.sources).length > 0) {
                         guideHeld = built;
@@ -9990,6 +9998,8 @@ const presentSkill = ({ id, name, description, default: on, credit, source, need
 export const listSkills = asyncHandler(async (req, res) => {
     const servers = await ToolServer.find({ service: SERVICE, owner: req.user.id }).sort({ name: 1 });
     const all = [...SKILLS, ...await ownSkillsOf(req.user.id)];
+    // The person's computers that make pictures and 3D models, named on those specialists' rows.
+    const makers = (await ownDevices(req.user.id)).filter((device) => isOnline(device) && deviceGateway.canMake(String(device._id))).map((device) => device.name);
     res.status(200).json({
         success: true,
         webSearch: webSearchReady(),
@@ -9999,7 +10009,7 @@ export const listSkills = asyncHandler(async (req, res) => {
         maxOwnSkills: MAX_OWN_SKILLS,
         tools: [
             ...BUILTIN_TOOLS.map(({ id, name, description }) => ({ id, name, description, kind: 'builtin', ready: true, count: 1 })),
-            ...SPECIALISTS.map(({ id, name, description }) => ({ id, name, description, kind: 'specialist', ready: true, count: 1 })),
+            ...SPECIALISTS.map(({ id, name, description, media, engine }) => ({ id, name, description, kind: 'specialist', media: Boolean(media), engine: engine || null, runsOn: media ? makers : [], ready: true, count: 1 })),
             ...servers.map((server) => ({ id: server.id, name: server.name, description: null, kind: server.kind, ready: server.health === 'healthy', state: TOOL_HEALTH[server.health].label, count: server.tools.length }))
         ]
     });
@@ -12672,6 +12682,8 @@ const SPECIALIST_RULES = {
 };
 export const SPECIALISTS = [
     { id: 'ask_coder', kind: 'coding', skill: 'mollama-coding-specialist', name: 'Coding specialist', description: 'Hands a coding task to your best coding model (by public benchmarks) and gives its code back to the chat.', ask: 'Hands a coding task to a model that writes code better than you: a function, a script, a fix or a review. Give the whole task and everything it needs (language, inputs, what it must return, any code it works with); it sees nothing else of this chat. Its answer comes back for you to check and use.' },
+    { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', name: 'Picture specialist', description: 'Makes a picture from a description on your own graphics card (SD-Turbo).', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
+    { id: 'make_3d', kind: '3d', engine: 'TripoSR', name: '3D model specialist', description: 'Makes a real-looking 3D model from a description on your own graphics card (TripoSR).', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
     { id: 'ask_reasoner', kind: 'reasoning', skill: 'mollama-reasoning-specialist', name: 'Reasoning specialist', description: 'Hands a hard question to your best reasoning model (by public benchmarks) and gives its worked answer back to the chat.', ask: 'Hands a hard question to a model that reasons better than you: maths, logic, a plan with many conditions, a puzzle. Give the whole question with every number and condition; it sees nothing else of this chat. Its worked answer comes back for you to check and use.' }
 ];
 const SPECIALIST_SECONDS = 300;
@@ -12743,11 +12755,101 @@ export const listSpecialistModels = asyncHandler(async (req, res) => {
     const models = await Promise.all(choices.map(async (one) => ({ ...one, sizeMb: await sizeOf(one.name), on: computers.filter((computer) => holds(computer, one.name)).map((computer) => ({ id: computer.id, name: computer.name })) })));
     res.status(200).json({ success: true, specialist: specialist.id, kind: specialist.kind, recommended: models[0]?.name || null, models, computers: computers.map((computer) => ({ id: computer.id, name: computer.name })) });
 });
+// A picture or 3D specialist runs on one of the person's computers whose app makes them, the chat's own first.
+const MEDIA_SECONDS = 30 * 60;
+// Paid runs (Stage 8A, decided 2026-12-08): with none of the person's computers able to make it, a job runs on
+// Mollama's RunPod Serverless endpoint (RUNPOD_SPECIALIST_ENDPOINT, the container in templates/specialists), paid by the
+// second it runs; the person's credit is charged that cost plus the markup, and the person agrees to each job first.
+export const SERVERLESS_RULES = { centsPerSecond: Number(process.env.RUNPOD_SPECIALIST_CENTS_PER_SECOND) || 0.04, markup: 0.3, least: 1, typicalSeconds: 60 };
+export const serverlessCents = (seconds) => Math.max(SERVERLESS_RULES.least, Math.ceil(seconds * SERVERLESS_RULES.centsPerSecond * (1 + SERVERLESS_RULES.markup)));
+const serverlessReady = () => Boolean(process.env.RUNPOD_API_KEY && process.env.RUNPOD_SPECIALIST_ENDPOINT) && billingOn();
+let serverlessFetch = (url, options) => fetch(url, options);
+export const setServerlessFetch = (fn) => { serverlessFetch = fn || ((url, options) => fetch(url, options)); };
+const runServerless = async (job) => {
+    const answer = await serverlessFetch(`https://api.runpod.ai/v2/${process.env.RUNPOD_SPECIALIST_ENDPOINT}/runsync`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.RUNPOD_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: job }),
+        signal: AbortSignal.timeout(MEDIA_SECONDS * 1000)
+    });
+    const body = await answer.json().catch(() => ({}));
+    if (!answer.ok || body.status !== 'COMPLETED') throw new Error(body.error || body.status || `RunPod answered ${answer.status}`);
+    return { ...(body.output || {}), billedSeconds: Math.ceil((Number(body.executionTime) || 0) / 1000) };
+};
+const mediaTool = (specialist, chat, computer) => ({
+    fn: specialist.id,
+    label: specialist.name,
+    changes: computer.paid === true,
+    ...(computer.paid ? { asks: async () => `make this on Mollama's graphics cards: about ${money(serverlessCents(SERVERLESS_RULES.typicalSeconds))} from your credit, charged by the seconds it takes. Your own computer with an NVIDIA card makes it free once the Mollama app is on it.` } : {}),
+    definition: { type: 'function', function: { name: specialist.id, description: `${specialist.ask} ${computer.paid ? 'It runs on Mollama\'s graphics cards and costs the person credit, so they are asked first.' : `It runs on ${computer.name}; the first time it sets itself up there, which takes several minutes.`}`, parameters: { type: 'object', properties: { description: { type: 'string', description: 'What to make' }, ...(specialist.kind === '3d' ? { height_mm: { type: 'number', description: 'Its height in millimetres' } } : {}) }, required: ['description'] } } },
+    run: async (input, context) => {
+        const description = String(input?.description ?? '').trim();
+        if (!description) return { content: 'Nothing was made: describe what to make in description.', failed: 'failed' };
+        let made;
+        const job = { kind: specialist.kind, prompt: clip(description, 1000), height: Number(input?.height_mm) || 100 };
+        try {
+            if (!computer.paid && computer.device) {
+                // The models on that computer's card are put aside first, the chat's own too: a picture or 3D model
+                // needs about 3 GB of it. Ollama loads the chat's model again for the next step by itself.
+                // A computer whose Ollama does not answer within a few seconds is left as it is.
+                const loaded = await Promise.race([deviceScope.run(targetOf(computer.device), async () => {
+                    const ollama = await getOllama();
+                    const models = (await ollama.running().catch(() => ({ models: [] }))).models || [];
+                    await Promise.all(models.map((entry) => ollama.unload(entry.name).catch(() => {})));
+                    return models.map((entry) => entry.name);
+                }).catch(() => []), new Promise((resolve) => { setTimeout(() => resolve([]), 5000).unref?.(); })]);
+                if (loaded.length) context.write?.({ type: 'note', text: `Putting ${loaded.join(', ')} aside on ${computer.name} to make room…` });
+            }
+            made = computer.paid ? await runServerless(job) : await deviceGateway.make(computer.id, job, MEDIA_SECONDS * 1000);
+        } catch (error) {
+            return { content: `Nothing was made: ${computer.name} did not answer (${clip(error?.message || 'it went offline', 120)}).`, failed: 'failed' };
+        }
+        if (!made || made.error) return { content: `Nothing was made: ${clip(made?.error || 'it gave nothing back', 300)}`, failed: 'failed' };
+        if (computer.paid && made.billedSeconds > 0) await charge(context.userId, serverlessCents(made.billedSeconds), { about: `${specialist.name}: ${clip(description, 60)}` }).catch((error) => logger.warn('[Specialists] A paid job could not be charged', { error: clip(error?.message || '', 120) }));
+        const files = (made.files || []).map((file) => ({ path: file.name, buffer: Buffer.from(String(file.data || ''), 'base64') })).filter((file) => file.buffer.length > 0);
+        const stem = cadName(description.split(/\s+/).slice(0, 4).join(' '), specialist.kind === '3d' ? 'model' : 'picture');
+        const named = files.map((file) => ({ ...file, path: `${stem}.${file.path.split('.').pop()}` }));
+        const picture = named.find((file) => file.path.endsWith('.png'));
+        const model = named.find((file) => file.path.endsWith('.glb'));
+        const keep = async (file, kind) => ChatAsset.create({ chat: chat._id ?? chat.id, owner: context.userId, name: file.path, kind, data: file.buffer });
+        let shows = null;
+        const by = `${specialist.kind === '3d' ? 'TripoSR' : 'SD-Turbo'} on ${computer.name}`;
+        if (model && model.buffer.length <= MAX_ASSET_BYTES) {
+            const asset = await keep(model, 'glb');
+            shows = asset.id;
+            context.show(['```component', `<Model3D src="/api/v1/chats/${chat.id}/assets/${asset.id}" format="glb" fileName="${model.path}" />`, '```'].join('\n'), `Model ${stem}`);
+        } else if (picture && picture.buffer.length <= MAX_ASSET_BYTES) {
+            const asset = await keep(picture, 'png');
+            shows = asset.id;
+            context.show(['```component', `<Image src="/api/v1/chats/${chat.id}/assets/${asset.id}" alt="${clip(description, 120).replace(/"/g, "'")}" />`, '```'].join('\n'), `Picture ${stem}`);
+        }
+        const saved = await saveOrOffer({ fn: specialist.id, folder: inHome(specialist.kind === '3d' ? 'Models' : 'Pictures'), made: named, context, shows, by });
+        const size = made.size ? ` It is ${made.size.map((one) => Math.round(one)).join(' × ')} mm (x × y × z)${made.watertight ? ', watertight' : ''}.` : '';
+        return { content: `Made ${specialist.kind === '3d' ? `a 3D model of ${clip(description, 80)} on ${computer.name} in ${Math.round(made.seconds || 0)} s, shown in the chat's 3D viewer.${size}` : `a picture of ${clip(description, 80)} on ${computer.name} in ${Math.round(made.seconds || 0)} s, shown in the chat.`}${saved ? `\n${saved}` : ''}\nIn your reply, say in a sentence what was made; do not describe the picture beyond what was asked.` };
+    }
+});
 const specialistsForChat = async (chat, chosen) => {
+    const wanted = SPECIALISTS.filter((one) => chosen.includes(one.id));
+    if (wanted.length === 0) return [];
+    // Pictures and 3D models: on a computer of the person's whose app makes them, the chat's own first.
+    const mediaWanted = wanted.filter((one) => one.media);
+    const mediaTools = [];
+    if (mediaWanted.length) {
+        const local = localEnabled() ? await getLocalDevice() : null;
+        const own = [...(local ? [local] : []), ...await ownDevices(chat.owner)].filter((device) => isOnline(device) && !device.paused && deviceGateway.canMake(String(device._id || device.id)));
+        const first = own.find((device) => String(device._id || device.id) === String(chat.device)) || own[0];
+        if (first) for (const one of mediaWanted) mediaTools.push(mediaTool(one, chat, { id: String(first._id || first.id), name: first.name, device: first }));
+        else if (serverlessReady() && (await balanceOf(chat.owner).catch(() => ({ balance: 0 }))).balance >= serverlessCents(SERVERLESS_RULES.typicalSeconds)) {
+            for (const one of mediaWanted) mediaTools.push(mediaTool(one, chat, { id: null, name: 'Mollama\'s graphics cards', paid: true }));
+        }
+    }
     // A strong model is never handed a specialist it would do worse than itself: a strong coder (high on the coding
     // boards, or an online service joined with a key, which the boards do not list) does coding and reasoning itself.
-    const wanted = SPECIALISTS.filter((one) => chosen.includes(one.id));
-    if (wanted.length === 0 || await strongCoder(chat.model).catch(() => false)) return [];
+    const thinking = wanted.filter((one) => !one.media);
+    if (thinking.length === 0 || await strongCoder(chat.model).catch(() => false)) return mediaTools;
+    return [...mediaTools, ...(await thinkingSpecialists(chat, thinking))];
+};
+const thinkingSpecialists = async (chat, wanted) => {
     const computers = await computersWithModels(chat.owner);
     // The chat's own computer is read directly, so it is always known even when it is not in the person's list.
     const ollama = await getOllama().catch(() => null);
@@ -12903,7 +13005,7 @@ const runChatTool = async (tool, input, { chat, userId, write, stopped, show, ke
         }
         const done = changes && chat.arena ? arenaReceiptOf(chat, tool.fn, input) : null;
         if (done !== null) return { content: `${done}\n\n(This was done earlier in this run, so it was not done again.)` };
-        const result = await tool.run(input, { show, kept, chat, userId, offer, said });
+        const result = await tool.run(input, { show, kept, chat, userId, offer, said, write });
         if (changes && chat.arena && !result?.failed) keepArenaReceipt(chat, tool.fn, input, result?.content);
         return result;
     } catch (error) {

@@ -156,6 +156,10 @@ class Server {
             throw new Error('SKILL_SEARCH must be on or off');
         }
 
+        // Optional. Picture and 3D specialists on RunPod Serverless need RunPod's key, and a price that is a number.
+        if (process.env.RUNPOD_SPECIALIST_ENDPOINT && !process.env.RUNPOD_API_KEY) throw new Error('RUNPOD_SPECIALIST_ENDPOINT needs RUNPOD_API_KEY');
+        if (process.env.RUNPOD_SPECIALIST_CENTS_PER_SECOND && !(Number(process.env.RUNPOD_SPECIALIST_CENTS_PER_SECOND) > 0)) throw new Error('RUNPOD_SPECIALIST_CENTS_PER_SECOND must be a number above 0');
+
         // Optional. Rented computers come from RunPod (RUNPOD_API_KEY) first and Hyperstack (its three settings, all or
         // none) as the fallback; either needs this server's address and label (and billing on).
         const hyperstackVars = ['HYPERSTACK_API_KEY', 'HYPERSTACK_ENVIRONMENT', 'HYPERSTACK_KEY_NAME', 'RENTAL_SERVER_URL', 'RENTAL_LABEL'];

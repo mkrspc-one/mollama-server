@@ -60,7 +60,8 @@ const deviceSchema = new mongoose.Schema({
     installs: {
         ollama: { type: Boolean, default: true },
         pooling: { type: Boolean, default: true },
-        training: { type: Boolean, default: true }
+        training: { type: Boolean, default: true },
+        specialists: { type: Boolean, default: true }
     },
     // People the owner lets chat on this computer's models. `as` is what the owner typed; a name that matched no
     // account is kept with no `user`, so adding one never says whether an account exists.
@@ -116,7 +117,9 @@ const modelGuideSchema = new mongoose.Schema({
     service: { type: String, default: SERVICE, immutable: true, unique: true },
     at: { type: Date, default: Date.now },
     sources: { type: mongoose.Schema.Types.Mixed, default: {} },
-    kinds: { type: mongoose.Schema.Types.Mixed, default: {} }
+    kinds: { type: mongoose.Schema.Types.Mixed, default: {} },
+    // Each specialist job's recommended models, scored (Stage 8A).
+    picks: { type: mongoose.Schema.Types.Mixed, default: undefined }
 }, { timestamps: true, minimize: false });
 export const ModelGuide = mongoose.models.ModelGuide || mongoose.model('ModelGuide', modelGuideSchema);
 export const Setting = mongoose.models.Setting || mongoose.model('Setting', settingSchema);
@@ -160,7 +163,7 @@ export const deviceSchemas = {
     deviceId: Joi.object({
         id: Joi.objectId().required()
     }),
-    installs: Joi.object({ ollama: Joi.boolean(), pooling: Joi.boolean(), training: Joi.boolean() }).min(1),
+    installs: Joi.object({ ollama: Joi.boolean(), pooling: Joi.boolean(), training: Joi.boolean(), specialists: Joi.boolean() }).min(1),
     allowances: Joi.object({ allowed: Joi.array().max(3).items(Joi.string().valid('save', 'programs', 'act')).unique().required() }),
 
     shareId: Joi.object({
