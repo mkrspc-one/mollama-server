@@ -1455,11 +1455,12 @@ const ownDevices = (userId) => Device.find({ service: SERVICE, kind: 'companion'
 
 // Sharing a computer (Stage 7B): the owner manages it, the people it is shared with may only use its models.
 // A rented computer, the pool and the test stand-in are never shared.
-const shareable = (device) => device?.kind === 'companion' && !device.rental;
+// A rented computer can be shared like any other: what the people it is shared with run on it is paid by its owner.
+const shareable = (device) => device?.kind === 'companion';
 const ownsDevice = (device, userId) => Boolean(device?.registeredBy) && String(device.registeredBy) === String(userId);
 const sharedWithUser = (device, userId) => shareable(device) && !ownsDevice(device, userId) && (device.sharedWith || []).some((one) => one.user && String(one.user) === String(userId));
 const mayUseDevice = (device, userId) => ownsDevice(device, userId) || sharedWithUser(device, userId);
-const sharedDevices = (userId) => Device.find({ service: SERVICE, kind: 'companion', rental: null, 'sharedWith.user': userId, registeredBy: { $ne: userId } }).sort({ lastSeenAt: -1 });
+const sharedDevices = (userId) => Device.find({ service: SERVICE, kind: 'companion', 'sharedWith.user': userId, registeredBy: { $ne: userId } }).sort({ lastSeenAt: -1 });
 // Everyone who sees this computer: its owner and the people it is shared with.
 const deviceViewers = (device) => [device.registeredBy, ...(device.sharedWith || []).map((one) => one.user)].filter(Boolean).map(String);
 const tellViewers = (device, data, extra = []) => {
@@ -2588,7 +2589,7 @@ const sharedComputer = async (req, res) => {
     const device = await Device.findOne({ _id: req.params.id, service: SERVICE, kind: 'companion' });
     if (!device || !mayUseDevice(device, req.user.id)) return res.status(404).json({ success: false, message: 'Device not found' }) && null;
     if (!ownsDevice(device, req.user.id)) return res.status(403).json(NOT_YOUR_COMPUTER) && null;
-    if (!shareable(device)) return res.status(400).json({ success: false, code: 'NOT_SHAREABLE', message: 'A rented computer cannot be shared.' }) && null;
+    if (!shareable(device)) return res.status(400).json({ success: false, code: 'NOT_SHAREABLE', message: 'This cannot be shared.' }) && null;
     return device;
 };
 const takeShares = async (device, gone, actor) => {
@@ -2622,7 +2623,7 @@ export const addShare = asyncHandler(async (req, res) => {
         tellViewers(device, { online: isOnline(device), shares: true });
         logger.info('[Device] Shared', { deviceId: device.id, userId: req.user.id });
     }
-    res.status(200).json({ success: true, sharedWith: presentShares(device), message: `If ${name} has a Mollama account, they can now chat on ${shownName(device)}.` });
+    res.status(200).json({ success: true, sharedWith: presentShares(device), message: `If ${name} has a Mollama account, they can now chat on ${shownName(device)}.${device.rental ? ' It is rented: what they run on it is paid from your credit.' : ''}` });
 });
 
 // The owner takes one person off (by the entry or the account), or a shared person leaves (`me`).
