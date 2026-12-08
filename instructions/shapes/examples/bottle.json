@@ -1,0 +1,9 @@
+{"name":"water_bottle","steps":[
+{"make":"bottle","shape":"turned","smooth":true,"sharp":[1,9],
+ "outline":[[0,0],[30,0],[34,6],[35,20],[35,150],[32,172],[22,192],[14,202],[13,214],[13,222],[0,222]]},
+{"do":"hollow","part":"bottle","wall":1.6,"open":["top"]},
+{"make":"cap","shape":"cylinder","radius":16.5,"height":20,"on":{"part":"bottle","face":"top","offset":[0,0,-8]}},
+{"do":"round","part":"cap","radius":1.5,"where":"top"},
+{"do":"knurl","part":"cap","pitch":2.4,"depth":0.6}
+],
+"materials":{"bottle":{"preset":"colored plastic","color":"#2d8fd0"},"cap":{"preset":"black plastic"}}}

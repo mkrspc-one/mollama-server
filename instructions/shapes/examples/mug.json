@@ -1,0 +1,8 @@
+{"name":"mug","steps":[
+{"make":"body","shape":"turned","outline":[[0,0],[38,0],[40,3],[40,90],[0,90]]},
+{"do":"hollow","part":"body","wall":3.5,"open":["top"]},
+{"make":"handle","shape":"along","path":{"points":[[38,0,75],[62,0,75],[68,0,45],[40,0,18]],"smooth":true},"section":{"oval":[10,14]}},
+{"do":"blend","parts":["body","handle"],"radius":3,"into":"mug"},
+{"do":"round","part":"mug","radius":1,"where":"top"}
+],
+"materials":{"mug":{"preset":"ceramic","color":"#2f6fa8"}}}

@@ -1,0 +1,10 @@
+{"name":"chair","steps":[
+{"make":"seat","shape":"box","size":[420,420,40],"at":[0,0,420]},
+{"make":"legs","shape":"box","size":[44,44,430],"at":[-188,-188,0]},
+{"do":"row","part":"legs","count":2,"spacing":[376,0,0]},
+{"do":"row","part":"legs","count":2,"spacing":[0,376,0]},
+{"make":"back","shape":"box","size":[420,36,330],"on":{"part":"seat","face":"top","offset":[0,192,-10]}},
+{"do":"join","parts":["seat","legs","back"],"into":"chair"},
+{"do":"round","part":"chair","radius":4,"where":"vertical"}
+],
+"materials":{"chair":{"preset":"oak"}}}

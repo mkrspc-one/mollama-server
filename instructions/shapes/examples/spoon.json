@@ -1,0 +1,17 @@
+{"name":"spoon","steps":[
+{"make":"spoon","shape":"stations","axis":"x","sections":[
+ {"at":0,"shape":"oval","size":[12,3]},
+ {"at":50,"shape":"oval","size":[8,2.6]},
+ {"at":90,"shape":"oval","size":[11,3]},
+ {"at":108,"shape":"oval","size":[24,4]},
+ {"at":135,"shape":"oval","size":[38,4.5]},
+ {"at":162,"shape":"oval","size":[30,4.5]},
+ {"at":178,"shape":"oval","size":[12,3.5]}]},
+{"make":"dip","shape":"stations","axis":"x","sections":[
+ {"at":110,"shape":"oval","size":[6,1],"offset":[0,5]},
+ {"at":135,"shape":"oval","size":[32,9],"offset":[0,5]},
+ {"at":160,"shape":"oval","size":[24,6],"offset":[0,5]},
+ {"at":172,"shape":"oval","size":[6,1],"offset":[0,5]}]},
+{"do":"cut","from":"spoon","with":["dip"]}
+],
+"materials":{"spoon":{"preset":"steel"}}}

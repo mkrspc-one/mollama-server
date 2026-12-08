@@ -1,0 +1,7 @@
+{"name":"knob","steps":[
+{"make":"knob","shape":"turned","outline":[[0,0],[24,0],[24,16],[20,20],[0,20]]},
+{"do":"knurl","part":"knob","pitch":2.6,"depth":0.8,"from":2,"to":16},
+{"do":"text","part":"knob","face":"top","text":"ON","size":9,"depth":0.8,"raised":true},
+{"do":"holes","part":"knob","face":"bottom","diameter":6,"depth":10,"at":[[0,0]]}
+],
+"materials":{"knob":{"preset":"black plastic"}}}

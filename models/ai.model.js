@@ -99,6 +99,26 @@ const preferenceSchema = new mongoose.Schema({
 preferenceSchema.index({ service: 1, owner: 1 }, { unique: true });
 export const Preference = mongoose.models.Preference || mongoose.model('Preference', preferenceSchema);
 export const ALLOWANCES = ['save', 'programs', 'act'];
+
+// What a chat shows that is too large for its messages, such as an object's GLB; deleted with the chat. Mollama's own.
+const chatAssetSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, index: true },
+    chat: { type: mongoose.Schema.Types.ObjectId, ref: 'Chat', required: true, index: true },
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    name: { type: String, maxlength: 200 },
+    kind: { type: String, maxlength: 20 },
+    data: { type: Buffer, required: true }
+}, { timestamps: true });
+export const ChatAsset = mongoose.models.ChatAsset || mongoose.model('ChatAsset', chatAssetSchema);
+
+// The model guide from public benchmarks, one record, rebuilt weekly. Mollama's own.
+const modelGuideSchema = new mongoose.Schema({
+    service: { type: String, default: SERVICE, immutable: true, unique: true },
+    at: { type: Date, default: Date.now },
+    sources: { type: mongoose.Schema.Types.Mixed, default: {} },
+    kinds: { type: mongoose.Schema.Types.Mixed, default: {} }
+}, { timestamps: true, minimize: false });
+export const ModelGuide = mongoose.models.ModelGuide || mongoose.model('ModelGuide', modelGuideSchema);
 export const Setting = mongoose.models.Setting || mongoose.model('Setting', settingSchema);
 
 const personalModelSchema = new mongoose.Schema({
@@ -258,6 +278,7 @@ export const modelSchemas = {
             acts: Joi.string().max(40),
             skills: Joi.array().items(Joi.string().max(200)).max(20),
             tools: Joi.array().items(Joi.string().max(200)).max(40),
+            files: Joi.array().items(Joi.string().max(500)).max(40),
             permissions: Joi.array().items(Joi.string().max(20)).max(5)
         }).unknown(true)).max(100).default([])
     }),
@@ -336,6 +357,8 @@ const chatAttachmentSchema = new mongoose.Schema({
 
 const chatMessageSchema = new mongoose.Schema({
     role: { type: String, enum: ['user', 'assistant'], required: true },
+    // The plan the person ran with this message: its steps, each with its skill and function.
+    plan: { type: [new mongoose.Schema({ title: String, skill: String, fn: String }, { _id: false })], default: undefined },
     content: { type: String, default: '' },
     thinking: { type: String, default: '' },
     model: { type: String, default: null },
@@ -712,11 +735,14 @@ export const chatSchemas = {
         regenerate: Joi.boolean(),
         live: Joi.boolean(),
         anyway: Joi.boolean(),
-        editIndex: Joi.number().integer().min(0).max(199)
+        editIndex: Joi.number().integer().min(0).max(199),
+        plan: Joi.array().max(5).items(Joi.object({ title: Joi.string().trim().min(1).max(160).required(), skill: Joi.string().pattern(/^[a-z0-9-]{1,60}$/).allow(null, ''), fn: Joi.string().pattern(/^[a-z_]{1,40}$/).allow(null, '') }))
     }).or('content', 'regenerate').without('regenerate', ['content', 'editIndex']).with('editIndex', 'content'),
     attachUpload: Joi.object({ name: Joi.string().trim().min(1).max(255).required(), index: Joi.boolean() }),
     attachFile: Joi.object({ path: filePath.required(), index: Joi.boolean() }),
     exportQuery: Joi.object({ format: Joi.string().valid('markdown', 'jsonl').default('markdown') }),
+    plan: Joi.object({ content: Joi.string().trim().min(1).max(100000).required() }),
+    assetId: Joi.object({ id: Joi.objectId().required(), assetId: Joi.objectId().required() }),
     browse: Joi.object({ path: filePath.default('/') }),
     remote: Joi.object({ url: Joi.string().uri({ scheme: ['http', 'https'] }).max(2000).required() }),
     fileText: Joi.object({ path: filePath.required(), model: modelName }),

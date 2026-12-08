@@ -11,7 +11,7 @@ import logger from '../utils/app.logger.js';
 import { asyncHandler, getNotificationService } from '../middleware/app.middleware.js';
 import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
 import User, { Connection } from '../models/user.model.js';
-import { SERVICE, Device, Preference, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, HubKey, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
+import { SERVICE, Device, Preference, ChatAsset, ModelGuide, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, HubKey, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
     GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
@@ -207,47 +207,45 @@ export const shortScores = (name, parameters = 0) => {
     const guessed = found.estimated ? [] : Object.entries(found.kinds).filter(([, one]) => one.estimated).map(([kind]) => kind);
     return { overall, estimated: Boolean(found.estimated), from: found.estimated ? found.from || [] : [], kinds, guessed, date: dates.at(-1) || null, rounds: found.rounds || [] };
 };
-// The table the Arena's master and managers are given: only the models named, best first for each kind of work,
-// within SCORE_RULES.table characters. Empty with fewer than two models, since there is nothing to choose.
+// The table the Arena's master and managers are given (2026-12-08: from the public boards of the model guide, not
+// Mollama's own runs): only the models named, best first for each kind of work, within SCORE_RULES.table characters.
+// Empty with fewer than two models listed for any kind, since there is nothing to choose.
 export const scoresTable = (names, budget = SCORE_RULES.table) => {
     const models = [...new Set((names || []).map(scoreKey).filter(Boolean))];
     if (models.length < 2) return '';
-    const scored = models.map((name) => [name, modelScore(name)]).filter(([, one]) => one);
-    let text = 'MODEL SCORES of these models, from Mollama\'s own benchmarks (0 to 100, best first; ~ means estimated from its family and size). For each step, prefer the model that scores best for its kind of work, among those that fit and are free:';
-    for (const kind of Object.keys(SCORE_WORDS)) {
-        const ranked = scored.filter(([, one]) => Number.isFinite(one.kinds[kind]?.score)).sort(([, a], [, b]) => b.kinds[kind].score - a.kinds[kind].score).slice(0, SCORE_RULES.each);
+    let text = 'MODEL SCORES of these models from public benchmarks (0 to 100, how they rank on the public boards, best first; a model no board lists is left out). For each step, prefer the model that scores best for its kind of work, among those that fit and are free:';
+    for (const kind of ['coding', 'reasoning', 'vision']) {
+        const ranked = models.map((name) => [name, guideScore(name, kind)?.score]).filter(([, score]) => Number.isFinite(score)).sort(([, a], [, b]) => b - a).slice(0, SCORE_RULES.each);
         if (ranked.length < 2) continue;
-        const line = `\n- ${SCORE_WORDS[kind]}: ${ranked.map(([name, one]) => `${name} ${one.estimated || one.kinds[kind].estimated ? '~' : ''}${one.kinds[kind].score}`).join(', ')}`;
+        const line = `\n- ${GUIDE_KINDS[kind]}: ${ranked.map(([name, score]) => `${name} ${score}`).join(', ')}`;
         if (text.length + line.length > budget) break;
         text += line;
     }
     return text.includes('\n') ? text : '';
 };
-// The kinds of work a step does: reviewing for a reviewer or manager, building for a figure or CAD skill, using skills
-// for any other skill, and calling functions when it has tools or may act.
+// The kinds of work a step does, as the public boards measure them: a build (figure or CAD skill) or a program is
+// writing code, a step given pictures reads pictures, and reviewing, managing and any other work is reasoning.
 const BUILD_SKILLS = /hairline|anatomy|cadsmith|algorithmic|explainer/i;
 export const stepKinds = (step) => {
-    if (['reviewer', 'manager'].includes(step.acts)) return ['reviewing'];
+    if (['reviewer', 'manager'].includes(step.acts)) return ['reasoning'];
     const kinds = [];
-    if ((step.skills || []).some((skill) => BUILD_SKILLS.test(skill))) kinds.push('builds');
-    if ((step.skills || []).some((skill) => !BUILD_SKILLS.test(skill))) kinds.push('skills');
-    if ((step.tools || []).length || (step.permissions || []).includes('act')) kinds.push('functions');
+    if ((step.skills || []).some((skill) => BUILD_SKILLS.test(skill)) || (step.tools || []).includes('run_program')) kinds.push('coding');
+    if ((step.files || []).some((file) => /\.(png|jpe?g|gif|webp)$/i.test(String(file)))) kinds.push('vision');
+    if (!kinds.length || (step.skills || []).some((skill) => !BUILD_SKILLS.test(skill))) kinds.push('reasoning');
     return kinds;
 };
-// The plan checker's warnings (they never stop a run): a step whose model scores low for its work, naming a model in
-// reach that scores clearly better.
+// The plan checker's warnings (they never stop a run): a step whose model ranks low on the public boards for its work,
+// naming a model in reach that ranks clearly better. A model no board lists gets no warning.
 export const arenaScoreWarnings = (steps, others = []) => {
     const warnings = {};
     const reach = [...new Set([...steps.map((step) => step.model), ...others].map(scoreKey).filter(Boolean))];
     for (const step of steps) {
         if (!step.model || ['checkpoint', 'program'].includes(step.acts)) continue;
-        const mine = modelScore(step.model);
         for (const kind of stepKinds(step)) {
-            const score = mine?.kinds[kind];
-            if (!score || score.score >= SCORE_RULES.low) continue;
-            const guessed = mine.estimated || score.estimated;
-            const best = reach.filter((name) => name !== scoreKey(step.model)).map((name) => [name, modelScore(name)?.kinds[kind]?.score]).filter(([, value]) => Number.isFinite(value)).sort(([, a], [, b]) => b - a)[0];
-            (warnings[step.id] ||= []).push(`${step.model} scores ${score.score} of 100 for ${SCORE_WORDS[kind]}${guessed ? ' (estimated)' : ''} in Mollama's benchmarks.${best && best[1] >= score.score + SCORE_RULES.better ? ` ${best[0]} scores ${best[1]}.` : ' None of your other models scores clearly better.'}`);
+            const score = guideScore(step.model, kind)?.score;
+            if (!Number.isFinite(score) || score >= SCORE_RULES.low) continue;
+            const best = reach.filter((name) => name !== scoreKey(step.model)).map((name) => [name, guideScore(name, kind)?.score]).filter(([, value]) => Number.isFinite(value)).sort(([, a], [, b]) => b - a)[0];
+            (warnings[step.id] ||= []).push(`${step.model} scores ${score} of 100 for ${GUIDE_KINDS[kind]} on public benchmarks.${best && best[1] >= score + SCORE_RULES.better ? ` ${best[0]} scores ${best[1]}.` : ' None of your other models scores clearly better.'}`);
         }
     }
     return warnings;
@@ -4231,7 +4229,7 @@ const companionsOf = (skill, others) => {
 export const HERE_NOTES = {
     'cadsmith-make-model': { fn: 'cad_build', steps: [
         ['Phase 1: Clarifying Questions', 'ask none. Pick sensible sizes and say them in one line.'],
-        ['Phase 2: Generate the Python CAD Script', 'write the plan (parts, size, pieces), then the script, and give both to cad_build. Write build123d only, as references/build123d-guide.md and the examples do; never CadQuery. It runs there; nothing is installed.'],
+        ['Phase 2: Generate the Python CAD Script', 'first describe the object with shape_build: its parts as turned, stations, along, organic and the rest, joined with blend, with details (knurl, ribs, text) and the material and colour of each part. Write a build123d script for cad_build only for what shape_build cannot make; never CadQuery. It runs there; nothing is installed.'],
         ['Phase 3: Generate the Scene Manifest JSON', 'skip it. The chat shows the model itself.'],
         ['Phase 4: Review & Fix Loop (Agent Team)', 'skip the previewer and the agents. cad_build returns the measured size, bodies and three views. Check those against your plan and mend the script with cad_change.'],
         ['Phase 5: Present to User', 'say in a sentence or two what you built and its overall size. The chat shows the model and offers its files itself: list no files, measurements or script, and never say files are saved.']
@@ -5589,7 +5587,259 @@ const planFor = (kind, input, context, code) => {
     if (given.length > 0) keepFigure(userId, chat, plan, `${kind}Plan`);
     return { plan };
 };
+// Objects from a description (2026-12-08): the model lists how the object is made (turned, sectioned, swept, hollowed,
+// blended, detailed, and its materials), and Mollama's own shapes library (instructions/shapes/mollama_shapes.py) makes
+// it in the sandbox with build123d, or with soft blobs for organic parts, and writes a GLB with colours and textures,
+// an STL and a STEP. The GLB is kept with the chat (ChatAsset) and shown in the 3D viewer.
+const SHAPES_FILE = path.join(import.meta.dirname, '..', 'instructions', 'shapes', 'mollama_shapes.py');
+let shapesCode = null;
+const shapesLibrary = () => {
+    if (shapesCode === null) {
+        try { shapesCode = fs.readFileSync(SHAPES_FILE, 'utf8'); } catch { shapesCode = ''; }
+    }
+    return shapesCode;
+};
+export const setShapesLibrary = (code) => { shapesCode = code; };
+const SHAPES_RUN = "import runpy, sys\nsys.argv = ['mollama_shapes.py', 'spec.json']\nrunpy.run_path('mollama_shapes.py', run_name='__main__')\n";
+const MAX_ASSET_BYTES = 12 * 1024 * 1024;
+export const shapeSpecFaults = (input) => {
+    const faults = [];
+    if (!String(input?.name ?? '').trim()) faults.push('name is missing.');
+    const steps = Array.isArray(input?.steps) ? input.steps : [];
+    if (steps.length === 0) faults.push('steps is empty: list how the object is made, each step making a part (make) or doing something to one (do).');
+    steps.forEach((step, at) => {
+        if (!step || typeof step !== 'object') faults.push(`step ${at + 1} is not an object.`);
+        else if (!step.make && !step.do) faults.push(`step ${at + 1} has neither make nor do.`);
+        else if (step.make && !String(step.shape ?? '').trim()) faults.push(`step ${at + 1} makes ${step.make} but gives no shape.`);
+    });
+    return faults;
+};
+const SHAPE_BUILD = {
+    name: 'shape_build',
+    label: 'Make an object',
+    doing: 'Making the object…',
+    ready: () => sandboxReady() && Boolean(shapesLibrary()),
+    description: 'Makes a detailed 3D object from a description of how it is made, with colours and textures, and shows it in the chat. Use this instead of writing a script.\nGive: name, steps in order, materials.\nA step makes a part (make: its name, shape: box, cylinder, sphere, cone, torus, tube, turned [outline of r,z points], extruded, stations [cross-sections along an axis], along [a section swept along a path], surface [grid of heights], organic [soft blobs, for living or sculpted shapes]) placed with at, turn or on; or does something (do: hollow, blend [smooth join], join, cut, round, chamfer, holes, row, around, mirror, knurl, ribs, text, studs, seam).\nmaterials: per part, a preset (steel, brass, oak, ceramic, porcelain, glass, rubber, black plastic, colored plastic, fabric, leather, stone...) with color and texture (woodgrain, brushed, fabric, leather, stone, marble, speckle, knit).\nBack: its measured size and three views, or the step that is wrong.',
+    parameters: {
+        type: 'object',
+        properties: {
+            name: CAD_NAME,
+            steps: { type: 'array', items: { type: 'object' }, description: 'In order; sizes in mm, z up. Each is {make: part name, shape, ...} or {do: operation, part, ...}.' },
+            materials: { type: 'object', description: 'Per part name: {preset, color as #rrggbb, texture}' },
+            save_to: { type: 'string', description: 'A folder in the user\'s files to keep it in, if they named one' }
+        },
+        required: ['name', 'steps']
+    },
+    run: async (input, context) => {
+        const faults = shapeSpecFaults(input);
+        if (faults.length > 0) return { content: `FAILED: nothing was made. ${faults.join(' ')}`, failed: 'failed' };
+        const name = cadName(input.name, 'object');
+        const spec = { name, steps: input.steps, materials: input.materials && typeof input.materials === 'object' ? input.materials : {} };
+        let answer;
+        try {
+            answer = await runInSandbox({ language: 'python', code: SHAPES_RUN, files: [{ path: 'mollama_shapes.py', buffer: Buffer.from(shapesLibrary()) }, { path: 'spec.json', buffer: Buffer.from(JSON.stringify(spec)) }], seconds: 240, keep: context.chat ? `${context.userId}:${context.chat.id}` : null });
+        } catch (error) {
+            return { content: `FAILED: nothing was made: ${error.message}`, failed: 'failed' };
+        }
+        const line = String(answer.stdout || '').split('\n').reverse().find((one) => one.startsWith('SHAPES '));
+        let facts = null;
+        try { facts = line ? JSON.parse(line.slice(7)) : null; } catch { facts = null; }
+        if (!facts || facts.error) return { content: `FAILED: nothing was made. ${facts?.error || clip(answer.stderr || answer.stdout || 'The library printed nothing.', 800)}\nNEXT: Put that step right and call shape_build again with the whole description.`, failed: 'failed' };
+        const files = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
+        const glb = files.find((file) => file.path === `${name}.glb`);
+        const number = (value) => Number(value).toLocaleString('en-GB', { maximumFractionDigits: 1 });
+        const measured = `Measured: ${(facts.size || []).map(number).join(' × ')} mm (x × y × z), ${facts.bodies === 1 ? '1 body' : `${facts.bodies} separate bodies`}, ${facts.watertight ? 'watertight' : 'not watertight'}. Parts: ${(facts.parts || []).map((part) => `${part.name} ${(part.size || []).map(number).join(' × ')}`).join('; ')}.`;
+        const views = facts.views ? `What it looks like (# nearest, + middle, . farthest):\n${facts.views}` : '';
+        const warned = (facts.warnings || []).length ? `Notes: ${facts.warnings.join(' ')}` : '';
+        if (!glb) return { content: [`FAILED: ${name}.glb did not come out.`, measured, warned].filter(Boolean).join('\n'), failed: 'failed' };
+        let shown = false;
+        if (context.chat && glb.buffer.length <= MAX_ASSET_BYTES) {
+            const asset = await ChatAsset.create({ chat: context.chat._id ?? context.chat.id, owner: context.userId, name: glb.path, kind: 'glb', data: glb.buffer });
+            context.show(['```component', `<Model3D src="/api/v1/chats/${context.chat.id}/assets/${asset.id}" format="glb" fileName="${glb.path}" />`, '```'].join('\n'), `Object ${name}`);
+            shown = true;
+        }
+        const folder = inHome(String(input?.save_to ?? '').trim() || 'CadSmith');
+        const saved = await saveOrOffer({ fn: 'shape_build', folder, made: files.filter((file) => /\.(glb|stl|step)$/i.test(file.path)), context });
+        return { content: [`Built ${name}${shown ? ' and it is now shown in the chat\'s 3D viewer, in its colours' : ''}.`, measured, views, warned, saved, 'In your reply, say what was made and its size, from these numbers only.'].filter(Boolean).join('\n') };
+    }
+};
+export const readAsset = asyncHandler(async (req, res) => {
+    const asset = await ChatAsset.findOne({ _id: req.params.assetId, chat: req.params.id, owner: req.user.id });
+    if (!asset) return res.status(404).json({ success: false, message: 'Not found' });
+    res.setHeader('Content-Type', asset.kind === 'glb' ? 'model/gltf-binary' : 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.status(200).end(asset.data);
+});
+
+// Files from a filled-in form (2026-12-08): small models fail at writing the program that makes a Word, Excel,
+// PowerPoint or PDF file, not at knowing what goes in it. So the model fills one form with the content and this fixed
+// builder, the same every time, makes the file in the sandbox; the office skill's own check runs on it as on any made
+// file. A program is still offered for what the form cannot hold.
+const OFFICE_BUILDER = String.raw`import json, re
+spec = json.load(open('spec.json', encoding='utf-8'))
+kind, name, title = spec['kind'], spec['name'], spec.get('title') or ''
+out = name + '.' + kind
+def cell(value):
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith('='):
+            return text
+        if re.fullmatch(r'-?[\d,]*\.?\d+', text.replace(' ', '')):
+            number = float(text.replace(',', '').replace(' ', ''))
+            return int(number) if number.is_integer() else number
+    return value
+if kind == 'docx':
+    from docx import Document
+    document = Document()
+    if title:
+        document.add_heading(title, 0)
+    for block in spec.get('blocks', []):
+        what = block.get('type')
+        if what == 'heading':
+            document.add_heading(block.get('text', ''), min(max(int(block.get('level') or 1), 1), 3))
+        elif what == 'bullets':
+            for item in block.get('items', []):
+                document.add_paragraph(str(item), style='List Bullet')
+        elif what == 'table' and block.get('rows'):
+            rows = block['rows']
+            table = document.add_table(rows=len(rows), cols=max(len(row) for row in rows))
+            table.style = 'Table Grid'
+            for r, row in enumerate(rows):
+                for c, value in enumerate(row):
+                    table.cell(r, c).text = str(value)
+                    if r == 0:
+                        for run in table.cell(r, c).paragraphs[0].runs:
+                            run.bold = True
+        else:
+            document.add_paragraph(block.get('text', ''))
+    document.save(out)
+elif kind == 'pdf':
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, ListFlowable, ListItem
+    from xml.sax.saxutils import escape
+    styles = getSampleStyleSheet()
+    story = [Paragraph(escape(title), styles['Title'])] if title else []
+    for block in spec.get('blocks', []):
+        what = block.get('type')
+        if what == 'heading':
+            story.append(Paragraph(escape(block.get('text', '')), styles['Heading%d' % min(max(int(block.get('level') or 1), 1), 3)]))
+        elif what == 'bullets':
+            story.append(ListFlowable([ListItem(Paragraph(escape(str(item)), styles['BodyText'])) for item in block.get('items', [])], bulletType='bullet'))
+        elif what == 'table' and block.get('rows'):
+            table = Table([[str(value) for value in row] for row in block['rows']], hAlign='LEFT')
+            table.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.5, colors.grey), ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#eeeeee')), ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold')]))
+            story.append(table)
+        else:
+            story.append(Paragraph(escape(block.get('text', '')), styles['BodyText']))
+        story.append(Spacer(1, 6))
+    SimpleDocTemplate(out, pagesize=A4, title=title or name).build(story)
+elif kind == 'xlsx':
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+    book = Workbook()
+    book.remove(book.active)
+    for sheet in spec.get('sheets', []):
+        page = book.create_sheet((sheet.get('name') or 'Sheet')[:31])
+        for r, row in enumerate(sheet.get('rows', []), start=1):
+            for c, value in enumerate(row, start=1):
+                page.cell(row=r, column=c, value=cell(value))
+                if r == 1:
+                    page.cell(row=r, column=c).font = Font(bold=True)
+        for c in range(1, page.max_column + 1):
+            longest = max((len(str(page.cell(row=r, column=c).value or '')) for r in range(1, page.max_row + 1)), default=8)
+            page.column_dimensions[get_column_letter(c)].width = min(max(10, longest + 2), 48)
+    book.save(out)
+elif kind == 'pptx':
+    from pptx import Presentation
+    deck = Presentation()
+    if title:
+        first = deck.slides.add_slide(deck.slide_layouts[0])
+        first.shapes.title.text = title
+        if spec.get('subtitle'):
+            first.placeholders[1].text = spec['subtitle']
+    for slide in spec.get('slides', []):
+        page = deck.slides.add_slide(deck.slide_layouts[1])
+        page.shapes.title.text = slide.get('title', '')
+        body = page.placeholders[1].text_frame
+        body.clear()
+        for index, item in enumerate(slide.get('bullets', [])):
+            paragraph = body.paragraphs[0] if index == 0 else body.add_paragraph()
+            paragraph.text = str(item)
+        if slide.get('notes'):
+            page.notes_slide.notes_text_frame.text = slide['notes']
+    deck.save(out)
+print('made', out)
+`;
+const FILE_KINDS = { docx: 'a Word document', xlsx: 'an Excel workbook', pptx: 'a PowerPoint deck', pdf: 'a PDF' };
+const BLOCK = { type: 'object', properties: { type: { type: 'string', enum: ['heading', 'paragraph', 'bullets', 'table'] }, text: { type: 'string', description: 'For a heading or a paragraph' }, level: { type: 'integer', description: 'For a heading: 1 to 3' }, items: { type: 'array', items: { type: 'string' }, description: 'For bullets' }, rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'For a table: the first row is the header' } }, required: ['type'] };
+// What is missing from a filled-in form, said plainly; empty when it can be built.
+export const fileFormFaults = (input) => {
+    const faults = [];
+    const kind = String(input?.kind ?? '');
+    if (!FILE_KINDS[kind]) return ['kind must be docx, xlsx, pptx or pdf.'];
+    if (!String(input?.name ?? '').trim()) faults.push('name is missing: the file name, without its ending.');
+    const listed = (key) => (Array.isArray(input?.[key]) ? input[key] : []);
+    if ((kind === 'docx' || kind === 'pdf') && listed('blocks').length === 0) faults.push('blocks is empty: give the document\'s headings, paragraphs, bullets and tables in order.');
+    if (kind === 'xlsx' && !listed('sheets').some((sheet) => Array.isArray(sheet?.rows) && sheet.rows.length > 0)) faults.push('sheets has no rows: give each sheet a name and its rows, the first row the header; a formula is a cell starting with =.');
+    if (kind === 'pptx' && listed('slides').length === 0) faults.push('slides is empty: give each slide a title and its bullets.');
+    listed('blocks').forEach((block, at) => {
+        if (block?.type === 'table' && !(Array.isArray(block.rows) && block.rows.length > 0)) faults.push(`block ${at + 1} is a table with no rows.`);
+        if (block?.type === 'bullets' && !(Array.isArray(block.items) && block.items.length > 0)) faults.push(`block ${at + 1} is a list with no items.`);
+    });
+    return faults;
+};
+export const fileFormName = (name, kind) => `${String(name ?? '').replace(/\.(docx|xlsx|pptx|pdf)$/i, '').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'file'}.${kind}`;
+const MAKE_FILE = {
+    name: 'make_file',
+    label: 'Make a file',
+    doing: 'Making the file…',
+    ready: () => sandboxReady(),
+    description: 'Makes a Word, Excel, PowerPoint or PDF file from the content you give and shows it to the user in the chat. Use this instead of writing a program.\nGive: kind, name, title, then the content: blocks for docx and pdf, sheets for xlsx, slides for pptx. Write every word in full; leave nothing to fill in.\nBack: what was made, or what was missing.',
+    parameters: {
+        type: 'object',
+        properties: {
+            kind: { type: 'string', enum: ['docx', 'xlsx', 'pptx', 'pdf'] },
+            name: { type: 'string', description: 'The file name without its ending, such as move-out-notice' },
+            title: { type: 'string', description: 'The title at the top, or of the first slide' },
+            subtitle: { type: 'string', description: 'For pptx: under the title on the first slide' },
+            blocks: { type: 'array', items: BLOCK, description: 'For docx and pdf: the content in order' },
+            sheets: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } } }, required: ['rows'] }, description: 'For xlsx: each sheet\'s rows, the first row the header; numbers as numbers; a cell starting with = is a formula, such as =SUM(B2:B6)' },
+            slides: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } }, notes: { type: 'string' } }, required: ['title'] }, description: 'For pptx: one entry a slide' },
+            save_to: { type: 'string', description: 'A folder in the user\'s files to keep it in, if they named one' }
+        },
+        required: ['kind', 'name']
+    },
+    run: async (input, context) => {
+        const faults = fileFormFaults(input);
+        if (faults.length > 0) return { content: `Nothing was made. ${faults.join(' ')}`, failed: 'failed' };
+        const kind = input.kind;
+        const file = fileFormName(input.name, kind);
+        const spec = { kind, name: file.replace(/\.\w+$/, ''), title: input.title || '', subtitle: input.subtitle || '', blocks: input.blocks || [], sheets: input.sheets || [], slides: input.slides || [] };
+        let answer;
+        try {
+            answer = await runInSandbox({ language: 'python', code: OFFICE_BUILDER, files: [{ path: 'spec.json', buffer: Buffer.from(JSON.stringify(spec)) }], seconds: 120, keep: context.chat ? `${context.userId}:${context.chat.id}` : null });
+        } catch (error) {
+            return { content: `Nothing was made: ${error.message}`, failed: 'failed' };
+        }
+        const made = (answer.files || []).filter((one) => one.path === file);
+        if (answer.exitCode !== 0 || made.length === 0) return { content: `Nothing was made. The builder stopped: ${clip(answer.stderr || answer.stdout || 'no file came out', 600)}\nCheck the form and call make_file again.`, failed: 'failed' };
+        const checked = await checkOffice(context.chat, context.userId, made);
+        if (checked?.failed) return { content: `${file} was made but did not pass its check: ${clip(checked.text || '', 600)}\nCall make_file again with that put right.`, failed: 'failed' };
+        const folder = inHome(String(input?.save_to ?? '').trim() || '/');
+        const saved = await saveOrOffer({ fn: 'make_file', folder, made, context });
+        const counted = kind === 'xlsx' ? `${spec.sheets.length} ${spec.sheets.length === 1 ? 'sheet' : 'sheets'}` : kind === 'pptx' ? `${spec.slides.length + (spec.title ? 1 : 0)} slides` : `${spec.blocks.length} blocks`;
+        return { content: `Made ${file} (${FILE_KINDS[kind]}, ${counted}). The user sees it in the chat. ${saved}\nIn your reply, say in a sentence or two what is in it.` };
+    }
+};
+
 const SKILL_FUNCTIONS = {
+    'anthropic-docx': [MAKE_FILE],
+    'anthropic-xlsx': [MAKE_FILE],
+    'anthropic-pptx': [MAKE_FILE],
+    'anthropic-pdf': [MAKE_FILE],
     'medical-pubmed-literature-search': [PUBMED_SEARCH],
     'medical-evidence-synthesis-ai': [PUBMED_SEARCH, TRIALS_SEARCH],
     'medical-systematic-review-assistant': [PUBMED_SEARCH, TRIALS_SEARCH],
@@ -5606,8 +5856,8 @@ const SKILL_FUNCTIONS = {
     'medical-prior-authorization-review': [ICD10_LOOKUP, DRUG_FACTS],
     'medical-medicare-drug-stats': [MEDICARE_SPENDING],
     'anthropic-algorithmic-art': ART_FUNCTIONS,
-    'cadsmith-make-model': [LOOK_UP_OBJECT, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
-    'cadsmith-edit-model': [LOOK_UP_OBJECT, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
+    'cadsmith-make-model': [LOOK_UP_OBJECT, SHAPE_BUILD, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
+    'cadsmith-edit-model': [LOOK_UP_OBJECT, SHAPE_BUILD, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
     'cadsmith-make-mechanism': [LOOK_UP_OBJECT, MECH_RUN, CAD_CHANGE],
     'cadsmith-export-model': [CAD_EXPORT],
     'hairline-hairline-create': [LOOK_UP_OBJECT, {
@@ -8491,6 +8741,294 @@ export const trimTail = (text) => {
     return plainWords(kept).length >= 15 ? kept : content;
 };
 // Lines about this request alone, put after it (round 6 of Stage 6B, 2026-12-04): its language and an emergency sign.
+// The model guide (2026-12-08): which models are good at what, from public benchmarks only, refreshed weekly and kept
+// in ModelGuide. Coding (what writing a script, a file or a build needs) from Aider Polyglot, LiveCodeBench and
+// BigCodeBench; reading pictures from the OpenVLM leaderboard; reasoning from the GPQA, MMLU-Pro and maths results
+// posted on each model's Hugging Face page. Each source is turned into a rank among the models it lists (0 to 100), and
+// a model's score for a kind of work is the average of its ranks there. A model no board lists has no score; the plan
+// says so rather than guessing. Image and 3D generation have no keyless public scores yet.
+export const GUIDE_SOURCES = {
+    aider: 'https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml',
+    livecodebench: 'https://livecodebench.github.io/performances_generation.json',
+    bigcodebench: 'https://datasets-server.huggingface.co/rows?dataset=bigcode%2Fbigcodebench-results&config=default&split=train',
+    openvlm: 'http://opencompass.openxlab.space/assets/OpenVLM.json',
+    rapidata: 'https://datasets-server.huggingface.co/rows?dataset=Rapidata%2Fimage-to-3d-single-object-human-feedback-benchmark&config=default&split=train',
+    hub: 'https://huggingface.co/api/models/'
+};
+const GUIDE_WEEK = 7 * 24 * 60 * 60 * 1000;
+export const GUIDE_KINDS = { coding: 'writing code and scripts', vision: 'reading pictures', reasoning: 'reasoning', models3d: 'making 3D models' };
+// 3D generators whose weights anyone can download, so the plan may suggest them.
+const OPEN_3D = /trellis|hunyuan ?3d|triposr|tripo ?sr|instantmesh|stable ?fast ?3d|sf3d|spar3d|step1x|lgm|crm/i;
+let guideFetch = (url) => fetch(url, { headers: { 'User-Agent': 'mollama-model-guide/1.0' }, signal: AbortSignal.timeout(60000) });
+export const setGuideFetch = (fn) => { guideFetch = fn || ((url) => fetch(url, { headers: { 'User-Agent': 'mollama-model-guide/1.0' }, signal: AbortSignal.timeout(60000) })); };
+// One name for a model wherever it is listed: "Qwen2.5-Coder-7B-Instruct", "qwen2.5-coder:7b" and "Qwen/Qwen2.5-Coder-7B"
+// are all "qwen2.5 coder 7b".
+export const guideKey = (name) => String(name || '').toLowerCase()
+    .replace(/^.*\//, '').replace(/:latest$/, '').replace(/[:_\s]+/g, '-')
+    .split('-').filter((part) => part && !/^(?:instruct|it|chat|hf|gguf|awq|gptq|preview|exp|thinking|reasoning|base|v\d+\.\d+\.\d+|\d{4,8}|q\d.*|fp\d+|bf16|int\d)$/.test(part))
+    .join(' ').replace(/(\d)([a-z]{2,})\b/g, '$1 $2').replace(/ ([a-z]+)(\d+\.\d+)\b/g, ' $1 $2')
+    .replace(/^([a-z]+) (\d[\d.]*)\b/, '$1$2').replace(/\s+/g, ' ').trim();
+const rankOf = (entries) => {
+    const sorted = [...entries].sort((a, b) => a.value - b.value);
+    const ranks = new Map();
+    sorted.forEach((entry, at) => ranks.set(entry.key, sorted.length > 1 ? Math.round((at / (sorted.length - 1)) * 100) : 100));
+    return ranks;
+};
+const readAider = (text) => {
+    const rows = [];
+    for (const block of String(text).split(/\n- /)) {
+        const model = block.match(/\bmodel:\s*(.+)/)?.[1]?.trim();
+        const value = Number(block.match(/\bpass_rate_2:\s*([\d.]+)/)?.[1]);
+        if (model && Number.isFinite(value)) rows.push({ name: model, value });
+    }
+    return rows;
+};
+const readLiveCode = (data) => {
+    const by = new Map();
+    for (const one of data?.performances || []) {
+        const held = by.get(one.model) || { total: 0, count: 0 };
+        held.total += Number(one['pass@1']) || 0;
+        held.count += 1;
+        by.set(one.model, held);
+    }
+    const links = new Map((data?.models || []).map((model) => [model.model_repr, model.link]));
+    return [...by.entries()].filter(([, held]) => held.count >= 50).map(([name, held]) => ({ name, value: held.total / held.count, link: links.get(name) }));
+};
+const readBigCode = (pages) => pages.flatMap((page) => (page?.rows || []).map(({ row }) => ({ name: row.model, value: Number(row.instruct ?? row.complete), link: row.link }))).filter((row) => Number.isFinite(row.value));
+const readVision = (data) => Object.entries(data?.results || {}).map(([name, one]) => {
+    const overall = Object.entries(one).filter(([bench]) => bench !== 'META').map(([, scores]) => Number(scores?.Overall)).filter((value) => Number.isFinite(value) && value >= 0 && value <= 100);
+    return { name, value: overall.length >= 3 ? overall.reduce((sum, value) => sum + value, 0) / overall.length : NaN, link: one?.META?.OpenSource === 'Yes' ? 'https://huggingface.co/' : undefined };
+}).filter((row) => Number.isFinite(row.value));
+// 3D generators from Rapidata's published human votes: each pair's weighted geometry and appearance results, turned into
+// a share of the votes each model won. A sample of pages spread over the whole set is read each week.
+const readVotes3d = (pages) => {
+    const won = new Map();
+    const add = (name, share) => {
+        const held = won.get(name) || { total: 0, count: 0 };
+        held.total += share;
+        held.count += 1;
+        won.set(name, held);
+    };
+    for (const page of pages) {
+        for (const { row } of page?.rows || []) {
+            const one = Number(row.weighted_results_video1_appearance) + Number(row.weighted_results_video1_geometry || 0);
+            const two = Number(row.weighted_results_video2_appearance) + Number(row.weighted_results_video2_geometry || 0);
+            if (!row.model1 || !row.model2 || !Number.isFinite(one) || !Number.isFinite(two) || one + two <= 0) continue;
+            add(row.model1, one / (one + two));
+            add(row.model2, two / (one + two));
+        }
+    }
+    return [...won.entries()].filter(([, held]) => held.count >= 10).map(([name, held]) => ({ name, value: (held.total / held.count) * 100, link: OPEN_3D.test(name) ? 'https://huggingface.co/' : undefined }));
+};
+const REASONING_TASKS = /gpqa|mmlu[_-]?pro|math|aime|bbh/i;
+const readHubResults = (data) => {
+    const values = (data?.evalResults || []).filter((one) => one?.data && REASONING_TASKS.test(`${one.data.dataset?.id || ''} ${one.data.dataset?.task_id || ''}`)).map((one) => Number(one.data.value)).filter((value) => Number.isFinite(value));
+    const scaled = values.map((value) => (value <= 1 ? value * 100 : value));
+    return scaled.length ? scaled.reduce((sum, value) => sum + value, 0) / scaled.length : null;
+};
+// Builds the guide from every source that answers; a source that fails is left out, never guessed.
+export const buildModelGuide = async () => {
+    const read = async (url, as = 'json') => {
+        const reply = await guideFetch(url);
+        if (!reply.ok) throw new Error(`${reply.status}`);
+        return as === 'text' ? reply.text() : reply.json();
+    };
+    const sources = {};
+    const settle = async (name, work) => { try { sources[name] = await work(); } catch (error) { logger.warn('[Guide] A source failed', { source: name, error: clip(error?.message || '', 120) }); } };
+    await Promise.all([
+        settle('aider', async () => readAider(await read(GUIDE_SOURCES.aider, 'text'))),
+        settle('livecodebench', async () => readLiveCode(await read(GUIDE_SOURCES.livecodebench))),
+        settle('bigcodebench', async () => {
+            const pages = [];
+            for (let offset = 0; offset < 1000; offset += 100) {
+                const page = await read(`${GUIDE_SOURCES.bigcodebench}&offset=${offset}&length=100`);
+                pages.push(page);
+                if (!(page?.rows || []).length || offset + 100 >= (page.num_rows_total || 0)) break;
+            }
+            return readBigCode(pages);
+        }),
+        settle('openvlm', async () => readVision(await read(GUIDE_SOURCES.openvlm))),
+        settle('rapidata', async () => {
+            const first = await read(`${GUIDE_SOURCES.rapidata}&offset=0&length=100`);
+            const total = Number(first?.num_rows_total) || 0;
+            const pages = [first];
+            for (let at = 1; at < 16 && total > 100; at += 1) pages.push(await read(`${GUIDE_SOURCES.rapidata}&offset=${Math.floor((total - 100) * at / 15)}&length=100`));
+            return readVotes3d(pages);
+        })
+    ]);
+    const kinds = { coding: new Map(), vision: new Map(), reasoning: new Map(), models3d: new Map() };
+    const add = (kind, source, rows) => {
+        const keyed = new Map();
+        for (const row of rows || []) {
+            const key = guideKey(row.name);
+            if (key && (!keyed.has(key) || keyed.get(key).value < row.value)) keyed.set(key, { key, value: row.value, name: row.name, link: row.link });
+        }
+        const ranks = rankOf([...keyed.values()]);
+        for (const entry of keyed.values()) {
+            const held = kinds[kind].get(entry.key) || { ranks: [], sources: [], links: [] };
+            held.ranks.push(ranks.get(entry.key));
+            held.sources.push({ source, value: Math.round(entry.value * 10) / 10 });
+            if (entry.link) held.links.push(entry.link);
+            kinds[kind].set(entry.key, held);
+        }
+    };
+    for (const name of ['aider', 'livecodebench', 'bigcodebench']) add('coding', name, sources[name]);
+    add('vision', 'openvlm', sources.openvlm);
+    add('models3d', 'rapidata', sources.rapidata);
+    // Reasoning: the results on the Hugging Face pages the coding boards link to, a few at a time.
+    const repos = [...new Set([...kinds.coding.values()].flatMap((held) => held.links).map((link) => String(link).match(/huggingface\.co\/([\w.-]+\/[\w.-]+)/)?.[1]).filter(Boolean))].slice(0, 200);
+    const reasoning = [];
+    for (let at = 0; at < repos.length; at += 6) {
+        await Promise.all(repos.slice(at, at + 6).map(async (repo) => {
+            try {
+                const value = readHubResults(await read(`${GUIDE_SOURCES.hub}${repo}?expand%5B%5D=evalResults`));
+                if (value !== null) reasoning.push({ name: repo, value });
+            } catch { /* a page that does not answer is left out */ }
+        }));
+    }
+    add('reasoning', 'huggingface', reasoning);
+    // `open`: a board links it to Hugging Face, so it can be downloaded; the others are online services.
+    const shaped = Object.fromEntries(Object.entries(kinds).map(([kind, map]) => [kind, Object.fromEntries([...map.entries()].map(([key, held]) => [key, { score: Math.round(held.ranks.reduce((sum, rank) => sum + rank, 0) / held.ranks.length), sources: held.sources, open: held.links.some((link) => /huggingface\.co/.test(link)) || kind === 'reasoning' }]))]));
+    return { at: new Date(), sources: Object.fromEntries(Object.entries(sources).map(([name, rows]) => [name, rows.length])), kinds: shaped };
+};
+let guideHeld = null;
+let guideBuilding = null;
+export const setModelGuide = (guide) => { guideHeld = guide ? { ...guide, at: guide.at || new Date() } : null; };
+// The guide, read from the database once and rebuilt in the background when it is a week old. Off in the suite unless
+// a test sets one.
+export const modelGuide = () => {
+    const stale = !guideHeld || Date.now() - new Date(guideHeld.at).getTime() > GUIDE_WEEK;
+    if (stale && !guideBuilding && process.env.NODE_ENV !== 'test') {
+        guideBuilding = (async () => {
+            try {
+                if (!guideHeld) {
+                    const stored = await ModelGuide.findOne({ service: SERVICE }).lean().catch(() => null);
+                    if (stored) guideHeld = stored;
+                }
+                if (!guideHeld || Date.now() - new Date(guideHeld.at).getTime() > GUIDE_WEEK) {
+                    const built = await buildModelGuide();
+                    if (Object.keys(built.sources).length > 0) {
+                        guideHeld = built;
+                        await ModelGuide.updateOne({ service: SERVICE }, { $set: built }, { upsert: true });
+                    }
+                }
+            } catch (error) {
+                logger.warn('[Guide] The model guide could not be built', { error: clip(error?.message || '', 120) });
+            } finally {
+                guideBuilding = null;
+            }
+        })();
+    }
+    return guideHeld;
+};
+// One model's public score for a kind of work, or null when no board lists it.
+export const guideScore = (name, kind) => {
+    const found = modelGuide()?.kinds?.[kind];
+    if (!found) return null;
+    const key = guideKey(name);
+    if (found[key]) return found[key];
+    // A board that lists the family without a size stands for each size only when it lists that family once.
+    const bare = key.replace(/ \d+(?:\.\d+)?b$/, '');
+    return bare !== key && found[bare] ? found[bare] : null;
+};
+
+// The plan step (2026-12-08): a request that is more than a quick answer is planned before it runs. The server finds
+// the skills that fit and the functions they bring, the chat's own model writes a few short steps with them, and each
+// step is given the best model for its kind of work from the scores (Mollama's own benchmarks and the public tests),
+// naming a better one not yet on the computer. The person runs the plan, changes it, or has it answered straight away.
+const PLAN_MOST = 5;
+const OWN_PLAN_SKILLS = new Set(['components', 'skill-map']);
+export const planNeeded = (text) => {
+    const asked = String(text || '');
+    return DRAW_ASKED.test(asked) || ASKS_EXTRAS.test(asked) || EXPLAINS.test(asked) || asked.includes('```') || FILE_SKILLS.some(([words]) => words.test(asked)) || asked.length > 600;
+};
+// The kind of work a step does, for its model: a build or a file is a script or a form, so coding; a step with a picture
+// is reading pictures; the rest is reasoning.
+const planKind = (skill, fn, pictures) => (pictures ? 'vision' : (skill && BUILD_SKILLS.test(skill.id)) || fn === 'make_file' || fn === 'shape_build' || fn === 'run_program' ? 'coding' : 'reasoning');
+// The best of the person's models for a kind of work by the public boards, and a downloadable one clearly better.
+export const planModels = (kind, installed, current) => {
+    const scoreOf = (name) => guideScore(name, kind)?.score ?? null;
+    const mine = [...new Set([current, ...installed].map(scoreKey).filter(Boolean))].map((name) => ({ name, score: scoreOf(name) })).filter((one) => one.score !== null).sort((a, b) => b.score - a.score);
+    const best = mine[0] || (current ? { name: scoreKey(current), score: null } : null);
+    const sizeOf = (key) => Number(key.match(/ (\d+(?:\.\d+)?)b$/)?.[1]) || null;
+    const all = Object.entries(modelGuide()?.kinds?.[kind] || {}).filter(([key, one]) => one.open && sizeOf(key) && sizeOf(key) <= 72)
+        .map(([key, one]) => ({ name: key, score: one.score, billions: sizeOf(key), sources: one.sources })).sort((a, b) => b.score - a.score);
+    const mineKeys = new Set(mine.map((one) => guideKey(one.name)));
+    const top = all.find((one) => !mineKeys.has(one.name));
+    const better = top && (best?.score === null || best?.score === undefined || top.score - (best?.score ?? 0) >= SCORE_RULES.better) ? { ...top, downloadGb: Math.round(top.billions * 0.6 * 10) / 10 } : null;
+    return { best, better };
+};
+const readPlan = (text, skills, functions) => {
+    const found = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*\}/);
+    if (!found) return null;
+    let parsed;
+    try { parsed = JSON.parse(found[0]); } catch { return null; }
+    const steps = (Array.isArray(parsed?.steps) ? parsed.steps : []).slice(0, PLAN_MOST).map((step) => ({
+        title: clip(String(step?.title ?? '').replace(/\s+/g, ' ').trim(), 120),
+        skill: skills.find((skill) => skill.id === step?.skill || skill.name === step?.skill)?.id || null,
+        fn: functions.includes(step?.function) ? step.function : null
+    })).filter((step) => step.title);
+    return steps.length > 0 ? steps : null;
+};
+export const planChat = asyncHandler(async (req, res) => {
+    const chat = await findChat(req, res);
+    if (!chat) return;
+    const text = String(req.body.content || '').trim();
+    const started = Date.now();
+    const library = skillsFor(chat.owner).filter((skill) => !OWN_PLAN_SKILLS.has(skill.id));
+    const found = searchOn ? (await searchSkills(library, text, { limit: 6 }).catch(() => [])).filter((hit) => hit.matches).slice(0, 3) : [];
+    const skills = found.map((hit) => hit.skill);
+    if (!planNeeded(text) && skills.length === 0) return res.status(200).json({ success: true, needed: false });
+    const functions = [...new Set(skills.flatMap((skill) => (SKILL_FUNCTIONS[skill.id] || []).filter((tool) => !tool.ready || tool.ready()).map((tool) => tool.name)))];
+    deviceScope.enterWith(await chatTarget(req, chat));
+    let steps = null, written = 'rule', installed = [];
+    try {
+        const ollama = await getOllama();
+        installed = ((await ollama.list().catch(() => ({ models: [] }))).models || []).map((model) => model.name);
+        const facts = await modelFacts(ollama, chat.model);
+        const ask = [
+            'Plan how to do the request below in 2 to 5 short steps, each one thing done. Do not do the request.',
+            skills.length ? `Skills that fit (use their id): ${skills.map((skill) => `${skill.id} (${skill.name})`).join(', ')}.` : 'No skill fits; plan with plain writing.',
+            functions.length ? `Functions those skills bring: ${functions.join(', ')}.` : '',
+            'Answer with JSON only, in this shape: {"steps":[{"title":"what this step does","skill":"a skill id or empty","function":"a function name or empty"}]}',
+            `The request:\n${clip(text, 4000)}`
+        ].filter(Boolean).join('\n\n');
+        const job = queue.add({
+            userId: req.user.id,
+            lane: currentLane(),
+            priority: 'interactive',
+            run: () => ollama.chat({ model: chat.model, messages: [{ role: 'user', content: ask }], stream: false, ...(facts.capabilities.includes('thinking') ? { think: false } : {}), options: { ...sampling(chat.options), num_ctx: Math.min(8192, capacityFor(chat, facts)) } })
+        });
+        const answer = await Promise.race([job.done, new Promise((resolve) => { setTimeout(() => resolve(null), 45000).unref?.(); })]);
+        steps = readPlan(answer?.message?.content, skills, functions);
+        if (steps) written = 'model';
+    } catch (error) {
+        logger.info('[Chat] The plan was made by rule', { chatId: chat.id, error: clip(error?.message || '', 120) });
+    }
+    // With no plan from the model, one from what was found: a step for each skill, then the answer.
+    if (!steps) steps = [...skills.map((skill) => ({ title: `Use ${skill.name}`, skill: skill.id, fn: (SKILL_FUNCTIONS[skill.id] || [])[0]?.name || null })), { title: 'Write the answer', skill: null, fn: null }].slice(0, PLAN_MOST);
+    const named = new Map(library.map((skill) => [skill.id, skill]));
+    const pictures = (chat.attachments || []).some((attachment) => !attachment.sent && attachment.image);
+    res.status(200).json({
+        success: true,
+        needed: true,
+        written,
+        seconds: Math.round((Date.now() - started) / 100) / 10,
+        model: chat.model,
+        steps: steps.map((step, index) => {
+            const skill = step.skill ? named.get(step.skill) : null;
+            const kind = planKind(skill, step.fn, pictures && index === 0);
+            return { title: step.title, skill: skill ? { id: skill.id, name: skill.name, on: skillsOf(chat).some((one) => one.id === skill.id) } : null, fn: step.fn, kind, ...planModels(kind, installed, chat.model) };
+        })
+    });
+});
+// The plan the person ran, said to the model after their request.
+export const planLine = (plan) => {
+    const steps = (Array.isArray(plan) ? plan : []).slice(0, PLAN_MOST).filter((step) => step?.title);
+    if (steps.length === 0) return '';
+    return `The person agreed this plan; follow it step by step: ${steps.map((step, at) => `${at + 1}. ${clip(String(step.title), 120)}${step.skill ? ` (with ${SKILL_BY_ID.get(step.skill)?.name || step.skill}${step.fn ? `, using ${step.fn}` : ''})` : step.fn ? ` (using ${step.fn})` : ''}`).join(' ')}`;
+};
+
 export const requestNotes = (chat) => {
     const asked = requestOf(chat);
     const notes = [];
@@ -8501,6 +9039,8 @@ export const requestNotes = (chat) => {
     if (turned) notes.push(`The person turned on ${turned.name}. Do their request before it now, with that skill: open it first.`);
     const flag = redFlagIn(asked);
     if (flag) notes.push(`"${flag}" can be a sign of an emergency: say so first and tell them to get urgent care now.`);
+    const planned = last?.plan?.length ? planLine(last.plan) : '';
+    if (planned) notes.push(planned);
     return notes;
 };
 // Functions on the plain route only when the request shows the need for them.
@@ -9851,6 +10391,7 @@ export const deleteChat = asyncHandler(async (req, res) => {
     chatFigures.delete(programKey(req.user.id, chat));
     for (const [saveId, held] of pendingSaves) if (held.chatId === String(chat.id)) pendingSaves.delete(saveId);
     for (const [key, held] of lastContext) if (held.chat.id === chat.id) lastContext.delete(key);
+    await ChatAsset.deleteMany({ chat: chat._id });
     await chat.deleteOne();
     logger.info('[Chat] Chat deleted', { chatId: chat.id, userId: req.user.id });
     res.status(200).json({ success: true, message: 'Chat deleted.' });
@@ -9885,7 +10426,11 @@ const changeTurn = (chat, body) => {
     waiting.forEach((attachment) => {
         attachment.sent = true;
     });
-    chat.messages.push({ role: 'user', content: body.content, attachmentIds: waiting.map((attachment) => attachment._id) });
+    chat.messages.push({ role: 'user', content: body.content, attachmentIds: waiting.map((attachment) => attachment._id), ...(Array.isArray(body.plan) && body.plan.length ? { plan: body.plan } : {}) });
+    // A plan's skills are turned on for the chat, within the most it may have.
+    for (const id of (body.plan || []).map((step) => step.skill).filter(Boolean)) {
+        if (Array.isArray(chat.skills) && !chat.skills.includes(id) && chat.skills.length < MAX_CHAT_SKILLS && SKILL_BY_ID.has(id)) chat.skills.push(id);
+    }
     const asked = turnOnNamed(chat.owner, body.content);
     if (asked) {
         const on = Array.isArray(chat.skills) ? chat.skills : skillsOf(chat).map((skill) => skill.id);
@@ -10678,9 +11223,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // A file that was asked for (a Word letter, a spreadsheet, a deck, a PDF) with its skill on is made
                     // by a program: the text of it, or a script for the user to run, is not the file.
                     const fileKind = FILE_SKILLS.find(([words, id]) => words.test(String(requestOf(chat) ?? '')) && skillsOf(chat).some((skill) => skill.id === id));
-                    const fileMade = reply.steps.some((step) => step.save || /^(?:It made |Saved in )/m.test(String(step.answer || '')));
-                    const filePush = !buildPush && fileKind && !fileMade && offeredTools().some((tool) => tool.fn === 'run_program')
-                        ? `The user asked for ${fileKind[2]}, and none has been made: ${reply.steps.some((step) => step.tool === 'Program') ? 'no file came out of the program' : 'text or a script in the chat is not the file'}. Make it now with run_program (the ${SKILL_BY_ID.get(fileKind[1])?.name || 'file'} skill is on; open it with open_skill for how), writing the file by a plain name in the current folder. Do not mention this note.` : null;
+                    const fileMade = reply.steps.some((step) => step.save || /^(?:It made |Saved in |Made )/m.test(String(step.answer || '')));
+                    const filePush = !buildPush && fileKind && !fileMade && offeredTools().some((tool) => tool.fn === 'make_file')
+                        ? `The user asked for ${fileKind[2]}, and none has been made: ${reply.steps.some((step) => step.tool === 'Program') ? 'no file came out of the program' : 'text or a script in the chat is not the file'}. Make it now with make_file: give its kind, name, title and every word of its content. Do not mention this note.` : null;
                     const push = buildPush || filePush;
                     if (push) {
                         buildPushes += 1;
@@ -12860,10 +13405,11 @@ export const listTrainable = asyncHandler(async (req, res) => {
     res.status(200).json({ success: true, computer: { id: device.id, name: device.name, ready: place.ready, reason: place.reason, gpuMb: place.gpuMb || 0, memoryMb: place.memoryMb }, models: models.map((model) => ({ ...model, scores: model.state === 'other' ? null : shortScores(model.name, model.parameters) })) });
 });
 
-// Stage 6B's scores for the models named, the table the Arena's master is given, and the plan checker's warnings.
+// Stage 6B's scores for the models named (the Models page), and the Arena master's table and the plan checker's
+// warnings, which come from the public boards of the model guide.
 export const getModelScores = asyncHandler(async (req, res) => {
     const models = [...new Set(req.body.models || [])];
-    const steps = (req.body.steps || []).map((step) => ({ id: step.id, model: step.model || '', acts: step.acts || 'worker', skills: step.skills || [], tools: step.tools || [], permissions: step.permissions || [] }));
+    const steps = (req.body.steps || []).map((step) => ({ id: step.id, model: step.model || '', acts: step.acts || 'worker', skills: step.skills || [], tools: step.tools || [], files: step.files || [], permissions: step.permissions || [] }));
     res.status(200).json({ success: true, scores: Object.fromEntries(models.map((name) => [name, shortScores(name)])), table: scoresTable(models), warnings: arenaScoreWarnings(steps, models) });
 });
 

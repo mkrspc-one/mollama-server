@@ -1,0 +1,13 @@
+{"name":"rubber_duck","steps":[
+{"make":"duck","shape":"organic","smooth":7,"detail":"high","blobs":[
+ {"shape":"ellipsoid","at":[0,0,24],"size":[34,24,24]},
+ {"shape":"sphere","at":[20,0,52],"size":[15]},
+ {"shape":"ellipsoid","at":[-30,0,34],"size":[14,8,9],"turn":[0,-25,0]},
+ {"shape":"ellipsoid","at":[-4,22,28],"size":[18,4,11],"turn":[0,0,-15]},
+ {"shape":"ellipsoid","at":[-4,-22,28],"size":[18,4,11],"turn":[0,0,15]},
+ {"shape":"sphere","at":[28,8,57],"size":[2.6],"carve":true},
+ {"shape":"sphere","at":[28,-8,57],"size":[2.6],"carve":true}]},
+{"make":"beak","shape":"organic","smooth":2,"detail":"medium","blobs":[
+ {"shape":"ellipsoid","at":[36,0,50],"size":[10,8,3.5]}]}
+],
+"materials":{"duck":{"preset":"rubber","color":"#f7cb15","roughness":0.5},"beak":{"preset":"rubber","color":"#f08a1c","roughness":0.5}}}

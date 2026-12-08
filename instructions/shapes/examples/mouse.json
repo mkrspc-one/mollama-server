@@ -1,0 +1,13 @@
+{"name":"mouse","steps":[
+{"make":"body","shape":"stations","axis":"y","sections":[
+ {"at":-55,"shape":"rounded","size":[30,8],"offset":[0,4]},
+ {"at":-35,"shape":"rounded","size":[50,20,8],"offset":[0,10]},
+ {"at":0,"shape":"rounded","size":[62,32,10],"offset":[0,16]},
+ {"at":30,"shape":"rounded","size":[58,26,10],"offset":[0,13]},
+ {"at":55,"shape":"rounded","size":[40,12,5],"offset":[0,6]}]},
+{"make":"gripL","shape":"box","size":[3,40,14],"at":[-30,-2,4]},
+{"do":"ribs","part":"gripL","face":"left","count":7,"depth":0.9,"width":1.4,"axis":"z"},
+{"do":"mirror","part":"gripL","plane":"yz","keep":true},
+{"make":"wheel","shape":"cylinder","radius":6,"height":5,"turn":[0,90,0],"at":[-2.5,-22,30]}
+],
+"materials":{"body":{"preset":"black plastic"},"gripL":{"preset":"rubber"},"wheel":{"preset":"rubber","color":"#3a3a3a"}}}

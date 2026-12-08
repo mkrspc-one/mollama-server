@@ -1,0 +1,11 @@
+{"name":"whistle","steps":[
+{"make":"barrel","shape":"tube","outer":8,"inner":6.2,"height":56},
+{"make":"window","shape":"box","size":[7,12,7],"at":[0,-4,24]},
+{"do":"cut","from":"barrel","with":["window"]},
+{"make":"ramp","shape":"box","size":[7,2.6,6],"at":[0,5.4,24]},
+{"do":"join","parts":["barrel","ramp"],"into":"barrel"},
+{"make":"ring","shape":"torus","major":8.6,"minor":1.6,"at":[0,0,46]},
+{"do":"join","parts":["barrel","ring"],"into":"whistle"},
+{"do":"seam","part":"whistle","at_z":10,"depth":0.5,"width":1.2}
+],
+"materials":{"whistle":{"preset":"brass"}}}

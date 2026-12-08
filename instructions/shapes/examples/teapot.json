@@ -1,0 +1,13 @@
+{"name":"teapot","steps":[
+{"make":"body","shape":"turned","smooth":true,"sharp":[1,6],
+ "outline":[[0,0],[34,0],[46,10],[55,32],[50,58],[34,72],[28,76],[0,76]]},
+{"do":"hollow","part":"body","wall":3,"open":["top"]},
+{"make":"spout","shape":"along","path":{"points":[[40,0,20],[70,0,34],[88,0,62],[96,0,76]],"smooth":true},"section":{"circle":[16]}},
+{"make":"handle","shape":"along","path":{"points":[[-38,0,64],[-80,0,64],[-90,0,38],[-46,0,18]],"smooth":true},"section":{"oval":[9,13]}},
+{"do":"blend","parts":["body","spout"],"radius":4,"into":"pot"},
+{"do":"blend","parts":["pot","handle"],"radius":3,"into":"pot"},
+{"make":"lid","shape":"turned","smooth":true,"sharp":[1],"outline":[[0,0],[30,0],[30,3],[20,10],[0,14]]},
+{"make":"knob","shape":"sphere","radius":6,"on":{"part":"lid","face":"top","offset":[0,0,-3]}},
+{"do":"join","parts":["lid","knob"],"into":"lid"}
+],
+"materials":{"pot":{"preset":"porcelain","color":"#f4f1ea"},"lid":{"preset":"porcelain","color":"#f4f1ea"}}}
