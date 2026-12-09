@@ -8963,11 +8963,17 @@ export const scorePicks = (picks, sources, hubScores = new Map()) => {
         const used = swe ? { source: 'SWE-bench Verified', row: swe } : aider ? { source: 'Aider polyglot', row: aider } : null;
         return { name: pick.ollama, hf: pick.hf, at, score: used ? Math.round(used.row.value * 10) / 10 : null, source: used?.source || null, date: used?.row.date || null };
     });
+    const cad = (picks.cad || []).map((pick, at) => {
+        const swe = boardResult(pick, sources.swebench);
+        const aider = swe ? null : boardResult(pick, sources.aider);
+        const used = swe ? { source: 'SWE-bench Verified', row: swe } : aider ? { source: 'Aider polyglot', row: aider } : null;
+        return { name: pick.ollama, hf: pick.hf, at, score: used ? Math.round(used.row.value * 10) / 10 : null, source: used?.source || null, date: used?.row.date || null };
+    });
     const reasoning = (picks.reasoning || []).map((pick, at) => {
         const value = hubScores.get(pick.hf);
         return { name: pick.ollama, hf: pick.hf, at, score: Number.isFinite(value) ? Math.round(value * 10) / 10 : null, source: Number.isFinite(value) ? 'Hugging Face, self-reported' : null, date: null };
     });
-    return { coding: order(coding), reasoning: order(reasoning) };
+    return { coding: order(coding), reasoning: order(reasoning), cad: cad.length ? order(cad) : order(coding) };
 };
 // Builds the guide from every source that answers; a source that fails is left out, never guessed.
 export const buildModelGuide = async () => {
@@ -9068,7 +9074,8 @@ export const modelGuide = () => {
 };
 // One model's public score for a kind of work, or null when no board lists it.
 export const guideScore = (name, kind) => {
-    const found = modelGuide()?.kinds?.[kind];
+    // CAD is scored by coding results until a board or Mollama's own test scores CAD itself.
+    const found = modelGuide()?.kinds?.[kind] || (kind === 'cad' ? modelGuide()?.kinds?.coding : null);
     if (!found) return null;
     const key = guideKey(name);
     if (found[key]) return found[key];
@@ -12699,8 +12706,9 @@ const SPECIALIST_RULES = {
 };
 export const SPECIALISTS = [
     { id: 'ask_coder', kind: 'coding', skill: 'mollama-coding-specialist', name: 'Coding specialist', description: 'Hands a coding task to your best coding model (by public benchmarks) and gives its code back to the chat.', ask: 'Hands a coding task to a model that writes code better than you: a function, a script, a fix or a review. Give the whole task and everything it needs (language, inputs, what it must return, any code it works with); it sees nothing else of this chat. Its answer comes back for you to check and use.' },
+    { id: 'ask_cad', kind: 'cad', skill: 'mollama-cad-specialist', with: ['cadsmith-make-model'], name: 'CAD specialist', description: 'Hands the design of a part or an assembly to your best CAD model: it plans the parts, sizes and joints and writes the CadSmith script, which the chat builds and checks.', ask: 'Hands the design of one object with exact sizes to a model that thinks like a mechanical engineer: it plans every part (size in mm, where it sits, how it joins or moves) and writes the whole build123d script, ending with PARTS. Give the object, its overall size and what it must do. Build the script it sends with cad_build.' },
     { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', hub: ['text-to-image'], runs: 'stabilityai/sd-turbo', name: 'Picture specialist', description: 'Makes a picture from a description on your own graphics card (SD-Turbo).', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
-    { id: 'make_3d', kind: '3d', engine: 'TripoSR', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: '3D model specialist', description: 'Makes a real-looking 3D model from a description on your own graphics card (TripoSR).', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
+    { id: 'make_3d', kind: '3d', engine: 'TripoSR', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: 'Picture-to-model specialist', description: 'Makes a real-looking 3D model from a picture of a description (TripoSR): a look-alike with colours, not exact sizes or separate parts.', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
     { id: 'ask_reasoner', kind: 'reasoning', skill: 'mollama-reasoning-specialist', name: 'Reasoning specialist', description: 'Hands a hard question to your best reasoning model (by public benchmarks) and gives its worked answer back to the chat.', ask: 'Hands a hard question to a model that reasons better than you: maths, logic, a plan with many conditions, a puzzle. Give the whole question with every number and condition; it sees nothing else of this chat. Its worked answer comes back for you to check and use.' }
 ];
 const SPECIALIST_SECONDS = 300;
@@ -12717,11 +12725,14 @@ export const specialistModel = (kind, installed, current) => {
 // page). They share SPECIALIST_SKILL_CHARS (with the pages each says to read first), about half of the specialist's 32k room; one that does not fit whole is
 // sent from its start, marked as cut.
 export const SPECIALIST_SKILL_CHARS = 60000;
-export const specialistSkills = (chat, named) => {
-    const on = skillsOf(chat).filter((skill) => skill.source !== 'mollama' && !OWN_FOLDERS.includes(skill.id));
+export const specialistSkills = (chat, named, always = []) => {
+    const kept = skillsOf(chat).filter((skill) => skill.source !== 'mollama' && !OWN_FOLDERS.includes(skill.id));
+    // A specialist's own skills (the CAD specialist's CadSmith) go with it whether or not the chat has them on.
+    const on = [...always.map((id) => SKILL_BY_ID.get(id)).filter((skill) => skill && !kept.some((one) => one.id === skill.id)), ...kept];
     const opened = openedNames(chat);
     const asked = new Set((Array.isArray(named) ? named : []).map((name) => String(name).trim().toLowerCase()).filter(Boolean));
-    const chosen = [...on.filter((skill) => opened.has(skill.name)), ...on.filter((skill) => !opened.has(skill.name) && (asked.has(skill.name.toLowerCase()) || asked.has(String(skill.id).toLowerCase())))];
+    const first = (skill) => always.includes(skill.id) || opened.has(skill.name);
+    const chosen = [...on.filter(first), ...on.filter((skill) => !first(skill) && (asked.has(skill.name.toLowerCase()) || asked.has(String(skill.id).toLowerCase())))];
     let left = SPECIALIST_SKILL_CHARS;
     const handed = [];
     for (const skill of chosen) {
@@ -12748,7 +12759,7 @@ const specialistTool = (specialist, model, device = null) => ({
     run: async (input, context = {}) => {
         const task = String(input?.task ?? '').trim();
         if (!task) return { content: 'Nothing was asked: give the whole task in task.', failed: 'failed' };
-        const handed = context.chat ? specialistSkills(context.chat, input?.skills) : [];
+        const handed = context.chat ? specialistSkills(context.chat, input?.skills, specialist.with || []) : [];
         const started = Date.now();
         const ask = async () => {
             const ollama = await getOllama();

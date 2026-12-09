@@ -717,7 +717,7 @@ const chatFields = {
     instructions: Joi.array().max(10).items(Joi.object(instruction)),
     skills: Joi.array().max(30).items(Joi.string().pattern(/^[a-z0-9-]{1,60}$/)).allow(null),
     tools: Joi.array().max(40).items(Joi.string().pattern(/^[a-z0-9_]{1,40}$/)).allow(null),
-    specialistModels: Joi.object().pattern(Joi.string().valid('ask_coder', 'ask_reasoner', 'make_picture', 'make_3d'), Joi.alternatives().try(Joi.string().trim().allow('').max(200), Joi.object({ model: Joi.string().trim().max(200).required(), device: Joi.objectId().allow(null) }))).allow(null),
+    specialistModels: Joi.object().pattern(Joi.string().valid('ask_coder', 'ask_reasoner', 'ask_cad', 'make_picture', 'make_3d'), Joi.alternatives().try(Joi.string().trim().allow('').max(200), Joi.object({ model: Joi.string().trim().max(200).required(), device: Joi.objectId().allow(null) }))).allow(null),
     webSearch: Joi.boolean(),
     skillsOnly: Joi.boolean(),
     bare: Joi.boolean(),
