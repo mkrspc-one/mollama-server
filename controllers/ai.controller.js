@@ -8884,7 +8884,9 @@ const specialistPicks = () => {
 };
 // 3D generators whose weights anyone can download.
 const OPEN_3D = /trellis|hunyuan ?3d|triposr|tripo ?sr|instantmesh|stable ?fast ?3d|sf3d|spar3d|step1x|lgm|crm/i;
-let guideFetch = (url) => fetch(url, { headers: { 'User-Agent': 'mollama-model-guide/1.0' }, signal: AbortSignal.timeout(60000) });
+const GUIDE_FETCH = (url) => fetch(url, { headers: { 'User-Agent': 'mollama-model-guide/1.0' }, signal: AbortSignal.timeout(60000) });
+let guideFetch = GUIDE_FETCH;
+export const setGuideFetch = (fn) => { guideFetch = fn || GUIDE_FETCH; };
 // One name for a model wherever it is listed: "Qwen2.5-Coder-7B-Instruct", "qwen2.5-coder:7b" and "Qwen/Qwen2.5-Coder-7B"
 // are all "qwen2.5 coder 7b".
 export const guideKey = (name) => String(name || '').toLowerCase()
@@ -9007,6 +9009,15 @@ export const buildModelGuide = async () => {
     const kinds = { coding: {}, reasoning: {}, vision: {}, models3d: {} };
     for (const kind of ['coding', 'reasoning']) {
         for (const one of scored[kind]) if (one.score !== null) kinds[kind][guideKey(one.name)] = { score: Math.round(one.score), sources: [{ source: one.source, value: one.score }], open: true };
+    }
+    // Every other model the coding boards list keeps its own result, so a model outside the picks has its number too.
+    for (const [source, label] of [['swebench', 'SWE-bench Verified'], ['aider', 'Aider polyglot']]) {
+        for (const row of sources[source] || []) {
+            for (const name of [row.name, row.also].filter(Boolean)) {
+                const key = guideKey(name);
+                if (key && !kinds.coding[key]) kinds.coding[key] = { score: Math.round(row.value), sources: [{ source: label, value: row.value }], open: Boolean(row.open) };
+            }
+        }
     }
     const ranked = (kind, source, rows) => {
         const keyed = new Map();
