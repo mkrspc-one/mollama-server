@@ -13,7 +13,7 @@ import { hasRight, RIGHTS, ROLES, RIGHT_ASSIGNMENT } from '../config/rights.js';
 import User, { Connection } from '../models/user.model.js';
 import { SERVICE, Device, Preference, ChatAsset, ModelGuide, Setting, PersonalModel, Download, Chat, Prompt, Guide, GUIDE_STEPS, MANAGER_GUIDE_STEPS, chatSchemas, labSchemas, ToolServer, Provider, Skill, Training, HubKey, Rental, FileSearch, IndexedFile, ArenaProject, ArenaRun, Lab } from '../models/ai.model.js';
 import {
-    OllamaError, mapOllamaError, UNREADABLE_CALL, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
+    OllamaError, mapOllamaError, UNREADABLE_CALL, parseParameters, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
     GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
     searchReady, searchWeb, readPage, deviceGateway,
     CLOUD_PROVIDERS, CLOUD_SERVICE, PROVIDER_HEALTH, createCloudClient, ollamaOnlineNames, runsOnline,
@@ -12682,8 +12682,8 @@ const SPECIALIST_RULES = {
 };
 export const SPECIALISTS = [
     { id: 'ask_coder', kind: 'coding', skill: 'mollama-coding-specialist', name: 'Coding specialist', description: 'Hands a coding task to your best coding model (by public benchmarks) and gives its code back to the chat.', ask: 'Hands a coding task to a model that writes code better than you: a function, a script, a fix or a review. Give the whole task and everything it needs (language, inputs, what it must return, any code it works with); it sees nothing else of this chat. Its answer comes back for you to check and use.' },
-    { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', name: 'Picture specialist', description: 'Makes a picture from a description on your own graphics card (SD-Turbo).', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
-    { id: 'make_3d', kind: '3d', engine: 'TripoSR', name: '3D model specialist', description: 'Makes a real-looking 3D model from a description on your own graphics card (TripoSR).', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
+    { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', hub: ['text-to-image'], runs: 'stabilityai/sd-turbo', name: 'Picture specialist', description: 'Makes a picture from a description on your own graphics card (SD-Turbo).', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
+    { id: 'make_3d', kind: '3d', engine: 'TripoSR', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: '3D model specialist', description: 'Makes a real-looking 3D model from a description on your own graphics card (TripoSR).', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
     { id: 'ask_reasoner', kind: 'reasoning', skill: 'mollama-reasoning-specialist', name: 'Reasoning specialist', description: 'Hands a hard question to your best reasoning model (by public benchmarks) and gives its worked answer back to the chat.', ask: 'Hands a hard question to a model that reasons better than you: maths, logic, a plan with many conditions, a puzzle. Give the whole question with every number and condition; it sees nothing else of this chat. Its worked answer comes back for you to check and use.' }
 ];
 const SPECIALIST_SECONDS = 300;
@@ -12776,8 +12776,93 @@ export const listSpecialistModels = asyncHandler(async (req, res) => {
     await loadLibrarySizes(choices.map((one) => one.name.split(':')[0])).catch(() => {});
     const sizeOf = async (name) => (await librarySizes(name.split(':')[0])).get(name.split(':')[1]) || null;
     const models = await Promise.all(choices.map(async (one) => ({ ...one, sizeMb: await sizeOf(one.name), on: computers.filter((computer) => holds(computer, one.name)).map((computer) => ({ id: computer.id, name: computer.name })) })));
-    res.status(200).json({ success: true, specialist: specialist.id, kind: specialist.kind, recommended: models[0]?.name || null, models, computers: computers.map((computer) => ({ id: computer.id, name: computer.name })) });
+    let all;
+    if (req.query.all) {
+        const catalogue = specialist.media ? [] : (await liveCatalogue({ all: true, limit: 400 }, null, { picks: false, downloadable: true }).catch(() => ({ all: [] }))).all;
+        all = specialist.media ? await mediaChoices(specialist, computers) : everyChoice(specialist.kind, [], computers, catalogue);
+    }
+    res.status(200).json({ success: true, specialist: specialist.id, kind: specialist.kind, recommended: models[0]?.name || null, models, all, computers: computers.map((computer) => ({ id: computer.id, name: computer.name })) });
 });
+// Any model may be a specialist: every size of every model Ollama's library offers to download, and every model already
+// on the person's computers, each with its public score for the job where a board lists it (never an estimate) and its
+// download size worked out from its parameters (about 0.6 bytes each at the usual 4 bits).
+export const everyChoice = (kind, library, computers = [], catalogue = []) => {
+    const seen = new Map();
+    const scoreOf = (names) => names.map((one) => guideScore(one, kind)).find(Boolean) || null;
+    const add = (name, billions, entry = {}, origin = 'ollama') => {
+        const key = String(name).toLowerCase();
+        if (seen.has(key)) return;
+        const scored = scoreOf([name, entry.name, entry.hub].filter(Boolean));
+        seen.set(key, {
+            name,
+            origin,
+            billions,
+            sizeMb: entry.sizeMb || (billions ? Math.round(billions * 0.6 * 1024) : null),
+            score: scored?.score ?? null,
+            source: scored?.sources?.[0]?.source || null,
+            thinks: (entry.capabilities || []).includes('thinking'),
+            tools: (entry.capabilities || []).includes('tools'),
+            vision: (entry.capabilities || []).includes('vision'),
+            downloads: entry.pulls || 0,
+            runs: true,
+            on: computers.filter((computer) => holds(computer, name)).map((computer) => ({ id: computer.id, name: computer.name }))
+        });
+    };
+    for (const model of library || []) {
+        if ((model.capabilities || []).includes('embedding')) continue;
+        for (const size of model.sizes || []) add(`${model.name}:${String(size).toLowerCase()}`, parseParameters(String(size).toLowerCase()), model);
+    }
+    for (const entry of catalogue || []) {
+        if (entry.cloudOnly || (entry.capabilities || []).includes('embedding')) continue;
+        add(entry.tag, entry.parameters || parseParameters(String(entry.tag).split(':')[1] || '') || null, entry, entry.source === 'huggingface' ? 'huggingface' : 'ollama');
+    }
+    for (const computer of computers) for (const name of computer.models) {
+        if ([...seen.values()].some((row) => row.on.some((one) => one.id === computer.id) && scoreKey(row.name) === scoreKey(name))) continue;
+        add(name, parseParameters(String(name).split(':')[1] || '') || null, {}, 'computer');
+    }
+    return [...seen.values()].sort(byScore);
+};
+const byScore = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.on.length - a.on.length) || (b.downloads || 0) - (a.downloads || 0) || (b.billions || 0) - (a.billions || 0);
+// Every model Hugging Face lists for a picture or 3D job (its own pipeline tags, most downloaded first, a few pages
+// deep, gated and private ones left out). Only the engine Mollama runs today (`runs`) can be used; the rest say so.
+const MEDIA_PAGES = 3;
+export const mediaChoices = async (specialist, computers = []) => {
+    const rows = new Map();
+    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=usedStorage';
+    const mine = String(specialist.runs || '').toLowerCase();
+    const row = (model) => {
+        const total = Number(model.safetensors?.total) || 0;
+        const scored = specialist.guide ? guideScore(model.id, specialist.guide) : null;
+        const runs = String(model.id).toLowerCase() === mine;
+        return {
+            name: model.id,
+            origin: 'huggingface',
+            billions: total ? Math.round(total / 1e8) / 10 : null,
+            sizeMb: total ? Math.round((total * 2) / MB) : Number(model.usedStorage) ? Math.round(Number(model.usedStorage) / MB) : null,
+            score: scored?.score ?? null,
+            source: scored?.sources?.[0]?.source || null,
+            downloads: Number(model.downloads) || 0,
+            task: model.pipeline_tag || null,
+            runs,
+            reason: runs ? null : 'Mollama cannot run this model yet.',
+            on: runs ? computers.filter((computer) => deviceGateway.canMake(computer.id)).map((computer) => ({ id: computer.id, name: computer.name })) : []
+        };
+    };
+    for (const tag of specialist.hub || []) {
+        let address = `https://huggingface.co/api/models?pipeline_tag=${tag}&sort=downloads&direction=-1&limit=100&${expand}`;
+        for (let read = 0; address && read < MEDIA_PAGES; read += 1) {
+            const page = await hubPage(address).catch((error) => {
+                logger.warn('[Hugging Face] The list could not be read', { reason: error.message });
+                return null;
+            });
+            if (!page) break;
+            for (const model of page.models) if (model?.id && !model.gated && !model.private && !rows.has(model.id.toLowerCase())) rows.set(model.id.toLowerCase(), row(model));
+            address = page.next;
+        }
+    }
+    if (specialist.runs && !rows.has(mine)) rows.set(mine, row({ id: specialist.runs }));
+    return [...rows.values()].sort(byScore);
+};
 // A picture or 3D specialist runs on one of the person's computers whose app makes them, the chat's own first.
 const MEDIA_SECONDS = 30 * 60;
 // Paid runs (Stage 8A, decided 2026-12-08): with none of the person's computers able to make it, a job runs on
