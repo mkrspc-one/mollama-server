@@ -9102,8 +9102,9 @@ const specialistScores = () => {
 export const mollamaScore = (name, kind) => {
     const found = Object.entries(specialistScores().kinds?.[kind] || {});
     const exact = found.find(([key]) => scoreKey(key) === scoreKey(name));
+    // Another upload of the same model (a copy or a quantised file) is scored as the one tested, and says so.
     const same = exact || found.find(([key]) => guideKey(key) && guideKey(key) === guideKey(name));
-    return same ? { name: same[0], ...same[1] } : null;
+    return same ? { name: same[0], exact: Boolean(exact), ...same[1] } : null;
 };
 
 export const requestNotes = (chat) => {
@@ -12841,16 +12842,20 @@ export const listSpecialistModels = asyncHandler(async (req, res) => {
     res.status(200).json({ success: true, specialist: specialist.id, kind: specialist.kind, recommended: models[0]?.name || null, models, all, computers: computers.map((computer) => ({ id: computer.id, name: computer.name })) });
 });
 // Any model may be a specialist: every size of every model Ollama's library offers to download, and every model already
-// on the person's computers, each with Mollama's own score for the job where Mollama tested it (never an estimate) and its
+// on the person's computers, each with Mollama's own score where Mollama tested it and its public score where a board
+// lists it (never an estimate), and its
 // download size worked out from its parameters (about 0.6 bytes each at the usual 4 bits).
 export const everyChoice = (kind, library, computers = [], catalogue = []) => {
     const seen = new Map();
     const scoreOf = (names) => names.map((one) => mollamaScore(one, kind)).find(Boolean) || null;
+    const boardOf = (names) => names.map((one) => guideScore(one, kind)).find(Boolean) || null;
     const add = (name, billions, entry = {}, origin = 'ollama') => {
         const key = String(name).toLowerCase();
         if (seen.has(key)) return;
         const own = scoreOf([name, entry.hub].filter(Boolean));
         const scored = own || (entry.base ? scoreOf([entry.base]) : null);
+        const listed = boardOf([name, entry.name, entry.hub].filter(Boolean));
+        const board = listed || (entry.base ? boardOf([entry.base]) : null);
         seen.set(key, {
             name,
             origin,
@@ -12859,7 +12864,8 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
             score: scored?.score ?? null,
             tested: scored?.run || null,
             note: scored?.note || null,
-            scoredAs: !own && scored ? entry.base : null,
+            scoredAs: scored && !(own && scored.exact) ? scored.name : null,
+            ...publicScore(board, listed ? null : entry.base),
             thinks: (entry.capabilities || []).includes('thinking'),
             tools: (entry.capabilities || []).includes('tools'),
             vision: (entry.capabilities || []).includes('vision'),
@@ -12888,10 +12894,19 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
     }
     return [...seen.values()].sort(byScore);
 };
-const byScore = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.on.length - a.on.length) || (b.downloads || 0) - (a.downloads || 0) || (b.billions || 0) - (a.billions || 0);
+// A model's public score for the job, beside Mollama's own (kept both on the owner's word, 2026-12-09): Mollama has
+// tested few models, and the public boards rank many more.
+const publicScore = (board, as) => ({ publicScore: board?.score ?? null, publicSource: board?.sources?.[0]?.source || null, publicAs: board && as ? as : null });
+const byScore = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.publicScore ?? -1) - (a.publicScore ?? -1) || (b.on.length - a.on.length) || (b.downloads || 0) - (a.downloads || 0) || (b.billions || 0) - (a.billions || 0);
 // Every model Hugging Face lists for a picture or 3D job (its own pipeline tags, most downloaded first, a few pages
 // deep, gated and private ones left out). Only the engine Mollama runs today (`runs`) can be used; the rest say so.
 const MEDIA_PAGES = 3;
+// The names 3D Arena lists Hugging Face's image-to-3D models under.
+export const ARENA3D_NAMES = {
+    'microsoft/trellis-image-large': 'TRELLIS', 'microsoft/trellis.2-4b': 'TRELLIS.2-4B', 'tencent/hunyuan3d-2': 'Hunyuan3D-2', 'tencent/hunyuan3d-2.1': 'Hunyuan3D-2.1',
+    'tencentarc/instantmesh': 'InstantMesh', 'facebook/sam-3d-objects': 'SAM-3D-Objects-3DGS', 'stabilityai/stable-fast-3d': 'SF3D', 'stabilityai/stable-point-aware-3d': 'SPAR3D',
+    'stabilityai/triposr': 'TripoSR', 'ashawkey/lgm': 'LGM', 'wuvin/unique3d': 'Unique3D', 'hwjiang/real3d': 'Real3D', '3dtopia/3dtopia-xl': '3DTopia-XL'
+};
 export const mediaChoices = async (specialist, computers = []) => {
     const rows = new Map();
     const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=baseModels';
@@ -12901,6 +12916,9 @@ export const mediaChoices = async (specialist, computers = []) => {
         const base = model.baseModels?.relation === 'quantized' ? model.baseModels.models?.[0]?.id : null;
         const own = mollamaScore(model.id, specialist.kind);
         const scored = own || (base ? mollamaScore(base, specialist.kind) : null);
+        const arena = ARENA3D_NAMES[String(model.id).toLowerCase()];
+        const listed = specialist.guide ? guideScore(model.id, specialist.guide) || (arena ? guideScore(arena, specialist.guide) : null) : null;
+        const board = listed || (specialist.guide && base ? guideScore(base, specialist.guide) : null);
         const runs = String(model.id).toLowerCase() === mine;
         return {
             name: model.id,
@@ -12910,7 +12928,8 @@ export const mediaChoices = async (specialist, computers = []) => {
             score: scored?.score ?? null,
             tested: scored?.run || null,
             note: scored?.note || null,
-            scoredAs: !own && scored ? base : null,
+            scoredAs: scored && !(own && scored.exact) ? scored.name : null,
+            ...publicScore(board, listed ? null : base),
             downloads: Number(model.downloads) || 0,
             task: model.pipeline_tag || null,
             runs,
