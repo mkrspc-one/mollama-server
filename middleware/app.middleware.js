@@ -332,7 +332,8 @@ const matchRoute = (path, pattern) => {
  * @param {Function} next - Next middleware function
  */
 const validateRoute = (req, res, next) => {
-    const path = req.originalUrl;
+    // A query string is not part of the route: /a/:id/b?x=1 is the route /a/:id/b.
+    const path = String(req.originalUrl || '').split('?')[0];
 
     // Skip validation for health checks and root paths
     if (path === '/health' || path === '/api/v1/health' || path === '/') {
