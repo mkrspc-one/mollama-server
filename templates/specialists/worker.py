@@ -66,6 +66,11 @@ if job['kind'] == '3d':
     with torch.no_grad():
         mesh = model.extract_mesh(model([Image.fromarray((arr * 255.0).astype(np.uint8))], device='cuda'), True, resolution=256)[0]
     height = float(job.get('height') or 100)
+    # TripoSR makes its mesh with Z up and the picture's front along X; turn it as its own viewer does, so it stands
+    # upright with Y up and its front facing the viewer, as glTF expects.
+    import trimesh
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
     size = mesh.bounds[1] - mesh.bounds[0]
     mesh.apply_scale(height / size[1])
     mid = (mesh.bounds[0] + mesh.bounds[1]) / 2
