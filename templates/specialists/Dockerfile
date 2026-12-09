@@ -6,7 +6,7 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 HF_HOME=/app/hf U2NET_HOME=/app/u2net
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir runpod diffusers==0.23.1 transformers==4.35.0 accelerate==0.31.0 huggingface-hub==0.17.3 \
-    omegaconf==2.3.0 einops==0.7.0 trimesh==5.2.2 rembg==2.0.90 onnxruntime-gpu==1.32.0 PyMCubes==0.1.6 Pillow
+    omegaconf==2.3.0 einops==0.7.0 trimesh==5.2.2 rembg==2.0.90 onnxruntime-gpu==1.32.0 PyMCubes==0.1.6 xatlas==0.0.9 fast-simplification==0.1.11 scipy Pillow
 # TripoSR at the commit the desktop app pins, with its marching cubes swapped for PyMCubes.
 RUN curl -sL https://github.com/VAST-AI-Research/TripoSR/archive/107cefdc244c39106fa830359024f6a2f1c78871.tar.gz -o /tmp/t.tgz \
     && echo "bcb414550dcfcb9f5ea6a7b9c12f2bbff889f5b4a564a493178393360d9034ec  /tmp/t.tgz" | sha256sum -c - \

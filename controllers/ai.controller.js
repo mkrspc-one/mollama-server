@@ -12695,19 +12695,41 @@ export const specialistModel = (kind, installed, current) => {
     return best && (mine === null || best.score > mine) ? best : null;
 };
 // A specialist's model runs on the computer that has it: the chat's own, or another of the person's computers.
+// The chat's skills go with a coding or reasoning job, so the specialist works by the same guidance: those the chat's
+// model opened, then those it names, only skills on in the chat and never Mollama's own (the specialist has its own
+// page). They share SPECIALIST_SKILL_CHARS, about a third of the specialist's room; one that does not fit whole is
+// sent from its start, marked as cut.
+export const SPECIALIST_SKILL_CHARS = 20000;
+export const specialistSkills = (chat, named) => {
+    const on = skillsOf(chat).filter((skill) => skill.source !== 'mollama' && !OWN_FOLDERS.includes(skill.id));
+    const opened = openedNames(chat);
+    const asked = new Set((Array.isArray(named) ? named : []).map((name) => String(name).trim().toLowerCase()).filter(Boolean));
+    const chosen = [...on.filter((skill) => opened.has(skill.name)), ...on.filter((skill) => !opened.has(skill.name) && (asked.has(skill.name.toLowerCase()) || asked.has(String(skill.id).toLowerCase())))];
+    let left = SPECIALIST_SKILL_CHARS;
+    const handed = [];
+    for (const skill of chosen) {
+        if (left < 2000) break;
+        const page = `SKILL: ${skill.name}\n${skill.text}`;
+        const text = page.length <= left ? page : `${page.slice(0, left - 60)}\n[The rest of this skill was left out for room.]`;
+        handed.push({ name: skill.name, text });
+        left -= text.length;
+    }
+    return handed;
+};
 const specialistTool = (specialist, model, device = null) => ({
     fn: specialist.id,
     label: specialist.name,
     changes: false,
-    definition: { type: 'function', function: { name: specialist.id, description: `${specialist.ask} It is ${model.name}.`, parameters: { type: 'object', properties: { task: { type: 'string', description: 'The whole task or question, with everything it needs' } }, required: ['task'] } } },
-    run: async (input) => {
+    definition: { type: 'function', function: { name: specialist.id, description: `${specialist.ask} It is ${model.name}. The skills you opened in this chat go with the task, so it works by the same guidance; name others of this chat's skills in skills to send those too.`, parameters: { type: 'object', properties: { task: { type: 'string', description: 'The whole task or question, with everything it needs' }, skills: { type: 'array', items: { type: 'string' }, description: 'Names of more of this chat\'s skills it should work by (optional)' } }, required: ['task'] } } },
+    run: async (input, context = {}) => {
         const task = String(input?.task ?? '').trim();
         if (!task) return { content: 'Nothing was asked: give the whole task in task.', failed: 'failed' };
+        const handed = context.chat ? specialistSkills(context.chat, input?.skills) : [];
         const started = Date.now();
         const ask = async () => {
             const ollama = await getOllama();
             return Promise.race([
-                ollama.chat({ model: model.name, messages: [{ role: 'system', content: SKILL_BY_ID.get(specialist.skill)?.text || SPECIALIST_RULES[specialist.kind] }, { role: 'user', content: clip(task, 20000) }], stream: false, options: { num_ctx: 16384 } }),
+                ollama.chat({ model: model.name, messages: [{ role: 'system', content: [SKILL_BY_ID.get(specialist.skill)?.text || SPECIALIST_RULES[specialist.kind], ...handed.map((one) => one.text)].join('\n\n') }, { role: 'user', content: clip(task, 20000) }], stream: false, options: { num_ctx: 16384 } }),
                 new Promise((resolve, reject) => { setTimeout(() => reject(new Error('it took more than five minutes')), SPECIALIST_SECONDS * 1000).unref?.(); })
             ]);
         };
@@ -12715,7 +12737,8 @@ const specialistTool = (specialist, model, device = null) => ({
             const answer = device ? await deviceScope.run(targetOf(device), ask) : await ask();
             const text = String(answer?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
             if (!text) return { content: `${model.name} gave no answer. Do the task yourself.`, failed: 'failed' };
-            return { content: `${model.name} (the ${specialist.name.toLowerCase()}) answered in ${Math.round((Date.now() - started) / 1000)} s:\n\n${clip(text, 12000)}\n\nCheck it, then use it in your reply in your own words; do not mention the specialist unless asked.` };
+            const by = handed.length ? `, working by ${handed.map((one) => one.name).join(', ')},` : '';
+            return { content: `${model.name} (the ${specialist.name.toLowerCase()})${by} answered in ${Math.round((Date.now() - started) / 1000)} s:\n\n${clip(text, 12000)}\n\nCheck it, then use it in your reply in your own words; do not mention the specialist unless asked.` };
         } catch (error) {
             return { content: `The ${specialist.name.toLowerCase()} could not answer: ${clip(error?.message || 'it failed', 200)}. Do the task yourself.`, failed: 'failed' };
         }
@@ -12789,7 +12812,7 @@ const mediaTool = (specialist, chat, computer) => ({
     label: specialist.name,
     changes: computer.paid === true,
     ...(computer.paid ? { asks: async () => `make this on Mollama's graphics cards: about ${money(serverlessCents(SERVERLESS_RULES.typicalSeconds))} from your credit, charged by the seconds it takes. Your own computer with an NVIDIA card makes it free once the Mollama app is on it.` } : {}),
-    definition: { type: 'function', function: { name: specialist.id, description: `${specialist.ask} ${computer.paid ? 'It runs on Mollama\'s graphics cards and costs the person credit, so they are asked first.' : `It runs on ${computer.name}; the first time it sets itself up there, which takes several minutes.`}`, parameters: { type: 'object', properties: { description: { type: 'string', description: 'What to make' }, ...(specialist.kind === '3d' ? { height_mm: { type: 'number', description: 'Its height in millimetres' } } : {}) }, required: ['description'] } } },
+    definition: { type: 'function', function: { name: specialist.id, description: `${specialist.ask} It reads only your description, never a skill: when a skill you opened covers the object (CadSmith, Anatomy, Hairline), put its real parts, proportions and materials into the description. ${computer.paid ? 'It runs on Mollama\'s graphics cards and costs the person credit, so they are asked first.' : `It runs on ${computer.name}; the first time it sets itself up there, which takes several minutes.`}`, parameters: { type: 'object', properties: { description: { type: 'string', description: 'What to make' }, ...(specialist.kind === '3d' ? { height_mm: { type: 'number', description: 'Its height in millimetres' } } : {}) }, required: ['description'] } } },
     run: async (input, context) => {
         const description = String(input?.description ?? '').trim();
         if (!description) return { content: 'Nothing was made: describe what to make in description.', failed: 'failed' };
