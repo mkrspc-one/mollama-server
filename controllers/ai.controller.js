@@ -9083,6 +9083,28 @@ export const guideScore = (name, kind) => {
     const bare = key.replace(/ \d+(?:\.\d+)?b$/, '');
     return bare !== key && found[bare] ? found[bare] : null;
 };
+// Mollama's own score for a specialist model (Stage 8A, 2026-12-09, on the owner's word: the tables show only what
+// Mollama measured, never a public board's number). specialist-scores.json is written by hand after each bench; a model
+// it does not list has not been tested and has no score.
+export const SPECIALIST_SCORES_FILE = path.join(import.meta.dirname, '..', 'instructions', 'specialist-scores.json');
+let ownScores = null;
+export const setSpecialistScores = (value) => { ownScores = value; };
+const specialistScores = () => {
+    if (!ownScores) {
+        try {
+            ownScores = JSON.parse(fs.readFileSync(SPECIALIST_SCORES_FILE, 'utf8'));
+        } catch {
+            ownScores = { kinds: {} };
+        }
+    }
+    return ownScores;
+};
+export const mollamaScore = (name, kind) => {
+    const found = Object.entries(specialistScores().kinds?.[kind] || {});
+    const exact = found.find(([key]) => scoreKey(key) === scoreKey(name));
+    const same = exact || found.find(([key]) => guideKey(key) && guideKey(key) === guideKey(name));
+    return same ? { name: same[0], ...same[1] } : null;
+};
 
 export const requestNotes = (chat) => {
     const asked = requestOf(chat);
@@ -12819,15 +12841,15 @@ export const listSpecialistModels = asyncHandler(async (req, res) => {
     res.status(200).json({ success: true, specialist: specialist.id, kind: specialist.kind, recommended: models[0]?.name || null, models, all, computers: computers.map((computer) => ({ id: computer.id, name: computer.name })) });
 });
 // Any model may be a specialist: every size of every model Ollama's library offers to download, and every model already
-// on the person's computers, each with its public score for the job where a board lists it (never an estimate) and its
+// on the person's computers, each with Mollama's own score for the job where Mollama tested it (never an estimate) and its
 // download size worked out from its parameters (about 0.6 bytes each at the usual 4 bits).
 export const everyChoice = (kind, library, computers = [], catalogue = []) => {
     const seen = new Map();
-    const scoreOf = (names) => names.map((one) => guideScore(one, kind)).find(Boolean) || null;
+    const scoreOf = (names) => names.map((one) => mollamaScore(one, kind)).find(Boolean) || null;
     const add = (name, billions, entry = {}, origin = 'ollama') => {
         const key = String(name).toLowerCase();
         if (seen.has(key)) return;
-        const own = scoreOf([name, entry.name, entry.hub].filter(Boolean));
+        const own = scoreOf([name, entry.hub].filter(Boolean));
         const scored = own || (entry.base ? scoreOf([entry.base]) : null);
         seen.set(key, {
             name,
@@ -12835,7 +12857,8 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
             billions,
             sizeMb: entry.sizeMb || (billions ? Math.round(billions * 0.6 * 1024) : null),
             score: scored?.score ?? null,
-            source: scored?.sources?.[0]?.source || null,
+            tested: scored?.run || null,
+            note: scored?.note || null,
             scoredAs: !own && scored ? entry.base : null,
             thinks: (entry.capabilities || []).includes('thinking'),
             tools: (entry.capabilities || []).includes('tools'),
@@ -12857,18 +12880,18 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
         if ([...seen.values()].some((row) => row.on.some((one) => one.id === computer.id) && scoreKey(row.name) === scoreKey(name))) continue;
         add(name, parseParameters(String(name).split(':')[1] || '') || null, {}, 'computer');
     }
+    // Every model Mollama tested for this job is listed, whether or not the catalogue read it this time.
+    for (const name of Object.keys(specialistScores().kinds?.[kind] || {})) {
+        if ([...seen.values()].some((row) => mollamaScore(row.name, kind)?.name === name)) continue;
+        const billions = Number(String(name).toLowerCase().match(/[:\-_](\d+(?:\.\d+)?)b(?![a-z])/)?.[1]) || null;
+        add(name, billions, {}, name.startsWith('hf.co/') ? 'huggingface' : 'ollama');
+    }
     return [...seen.values()].sort(byScore);
 };
 const byScore = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.on.length - a.on.length) || (b.downloads || 0) - (a.downloads || 0) || (b.billions || 0) - (a.billions || 0);
 // Every model Hugging Face lists for a picture or 3D job (its own pipeline tags, most downloaded first, a few pages
 // deep, gated and private ones left out). Only the engine Mollama runs today (`runs`) can be used; the rest say so.
 const MEDIA_PAGES = 3;
-// The names 3D Arena lists Hugging Face's image-to-3D models under.
-export const ARENA3D_NAMES = {
-    'microsoft/trellis-image-large': 'TRELLIS', 'microsoft/trellis.2-4b': 'TRELLIS.2-4B', 'tencent/hunyuan3d-2': 'Hunyuan3D-2', 'tencent/hunyuan3d-2.1': 'Hunyuan3D-2.1',
-    'tencentarc/instantmesh': 'InstantMesh', 'facebook/sam-3d-objects': 'SAM-3D-Objects-3DGS', 'stabilityai/stable-fast-3d': 'SF3D', 'stabilityai/stable-point-aware-3d': 'SPAR3D',
-    'stabilityai/triposr': 'TripoSR', 'ashawkey/lgm': 'LGM', 'wuvin/unique3d': 'Unique3D', 'hwjiang/real3d': 'Real3D', '3dtopia/3dtopia-xl': '3DTopia-XL'
-};
 export const mediaChoices = async (specialist, computers = []) => {
     const rows = new Map();
     const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=baseModels';
@@ -12876,9 +12899,8 @@ export const mediaChoices = async (specialist, computers = []) => {
     const row = (model) => {
         const total = Number(model.safetensors?.total) || 0;
         const base = model.baseModels?.relation === 'quantized' ? model.baseModels.models?.[0]?.id : null;
-        const arena = ARENA3D_NAMES[String(model.id).toLowerCase()];
-        const own = specialist.guide ? guideScore(model.id, specialist.guide) || (arena ? guideScore(arena, specialist.guide) : null) : null;
-        const scored = own || (specialist.guide && base ? guideScore(base, specialist.guide) : null);
+        const own = mollamaScore(model.id, specialist.kind);
+        const scored = own || (base ? mollamaScore(base, specialist.kind) : null);
         const runs = String(model.id).toLowerCase() === mine;
         return {
             name: model.id,
@@ -12886,7 +12908,8 @@ export const mediaChoices = async (specialist, computers = []) => {
             billions: total ? Math.round(total / 1e8) / 10 : null,
             sizeMb: total ? Math.round((total * 2) / MB) : Number(model.usedStorage) ? Math.round(Number(model.usedStorage) / MB) : null,
             score: scored?.score ?? null,
-            source: scored?.sources?.[0]?.source || null,
+            tested: scored?.run || null,
+            note: scored?.note || null,
             scoredAs: !own && scored ? base : null,
             downloads: Number(model.downloads) || 0,
             task: model.pipeline_tag || null,
@@ -12908,6 +12931,7 @@ export const mediaChoices = async (specialist, computers = []) => {
         }
     }
     if (specialist.runs && !rows.has(mine)) rows.set(mine, row({ id: specialist.runs }));
+    for (const name of Object.keys(specialistScores().kinds?.[specialist.kind] || {})) if (!rows.has(name.toLowerCase())) rows.set(name.toLowerCase(), row({ id: name }));
     return [...rows.values()].sort(byScore);
 };
 // A picture or 3D specialist runs on one of the person's computers whose app makes them, the chat's own first.
