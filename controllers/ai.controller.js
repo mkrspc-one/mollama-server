@@ -125,7 +125,9 @@ export const hubEntry = (model) => {
         likes: Number(model.likes) || 0,
         updated: model.lastModified ? new Date(model.lastModified).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : null,
         sizes: [],
-        cloudOnly: false
+        cloudOnly: false,
+        // A quantised copy is the same model: it carries its original's name, so it can be scored as the original.
+        base: model.baseModels?.relation === 'quantized' ? model.baseModels.models?.[0]?.id || null : null
     };
 };
 // One model's family across both places: its name without its size, maker, format or tuning words (qwen3.8:27b and
@@ -277,7 +279,7 @@ const mergeSources = (library, hub) => {
 };
 const hubCatalogue = async (words, want) => {
     const search = new URLSearchParams({ ...(words ? { search: words } : {}), filter: 'gguf', sort: 'downloads', direction: '-1', limit: String(HUB_PAGE) });
-    let address = `https://huggingface.co/api/models?${search}&expand[]=gguf&expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag`;
+    let address = `https://huggingface.co/api/models?${search}&expand[]=gguf&expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=baseModels`;
     const entries = [];
     for (let read = 0; address && entries.length < want && read < 10; read += 1) {
         const { models, next } = await hubPage(address);
@@ -8860,6 +8862,7 @@ export const GUIDE_SOURCES = {
     swebench: 'https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json',
     aider: 'https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml',
     openvlm: 'http://opencompass.openxlab.space/assets/OpenVLM.json',
+    arena3d: 'https://3d-arena-3d-arena.hf.space/api/leaderboard?vote_type=render',
     rapidata: 'https://datasets-server.huggingface.co/rows?dataset=Rapidata%2Fimage-to-3d-single-object-human-feedback-benchmark&config=default&split=train',
     hub: 'https://huggingface.co/api/models/'
 };
@@ -8972,11 +8975,12 @@ export const buildModelGuide = async () => {
         return as === 'text' ? reply.text() : reply.json();
     };
     const sources = {};
-    const settle = async (name, work) => { try { sources[name] = await work(); } catch (error) { logger.warn('[Guide] A source failed', { source: name, error: clip(error?.message || '', 120) }); } };
+    const settle = async (name, work) => { try { sources[name] = await work(); } catch (error) { sources[name] = []; logger.warn('[Guide] A source failed', { source: name, error: clip(error?.message || '', 120) }); } };
     await Promise.all([
         settle('swebench', async () => readSweBench(await read(GUIDE_SOURCES.swebench))),
         settle('aider', async () => readAider(await read(GUIDE_SOURCES.aider, 'text'))),
         settle('openvlm', async () => readVision(await read(GUIDE_SOURCES.openvlm))),
+        settle('arena3d', async () => (await read(GUIDE_SOURCES.arena3d) || []).filter((row) => row.name && Number.isFinite(Number(row.score))).map((row) => ({ name: row.name, value: Number(row.score), link: row.open_source ? 'https://huggingface.co/' : '' }))),
         settle('rapidata', async () => {
             const first = await read(`${GUIDE_SOURCES.rapidata}&offset=0&length=100`);
             const total = Number(first?.num_rows_total) || 0;
@@ -9015,6 +9019,8 @@ export const buildModelGuide = async () => {
     };
     ranked('vision', 'openvlm', sources.openvlm);
     ranked('models3d', 'rapidata', sources.rapidata);
+    // 3D Arena's live votes (Elo), the larger and newer board, take a model's place where both list it.
+    ranked('models3d', '3D Arena', sources.arena3d);
     return { at: new Date(), sources: Object.fromEntries(Object.entries(sources).map(([name, rows]) => [name, rows.length])), kinds, picks: scored };
 };
 let guideHeld = null;
@@ -9024,7 +9030,7 @@ export const setModelGuide = (guide) => { guideHeld = guide ? { ...guide, at: gu
 // a test sets one.
 export const modelGuide = () => {
     // A guide from before the specialists' picks (2026-12-08) is built again at once.
-    const old = (guide) => !guide || !guide.picks || Date.now() - new Date(guide.at).getTime() > GUIDE_WEEK;
+    const old = (guide) => !guide || !guide.picks || !('arena3d' in (guide.sources || {})) || Date.now() - new Date(guide.at).getTime() > GUIDE_WEEK;
     const stale = old(guideHeld);
     if (stale && !guideBuilding && process.env.NODE_ENV !== 'test') {
         guideBuilding = (async () => {
@@ -9035,7 +9041,7 @@ export const modelGuide = () => {
                 }
                 if (old(guideHeld)) {
                     const built = await buildModelGuide();
-                    if (Object.keys(built.sources).length > 0) {
+                    if (Object.values(built.sources).some((count) => count > 0)) {
                         guideHeld = built;
                         await ModelGuide.updateOne({ service: SERVICE }, { $set: built }, { upsert: true });
                     }
@@ -12799,7 +12805,8 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
     const add = (name, billions, entry = {}, origin = 'ollama') => {
         const key = String(name).toLowerCase();
         if (seen.has(key)) return;
-        const scored = scoreOf([name, entry.name, entry.hub].filter(Boolean));
+        const own = scoreOf([name, entry.name, entry.hub].filter(Boolean));
+        const scored = own || (entry.base ? scoreOf([entry.base]) : null);
         seen.set(key, {
             name,
             origin,
@@ -12807,6 +12814,7 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
             sizeMb: entry.sizeMb || (billions ? Math.round(billions * 0.6 * 1024) : null),
             score: scored?.score ?? null,
             source: scored?.sources?.[0]?.source || null,
+            scoredAs: !own && scored ? entry.base : null,
             thinks: (entry.capabilities || []).includes('thinking'),
             tools: (entry.capabilities || []).includes('tools'),
             vision: (entry.capabilities || []).includes('vision'),
@@ -12833,13 +12841,22 @@ const byScore = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.on.length - a.
 // Every model Hugging Face lists for a picture or 3D job (its own pipeline tags, most downloaded first, a few pages
 // deep, gated and private ones left out). Only the engine Mollama runs today (`runs`) can be used; the rest say so.
 const MEDIA_PAGES = 3;
+// The names 3D Arena lists Hugging Face's image-to-3D models under.
+export const ARENA3D_NAMES = {
+    'microsoft/trellis-image-large': 'TRELLIS', 'microsoft/trellis.2-4b': 'TRELLIS.2-4B', 'tencent/hunyuan3d-2': 'Hunyuan3D-2', 'tencent/hunyuan3d-2.1': 'Hunyuan3D-2.1',
+    'tencentarc/instantmesh': 'InstantMesh', 'facebook/sam-3d-objects': 'SAM-3D-Objects-3DGS', 'stabilityai/stable-fast-3d': 'SF3D', 'stabilityai/stable-point-aware-3d': 'SPAR3D',
+    'stabilityai/triposr': 'TripoSR', 'ashawkey/lgm': 'LGM', 'wuvin/unique3d': 'Unique3D', 'hwjiang/real3d': 'Real3D', '3dtopia/3dtopia-xl': '3DTopia-XL'
+};
 export const mediaChoices = async (specialist, computers = []) => {
     const rows = new Map();
-    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors';
+    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=baseModels';
     const mine = String(specialist.runs || '').toLowerCase();
     const row = (model) => {
         const total = Number(model.safetensors?.total) || 0;
-        const scored = specialist.guide ? guideScore(model.id, specialist.guide) : null;
+        const base = model.baseModels?.relation === 'quantized' ? model.baseModels.models?.[0]?.id : null;
+        const arena = ARENA3D_NAMES[String(model.id).toLowerCase()];
+        const own = specialist.guide ? guideScore(model.id, specialist.guide) || (arena ? guideScore(arena, specialist.guide) : null) : null;
+        const scored = own || (specialist.guide && base ? guideScore(base, specialist.guide) : null);
         const runs = String(model.id).toLowerCase() === mine;
         return {
             name: model.id,
@@ -12848,6 +12865,7 @@ export const mediaChoices = async (specialist, computers = []) => {
             sizeMb: total ? Math.round((total * 2) / MB) : Number(model.usedStorage) ? Math.round(Number(model.usedStorage) / MB) : null,
             score: scored?.score ?? null,
             source: scored?.sources?.[0]?.source || null,
+            scoredAs: !own && scored ? base : null,
             downloads: Number(model.downloads) || 0,
             task: model.pipeline_tag || null,
             runs,
