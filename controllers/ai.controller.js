@@ -12697,9 +12697,9 @@ export const specialistModel = (kind, installed, current) => {
 // A specialist's model runs on the computer that has it: the chat's own, or another of the person's computers.
 // The chat's skills go with a coding or reasoning job, so the specialist works by the same guidance: those the chat's
 // model opened, then those it names, only skills on in the chat and never Mollama's own (the specialist has its own
-// page). They share SPECIALIST_SKILL_CHARS, about a third of the specialist's room; one that does not fit whole is
+// page). They share SPECIALIST_SKILL_CHARS (with the pages each says to read first), about half of the specialist's 32k room; one that does not fit whole is
 // sent from its start, marked as cut.
-export const SPECIALIST_SKILL_CHARS = 20000;
+export const SPECIALIST_SKILL_CHARS = 60000;
 export const specialistSkills = (chat, named) => {
     const on = skillsOf(chat).filter((skill) => skill.source !== 'mollama' && !OWN_FOLDERS.includes(skill.id));
     const opened = openedNames(chat);
@@ -12709,7 +12709,14 @@ export const specialistSkills = (chat, named) => {
     const handed = [];
     for (const skill of chosen) {
         if (left < 2000) break;
-        const page = `SKILL: ${skill.name}\n${skill.text}`;
+        // The reference pages the skill says to read before building go with it, since a specialist cannot open files.
+        const pages = (FIRST_PAGES[skill.id] || []).map(({ file, until }) => {
+            const whole = skillFileText(skill, file);
+            if (!whole) return null;
+            const end = until ? whole.indexOf(until) : -1;
+            return `FILE ${file}:\n${(end > 0 ? whole.slice(0, end) : whole).trim()}`;
+        }).filter(Boolean);
+        const page = [`SKILL: ${skill.name}\n${skill.text}`, ...pages].join('\n\n');
         const text = page.length <= left ? page : `${page.slice(0, left - 60)}\n[The rest of this skill was left out for room.]`;
         handed.push({ name: skill.name, text });
         left -= text.length;
@@ -12729,7 +12736,7 @@ const specialistTool = (specialist, model, device = null) => ({
         const ask = async () => {
             const ollama = await getOllama();
             return Promise.race([
-                ollama.chat({ model: model.name, messages: [{ role: 'system', content: [SKILL_BY_ID.get(specialist.skill)?.text || SPECIALIST_RULES[specialist.kind], ...handed.map((one) => one.text)].join('\n\n') }, { role: 'user', content: clip(task, 20000) }], stream: false, options: { num_ctx: 16384 } }),
+                ollama.chat({ model: model.name, messages: [{ role: 'system', content: [SKILL_BY_ID.get(specialist.skill)?.text || SPECIALIST_RULES[specialist.kind], ...handed.map((one) => one.text)].join('\n\n') }, { role: 'user', content: clip(task, 20000) }], stream: false, options: { num_ctx: 32768 } }),
                 new Promise((resolve, reject) => { setTimeout(() => reject(new Error('it took more than five minutes')), SPECIALIST_SECONDS * 1000).unref?.(); })
             ]);
         };
@@ -12828,7 +12835,7 @@ const byScore = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.on.length - a.
 const MEDIA_PAGES = 3;
 export const mediaChoices = async (specialist, computers = []) => {
     const rows = new Map();
-    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=usedStorage';
+    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors';
     const mine = String(specialist.runs || '').toLowerCase();
     const row = (model) => {
         const total = Number(model.safetensors?.total) || 0;
