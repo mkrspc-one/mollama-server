@@ -1,16 +1,49 @@
-import gc, json, os, sys, time
+import gc, json, os, subprocess, sys, time
 import numpy as np
 import torch
 from PIL import Image
 job = json.load(open('job.json', encoding='utf8'))
 sys.path.insert(0, os.environ['TRIPOSR'])
 started = time.time()
-from diffusers import AutoPipelineForText2Image
-pipe = AutoPipelineForText2Image.from_pretrained('stabilityai/sd-turbo', torch_dtype=torch.float16, variant='fp16').to('cuda')
+from diffusers import AutoPipelineForText2Image, DiffusionPipeline
+# Any diffusers picture model runs here: the ones Mollama tested use their makers' recommended size, steps and guidance;
+# any other uses the defaults its pipeline sets itself.
+SETTINGS = {
+    'stabilityai/sd-turbo': {'size': 512, 'steps': 4, 'guidance': 0.0},
+    'stabilityai/sdxl-turbo': {'size': 512, 'steps': 4, 'guidance': 0.0},
+    'stabilityai/stable-diffusion-xl-base-1.0': {'size': 1024, 'steps': 30, 'guidance': 6.0},
+    'playgroundai/playground-v2.5-1024px-aesthetic': {'size': 1024, 'steps': 30, 'guidance': 3.0},
+    'PixArt-alpha/PixArt-Sigma-XL-2-1024-MS': {'size': 1024, 'steps': 20, 'guidance': 4.5},
+    'Alpha-VLLM/Lumina-Image-2.0': {'size': 1024, 'steps': 30, 'guidance': 4.0},
+}
+name = job.get('picture') or 'stabilityai/sd-turbo'
+dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() and name not in ('stabilityai/sd-turbo', 'stabilityai/sdxl-turbo') else torch.float16
+def load(name):
+    for maker in (AutoPipelineForText2Image, DiffusionPipeline):
+        for variant in ('fp16', None):
+            try:
+                return maker.from_pretrained(name, torch_dtype=dtype, **({'variant': variant} if variant else {}))
+            except Exception as error:
+                last = error
+    raise last
+pipe = load(name)
+try:
+    pipe.to('cuda')
+except torch.cuda.OutOfMemoryError:
+    # A model larger than the card is run part by part, slower.
+    gc.collect(); torch.cuda.empty_cache()
+    pipe.enable_model_cpu_offload()
 prompt = job['prompt']
 if job['kind'] == '3d':
     prompt += ', one single object alone with nothing else in the picture, the whole object in view and centred, three-quarter view, studio product photo, plain white background, soft even light'
-image = pipe(prompt=prompt, negative_prompt='other objects, props, clutter, text, cropped, reflection', num_inference_steps=4, guidance_scale=0.0, height=512, width=512).images[0]
+set_for = SETTINGS.get(name, {})
+args = {'prompt': prompt}
+if set_for:
+    args.update(num_inference_steps=set_for['steps'], guidance_scale=set_for['guidance'], height=set_for['size'], width=set_for['size'])
+try:
+    image = pipe(negative_prompt='other objects, props, clutter, text, cropped, reflection', **args).images[0]
+except TypeError:
+    image = pipe(**args).images[0]
 image.save('out.png')
 del pipe
 gc.collect()
@@ -52,32 +85,51 @@ def textured(mesh, size=1024):
         filled |= grow
     material = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.fromarray(np.clip(image, 0, 255).astype(np.uint8)), metallicFactor=0.0, roughnessFactor=0.85)
     return trimesh.Trimesh(spots, faces, visual=trimesh.visual.TextureVisuals(uv=uvs, material=material), process=False)
-result = {'picture': 'out.png', 'seconds': 0}
+result = {'picture': 'out.png', 'seconds': 0, 'pictureModel': name}
 if job['kind'] == '3d':
-    import rembg
-    from tsr.system import TSR
-    from tsr.utils import remove_background, resize_foreground
-    model = TSR.from_pretrained('stabilityai/TripoSR', config_name='config.yaml', weight_name='model.ckpt')
-    model.renderer.set_chunk_size(8192)
-    model.to('cuda')
-    cut = resize_foreground(remove_background(image, rembg.new_session()), 0.85)
-    arr = np.array(cut).astype(np.float32) / 255.0
-    arr = arr[:, :, :3] * arr[:, :, 3:4] + (1 - arr[:, :, 3:4]) * 0.5
-    with torch.no_grad():
-        mesh = model.extract_mesh(model([Image.fromarray((arr * 255.0).astype(np.uint8))], device='cuda'), True, resolution=256)[0]
-    height = float(job.get('height') or 100)
-    # TripoSR makes its mesh with Z up and the picture's front along X; turn it so it stands
-    # upright with Y up and its front facing the viewer, as glTF expects.
     import trimesh
-    mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
-    mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [0, 1, 0]))
+    height = float(job.get('height') or 100)
+    engine = job.get('engine') or 'triposr'
+    if engine == 'trellis':
+        # TRELLIS lives in an environment of its own (its libraries clash with the pictures'); only Mollama's serverless
+        # image has it. Its GLB is Y up and textured already; it is sized and stood on the ground like TripoSR's.
+        if not os.environ.get('TRELLIS_PYTHON'):
+            print('MEDIA ' + json.dumps({'error': 'TRELLIS is not set up here.'}), flush=True)
+            sys.exit(0)
+        run = subprocess.run([os.environ['TRELLIS_PYTHON'], os.environ['TRELLIS_RUN'], 'out.png', 'trellis.glb'], capture_output=True, text=True)
+        if run.returncode != 0 or not os.path.exists('trellis.glb'):
+            print('MEDIA ' + json.dumps({'error': 'TRELLIS failed: ' + (run.stderr or run.stdout)[-300:]}), flush=True)
+            sys.exit(0)
+        scene = trimesh.load('trellis.glb', force='scene')
+        low, high = scene.bounds
+        scene.apply_scale(height / (high[1] - low[1]))
+        low, high = scene.bounds
+        scene.apply_translation([-(low[0] + high[0]) / 2, -low[1], -(low[2] + high[2]) / 2])
+        scene.export('out.glb')
+        mesh = scene.dump(concatenate=True)
+    else:
+        import rembg
+        from tsr.system import TSR
+        from tsr.utils import remove_background, resize_foreground
+        model = TSR.from_pretrained('stabilityai/TripoSR', config_name='config.yaml', weight_name='model.ckpt')
+        model.renderer.set_chunk_size(8192)
+        model.to('cuda')
+        cut = resize_foreground(remove_background(image, rembg.new_session()), 0.85)
+        arr = np.array(cut).astype(np.float32) / 255.0
+        arr = arr[:, :, :3] * arr[:, :, 3:4] + (1 - arr[:, :, 3:4]) * 0.5
+        with torch.no_grad():
+            mesh = model.extract_mesh(model([Image.fromarray((arr * 255.0).astype(np.uint8))], device='cuda'), True, resolution=256)[0]
+        # TripoSR makes its mesh with Z up and the picture's front along X; turn it so it stands
+        # upright with Y up and its front facing the viewer, as glTF expects.
+        mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
+        mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [0, 1, 0]))
+        size = mesh.bounds[1] - mesh.bounds[0]
+        mesh.apply_scale(height / size[1])
+        mid = (mesh.bounds[0] + mesh.bounds[1]) / 2
+        mesh.apply_translation([-mid[0], -mesh.bounds[0][1], -mid[2]])
+        textured(mesh).export('out.glb')
     size = mesh.bounds[1] - mesh.bounds[0]
-    mesh.apply_scale(height / size[1])
-    mid = (mesh.bounds[0] + mesh.bounds[1]) / 2
-    mesh.apply_translation([-mid[0], -mesh.bounds[0][1], -mid[2]])
-    textured(mesh).export('out.glb')
-    size = mesh.bounds[1] - mesh.bounds[0]
-    result.update({'model': 'out.glb', 'size': [round(float(x), 1) for x in size], 'watertight': bool(mesh.is_watertight), 'faces': int(len(mesh.faces))})
+    result.update({'model': 'out.glb', 'engine': engine, 'size': [round(float(x), 1) for x in size], 'watertight': bool(mesh.is_watertight), 'faces': int(len(mesh.faces))})
 result['seconds'] = round(time.time() - started, 1)
 result['peakGb'] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
 print('MEDIA ' + json.dumps(result), flush=True)

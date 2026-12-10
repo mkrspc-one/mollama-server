@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,17 +21,22 @@ def handler(event):
         return {'error': 'No description was given.'}
     with tempfile.TemporaryDirectory() as work:
         with open(os.path.join(work, 'job.json'), 'w', encoding='utf8') as file:
-            json.dump({'kind': kind, 'prompt': prompt, 'height': float(job.get('height') or 100)}, file)
+            picture = str(job.get('picture') or '')
+            engine = job.get('engine') if job.get('engine') in ('triposr', 'trellis') else 'triposr'
+            json.dump({'kind': kind, 'prompt': prompt, 'height': float(job.get('height') or 100), 'engine': engine,
+                       **({'picture': picture} if re.fullmatch(r'[\w.-]+/[\w.-]+', picture) else {})}, file)
         run = subprocess.run([sys.executable, os.path.join(HERE, 'worker.py')], cwd=work, capture_output=True, text=True,
                              env={**os.environ, 'TRIPOSR': os.path.join(HERE, 'triposr')})
         line = next((one for one in reversed(run.stdout.splitlines()) if one.startswith('MEDIA ')), None)
         if run.returncode != 0 or not line:
             return {'error': (run.stderr or run.stdout or 'it stopped')[-300:]}
         result = json.loads(line[6:])
+        if result.get('error'):
+            return {'error': result['error']}
         files = [{'name': 'picture.png', 'data': base64.b64encode(open(os.path.join(work, 'out.png'), 'rb').read()).decode()}]
         if result.get('model'):
             files.append({'name': 'model.glb', 'data': base64.b64encode(open(os.path.join(work, 'out.glb'), 'rb').read()).decode()})
-        return {'files': files, 'size': result.get('size'), 'watertight': result.get('watertight'), 'faces': result.get('faces'), 'seconds': result.get('seconds'), 'peakGb': result.get('peakGb')}
+        return {'files': files, 'size': result.get('size'), 'watertight': result.get('watertight'), 'faces': result.get('faces'), 'seconds': result.get('seconds'), 'peakGb': result.get('peakGb'), 'pictureModel': result.get('pictureModel'), 'engine': result.get('engine')}
 
 
 if __name__ == '__main__':

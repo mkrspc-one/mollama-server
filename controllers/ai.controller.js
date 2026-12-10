@@ -12730,8 +12730,8 @@ const SPECIALIST_RULES = {
 export const SPECIALISTS = [
     { id: 'ask_coder', kind: 'coding', skill: 'mollama-coding-specialist', name: 'Coding specialist', description: 'Hands a coding task to your best coding model (by public benchmarks) and gives its code back to the chat.', ask: 'Hands a coding task to a model that writes code better than you: a function, a script, a fix or a review. Give the whole task and everything it needs (language, inputs, what it must return, any code it works with); it sees nothing else of this chat. Its answer comes back for you to check and use.' },
     { id: 'ask_cad', kind: 'cad', skill: 'mollama-cad-specialist', with: ['cadsmith-make-model'], name: 'CAD specialist', description: 'Hands the design of a part or an assembly to your best CAD model: it plans the parts, sizes and joints and writes the CadSmith script, which the chat builds and checks.', ask: 'Hands the design of one object with exact sizes to a model that thinks like a mechanical engineer: it plans every part (size in mm, where it sits, how it joins or moves) and writes the whole build123d script, ending with PARTS. Give the object, its overall size and what it must do. Build the script it sends with cad_build.' },
-    { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', hub: ['text-to-image'], runs: 'stabilityai/sd-turbo', name: 'Picture specialist', description: 'Makes a picture from a description on your own graphics card (SD-Turbo).', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
-    { id: 'make_3d', kind: '3d', engine: 'TripoSR', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: 'Picture-to-model specialist', description: 'Makes a real-looking 3D model from a picture of a description (TripoSR): a look-alike with colours, not exact sizes or separate parts.', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
+    { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', hub: ['text-to-image'], runs: 'stabilityai/sd-turbo', name: 'Picture specialist', description: 'Makes a picture from a description with the picture model chosen in the chat (SD-Turbo unless another is chosen), on your own graphics card or Mollama\'s.', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
+    { id: 'make_3d', kind: '3d', engine: 'TripoSR', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: 'Picture-to-model specialist', description: 'Makes a real-looking 3D model from a picture of a description (TripoSR, or TRELLIS when chosen): a look-alike with colours, not exact sizes or separate parts.', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
     { id: 'ask_reasoner', kind: 'reasoning', skill: 'mollama-reasoning-specialist', name: 'Reasoning specialist', description: 'Hands a hard question to your best reasoning model (by public benchmarks) and gives its worked answer back to the chat.', ask: 'Hands a hard question to a model that reasons better than you: maths, logic, a plan with many conditions, a puzzle. Give the whole question with every number and condition; it sees nothing else of this chat. Its worked answer comes back for you to check and use.' }
 ];
 const SPECIALIST_SECONDS = 300;
@@ -12907,10 +12907,19 @@ export const ARENA3D_NAMES = {
     'tencentarc/instantmesh': 'InstantMesh', 'facebook/sam-3d-objects': 'SAM-3D-Objects-3DGS', 'stabilityai/stable-fast-3d': 'SF3D', 'stabilityai/stable-point-aware-3d': 'SPAR3D',
     'stabilityai/triposr': 'TripoSR', 'ashawkey/lgm': 'LGM', 'wuvin/unique3d': 'Unique3D', 'hwjiang/real3d': 'Real3D', '3dtopia/3dtopia-xl': '3DTopia-XL'
 };
+// The 3D engines Mollama runs (2026-12-09): TRELLIS only on Mollama's own graphics cards (its libraries are built for
+// Linux), TripoSR on a person's computer too. Any upload of an engine's model counts as that engine.
+export const MEDIA_ENGINES = { trellis: { ids: ['microsoft/TRELLIS-image-large'], name: 'TRELLIS', serverless: true }, triposr: { ids: ['stabilityai/TripoSR'], name: 'TripoSR' } };
+export const engineOf = (name) => {
+    if (!name) return null;
+    const key = guideKey(name);
+    return Object.keys(MEDIA_ENGINES).find((engine) => MEDIA_ENGINES[engine].ids.some((id) => scoreKey(id) === scoreKey(name) || guideKey(id) === key)) || null;
+};
+// Any diffusers picture model runs (worker.py loads it by its name); a file in another form (GGUF, a single checkpoint) does not.
+const runsPicture = (model) => model.library_name === 'diffusers' || /(^|\/)sd-turbo$/i.test(String(model.id));
 export const mediaChoices = async (specialist, computers = []) => {
     const rows = new Map();
-    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=baseModels';
-    const mine = String(specialist.runs || '').toLowerCase();
+    const expand = 'expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=pipeline_tag&expand[]=gated&expand[]=private&expand[]=safetensors&expand[]=baseModels&expand[]=library_name';
     const row = (model) => {
         const total = Number(model.safetensors?.total) || 0;
         const base = model.baseModels?.relation === 'quantized' ? model.baseModels.models?.[0]?.id : null;
@@ -12919,7 +12928,8 @@ export const mediaChoices = async (specialist, computers = []) => {
         const arena = ARENA3D_NAMES[String(model.id).toLowerCase()];
         const listed = specialist.guide ? guideScore(model.id, specialist.guide) || (arena ? guideScore(arena, specialist.guide) : null) : null;
         const board = listed || (specialist.guide && base ? guideScore(base, specialist.guide) : null);
-        const runs = String(model.id).toLowerCase() === mine;
+        const engine = specialist.kind === '3d' ? engineOf(model.id) || (base ? engineOf(base) : null) : null;
+        const runs = specialist.kind === '3d' ? Boolean(engine) : runsPicture(model);
         return {
             name: model.id,
             origin: 'huggingface',
@@ -12934,7 +12944,8 @@ export const mediaChoices = async (specialist, computers = []) => {
             task: model.pipeline_tag || null,
             runs,
             reason: runs ? null : 'Mollama cannot run this model yet.',
-            on: runs ? computers.filter((computer) => deviceGateway.canMake(computer.id)).map((computer) => ({ id: computer.id, name: computer.name })) : []
+            engine,
+            on: runs && !MEDIA_ENGINES[engine]?.serverless ? computers.filter((computer) => deviceGateway.canMake(computer.id)).map((computer) => ({ id: computer.id, name: computer.name })) : []
         };
     };
     for (const tag of specialist.hub || []) {
@@ -12949,7 +12960,7 @@ export const mediaChoices = async (specialist, computers = []) => {
             address = page.next;
         }
     }
-    if (specialist.runs && !rows.has(mine)) rows.set(mine, row({ id: specialist.runs }));
+    if (specialist.runs && !rows.has(specialist.runs.toLowerCase())) rows.set(specialist.runs.toLowerCase(), row({ id: specialist.runs, library_name: 'diffusers' }));
     for (const name of Object.keys(specialistScores().kinds?.[specialist.kind] || {})) if (!rows.has(name.toLowerCase())) rows.set(name.toLowerCase(), row({ id: name }));
     return [...rows.values()].sort(byScore);
 };
@@ -12992,7 +13003,11 @@ const mediaTool = (specialist, chat, computer) => ({
         const description = String(input?.description ?? '').trim();
         if (!description) return { content: 'Nothing was made: describe what to make in description.', failed: 'failed' };
         let made;
-        const job = { kind: specialist.kind, prompt: clip(description, 1000), height: Number(input?.height_mm) || 100 };
+        // The model the person chose in the chat's table: a picture model by its name, a 3D model by its engine; the
+        // picture a 3D model is made from comes from the picture specialist's choice.
+        const chosen = (id) => pickOf((chat.specialistModels || {})[id])?.model || null;
+        const engine = specialist.kind === '3d' ? engineOf(chosen('make_3d')) || 'triposr' : null;
+        const job = { kind: specialist.kind, prompt: clip(description, 1000), height: Number(input?.height_mm) || 100, ...(chosen('make_picture') ? { picture: chosen('make_picture') } : {}), ...(engine ? { engine } : {}) };
         try {
             if (!computer.paid && computer.device) {
                 // The models on that computer's card are put aside first, the chat's own too: a picture or 3D model
@@ -13019,7 +13034,7 @@ const mediaTool = (specialist, chat, computer) => ({
         const model = named.find((file) => file.path.endsWith('.glb'));
         const keep = async (file, kind) => ChatAsset.create({ chat: chat._id ?? chat.id, owner: context.userId, name: file.path, kind, data: file.buffer });
         let shows = null;
-        const by = `${specialist.kind === '3d' ? 'TripoSR' : 'SD-Turbo'} on ${computer.name}`;
+        const by = `${specialist.kind === '3d' ? MEDIA_ENGINES[engine].name : String(made.pictureModel || job.picture || 'stabilityai/sd-turbo').split('/').pop()} on ${computer.name}`;
         if (model && model.buffer.length <= MAX_ASSET_BYTES) {
             const asset = await keep(model, 'glb');
             shows = asset.id;
@@ -13044,9 +13059,15 @@ const specialistsForChat = async (chat, chosen) => {
         const local = localEnabled() ? await getLocalDevice() : null;
         const own = [...(local ? [local] : []), ...await ownDevices(chat.owner)].filter((device) => isOnline(device) && !device.paused && deviceGateway.canMake(String(device._id || device.id)));
         const first = own.find((device) => String(device._id || device.id) === String(chat.device)) || own[0];
-        if (first) for (const one of mediaWanted) mediaTools.push(mediaTool(one, chat, { id: String(first._id || first.id), name: first.name, device: first }));
-        else if (serverlessReady() && (await balanceOf(chat.owner).catch(() => ({ balance: 0 }))).balance >= serverlessCents(SERVERLESS_RULES.typicalSeconds)) {
-            for (const one of mediaWanted) mediaTools.push(mediaTool(one, chat, { id: null, name: 'Mollama\'s graphics cards', paid: true }));
+        const paid = serverlessReady() && (await balanceOf(chat.owner).catch(() => ({ balance: 0 }))).balance >= serverlessCents(SERVERLESS_RULES.typicalSeconds);
+        for (const one of mediaWanted) {
+            // An engine only Mollama's graphics cards have (TRELLIS), or a picture model other than SD-Turbo (the
+            // desktop app's kit holds only SD-Turbo's libraries), always runs there.
+            const chosenPicture = pickOf((chat.specialistModels || {}).make_picture)?.model;
+            const onlyOurs = (one.kind === '3d' && MEDIA_ENGINES[engineOf(pickOf((chat.specialistModels || {})[one.id])?.model)]?.serverless)
+                || (chosenPicture && !/(^|\/)sd-turbo$/i.test(chosenPicture));
+            if (first && !onlyOurs) mediaTools.push(mediaTool(one, chat, { id: String(first._id || first.id), name: first.name, device: first }));
+            else if (paid) mediaTools.push(mediaTool(one, chat, { id: null, name: 'Mollama\'s graphics cards', paid: true }));
         }
     }
     // A strong model is never handed a specialist it would do worse than itself: a strong coder (high on the coding
