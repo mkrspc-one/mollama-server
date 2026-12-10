@@ -10,9 +10,11 @@ ENV PYTHONUNBUFFERED=1 HF_HOME=/app/hf U2NET_HOME=/app/u2net TORCH_HOME=/app/tor
     SPCONV_ALGO=native ATTN_BACKEND=xformers
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git build-essential libgl1 libglib2.0-0 libegl1 libusb-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
-# TRELLIS (MIT) at a fixed commit, set up by its own script; xformers moved BlockDiagonalMask, so its three uses follow it.
+# TRELLIS (MIT) at a fixed commit, set up by its own script, told the platform is CUDA (the script asks the card, and a
+# builder has none, so it would skip every compiled part); xformers moved BlockDiagonalMask, so its three uses follow it.
 RUN git clone --recurse-submodules https://github.com/microsoft/TRELLIS /app/TRELLIS && cd /app/TRELLIS \
     && git checkout 193e0502b5cb3eb5997ec457d5340e95d09b158e && git submodule update --init --recursive \
+    && sed -i 's/^PLATFORM=.*/PLATFORM=cuda/' setup.sh \
     && bash -c ". ./setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --kaolin --nvdiffrast" \
     && sed -i 's/xops.fmha.BlockDiagonalMask/xops.fmha.attn_bias.BlockDiagonalMask/' trellis/modules/sparse/attention/*.py \
     && rm -rf /tmp/extensions /root/.cache
