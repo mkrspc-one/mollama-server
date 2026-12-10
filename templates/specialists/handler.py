@@ -36,7 +36,9 @@ def handler(event):
         files = [{'name': 'picture.png', 'data': base64.b64encode(open(os.path.join(work, 'out.png'), 'rb').read()).decode()}]
         if result.get('model'):
             files.append({'name': 'model.glb', 'data': base64.b64encode(open(os.path.join(work, 'out.glb'), 'rb').read()).decode()})
-        return {'files': files, 'size': result.get('size'), 'watertight': result.get('watertight'), 'faces': result.get('faces'), 'seconds': result.get('seconds'), 'peakGb': result.get('peakGb'), 'pictureModel': result.get('pictureModel'), 'engine': result.get('engine')}
+        if result.get('print') and os.path.exists(os.path.join(work, 'out.stl')):
+            files.append({'name': 'model.stl', 'data': base64.b64encode(open(os.path.join(work, 'out.stl'), 'rb').read()).decode()})
+        return {'files': files, 'size': result.get('size'), 'watertight': result.get('watertight'), 'faces': result.get('faces'), 'seconds': result.get('seconds'), 'peakGb': result.get('peakGb'), 'pictureModel': result.get('pictureModel'), 'engine': result.get('engine'), 'printWatertight': result.get('printWatertight')}
 
 
 if __name__ == '__main__':

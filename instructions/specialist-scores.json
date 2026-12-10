@@ -1,33 +1,105 @@
 {
-  "about": "Mollama's own scores for specialist models, 0 to 100, from Mollama's tests only. A model not listed has not been tested. Add a run's results here after each bench; the files each run made are kept in D:\\projects\\model-trial\\specialist-assets.",
+  "about": "Mollama's own scores for specialist models, 0 to 100, from Mollama's tests only. A model not listed has not been tested. Add a run's results here after each bench; the files each run made are kept in D:\\projects\\model-trial\\specialist-assets. memoryGb is the peak graphics memory the bench measured while the model ran (pictures at 1024 px; 3D on the 2026-12-09 serverless and pod runs).",
   "runs": {
     "2026-12-09": "Rented RTX 4090. 3D: five SD-Turbo pictures (sailboat, duck, chair, mug, robot) made into models, each judged on shape, colour, standing upright and stray pieces. CAD: a desk lamp, a swivel caster and a gearbox, 4 tries each with errors, missing parts and clashes sent back; a passed task scores 100, otherwise its best try scores 60 x the share of the needed parts it made / (1 + clashes / 4), and the model's score is the average of the three. Code: four tries at a Hairline figure with the kit's pages. Pictures: ten prompts across styles (photo, watercolour, ink, flat vector, clay, pixel art, a product on white, words on a sign, a portrait, anime), seed 42, each model at its own recommended size and steps; scored by looking at every picture for match to the prompt and style, sharpness and spelling, beside CLIP's prompt match (pictures/scores.json). Not scored: FLUX.1-schnell (now needs a Hugging Face sign-in to download) and Sana 1600M (its pictures came out as noise in this setup, likely a library mismatch, so untested rather than bad)."
   },
   "kinds": {
     "3d": {
-      "microsoft/TRELLIS-image-large": { "score": 85, "run": "2026-12-09", "note": "Right shape and real colours on all five, about 20 s each, 10 GB of the card. Keeps a patch of the picture's ground under the duck and the mug; the robot lay on its back." },
-      "VAST-AI/TripoSG": { "score": 60, "run": "2026-12-09", "note": "Clean, detailed shapes, but no colour at all." },
-      "stabilityai/TripoSR": { "score": 35, "run": "2026-12-09", "note": "Flat, blobby shapes with blurred colour; thin parts such as sails and chair legs are lost." }
+      "microsoft/TRELLIS-image-large": {
+        "score": 85,
+        "run": "2026-12-09",
+        "note": "Right shape and real colours on all five, about 20 s each, 10 GB of the card. Keeps a patch of the picture's ground under the duck and the mug; the robot lay on its back.",
+        "memoryGb": 10
+      },
+      "VAST-AI/TripoSG": {
+        "score": 60,
+        "run": "2026-12-09",
+        "note": "Clean, detailed shapes, but no colour at all."
+      },
+      "stabilityai/TripoSR": {
+        "score": 35,
+        "run": "2026-12-09",
+        "note": "Flat, blobby shapes with blurred colour; thin parts such as sails and chair legs are lost.",
+        "memoryGb": 3.0
+      }
     },
     "cad": {
-      "gpt-oss:20b": { "score": 22, "run": "2026-12-09", "note": "Passed nothing. Closest of all: the caster came to 8 parts with 2 clashes; the lamp kept leaving out the pin and clevis; the gearbox never ended with its parts." },
-      "hf.co/mradermacher/berkelium-qwen3-32b-cadquery-v1-merged-GGUF:Q4_K_M": { "score": 14, "run": "2026-12-09", "note": "Passed nothing. Trained on CadQuery parts: wrote single parts, left most of each assembly out." },
-      "hf.co/yuvit-batra/qwen2.5-coder-7b-cadquery-gguf:Q4_K_M": { "score": 9, "run": "2026-12-09", "note": "Passed nothing. Calls CadQuery does not have and broken syntax." },
-      "qwen3-coder:30b": { "score": 8, "run": "2026-12-09", "note": "Passed nothing. Named the right parts but placed them through each other (up to 18 clashes)." },
-      "hf.co/Add1ct1ve/aiden-build123d-32b-gguf:Q4_K_M": { "score": 0, "run": "2026-12-09", "note": "Passed nothing. Repeated the same error on every try and never ended with its parts." },
-      "qwen3:32b": { "score": 0, "run": "2026-12-09", "note": "Passed nothing. Called build123d functions that do not exist." }
+      "gpt-oss:20b": {
+        "score": 22,
+        "run": "2026-12-09",
+        "note": "Passed nothing. Closest of all: the caster came to 8 parts with 2 clashes; the lamp kept leaving out the pin and clevis; the gearbox never ended with its parts."
+      },
+      "hf.co/mradermacher/berkelium-qwen3-32b-cadquery-v1-merged-GGUF:Q4_K_M": {
+        "score": 14,
+        "run": "2026-12-09",
+        "note": "Passed nothing. Trained on CadQuery parts: wrote single parts, left most of each assembly out."
+      },
+      "hf.co/yuvit-batra/qwen2.5-coder-7b-cadquery-gguf:Q4_K_M": {
+        "score": 9,
+        "run": "2026-12-09",
+        "note": "Passed nothing. Calls CadQuery does not have and broken syntax."
+      },
+      "qwen3-coder:30b": {
+        "score": 8,
+        "run": "2026-12-09",
+        "note": "Passed nothing. Named the right parts but placed them through each other (up to 18 clashes)."
+      },
+      "hf.co/Add1ct1ve/aiden-build123d-32b-gguf:Q4_K_M": {
+        "score": 0,
+        "run": "2026-12-09",
+        "note": "Passed nothing. Repeated the same error on every try and never ended with its parts."
+      },
+      "qwen3:32b": {
+        "score": 0,
+        "run": "2026-12-09",
+        "note": "Passed nothing. Called build123d functions that do not exist."
+      }
     },
     "coding": {
-      "qwen3-coder:30b": { "score": 0, "run": "2026-12-09", "note": "No working Hairline figure in four tries, with the kit's pages: repeated the same faults." }
+      "qwen3-coder:30b": {
+        "score": 0,
+        "run": "2026-12-09",
+        "note": "No working Hairline figure in four tries, with the kit's pages: repeated the same faults."
+      }
     },
     "reasoning": {},
     "picture": {
-      "Alpha-VLLM/Lumina-Image-2.0": { "score": 86, "run": "2026-12-09", "note": "Closest to every style asked (true flat vector, true pixel art, a lamp on plain white) and the only one to nearly spell a sign right. 1024 px, about 13 s a picture, 12 GB." },
-      "playgroundai/playground-v2.5-1024px-aesthetic": { "score": 80, "run": "2026-12-09", "note": "The most striking photos and portraits, rich light. Cannot spell. 1024 px, about 4 s, 10 GB." },
-      "PixArt-alpha/PixArt-Sigma-XL-2-1024-MS": { "score": 78, "run": "2026-12-09", "note": "The sharpest pictures, good styles. Cannot spell. 1024 px, about 2.5 s, 13 GB." },
-      "stabilityai/stable-diffusion-xl-base-1.0": { "score": 74, "run": "2026-12-09", "note": "Good all round, spelt half a sign. 1024 px, about 4 s, 10 GB." },
-      "stabilityai/sdxl-turbo": { "score": 62, "run": "2026-12-09", "note": "Good pictures in a tenth of a second, but 512 px, so soft when shown large." },
-      "stabilityai/sd-turbo": { "score": 50, "run": "2026-12-09", "note": "512 px and soft; weaker styles, garbled text. Fast (0.1 s) and small (3 GB)." }
+      "Alpha-VLLM/Lumina-Image-2.0": {
+        "score": 86,
+        "run": "2026-12-09",
+        "note": "Closest to every style asked (true flat vector, true pixel art, a lamp on plain white) and the only one to nearly spell a sign right. 1024 px, about 13 s a picture, 12 GB.",
+        "memoryGb": 12.3
+      },
+      "playgroundai/playground-v2.5-1024px-aesthetic": {
+        "score": 80,
+        "run": "2026-12-09",
+        "note": "The most striking photos and portraits, rich light. Cannot spell. 1024 px, about 4 s, 10 GB.",
+        "memoryGb": 10.5
+      },
+      "PixArt-alpha/PixArt-Sigma-XL-2-1024-MS": {
+        "score": 78,
+        "run": "2026-12-09",
+        "note": "The sharpest pictures, good styles. Cannot spell. 1024 px, about 2.5 s, 13 GB.",
+        "memoryGb": 12.7
+      },
+      "stabilityai/stable-diffusion-xl-base-1.0": {
+        "score": 74,
+        "run": "2026-12-09",
+        "note": "Good all round, spelt half a sign. 1024 px, about 4 s, 10 GB.",
+        "memoryGb": 10.5
+      },
+      "stabilityai/sdxl-turbo": {
+        "score": 62,
+        "run": "2026-12-09",
+        "note": "Good pictures in a tenth of a second, but 512 px, so soft when shown large.",
+        "memoryGb": 7.7
+      },
+      "stabilityai/sd-turbo": {
+        "score": 50,
+        "run": "2026-12-09",
+        "note": "512 px and soft; weaker styles, garbled text. Fast (0.1 s) and small (3 GB).",
+        "memoryGb": 3.0
+      }
     }
   }
 }

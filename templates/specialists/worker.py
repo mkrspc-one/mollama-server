@@ -35,19 +35,41 @@ except torch.cuda.OutOfMemoryError:
     pipe.enable_model_cpu_offload()
 prompt = job['prompt']
 if job['kind'] == '3d':
-    prompt += ', one single object alone with nothing else in the picture, the whole object in view and centred, three-quarter view, studio product photo, plain white background, soft even light'
+    prompt += ', one single object alone with nothing else in the picture, the whole object in view and centred, three-quarter view, studio product photo, plain white background, flat even light from every side, no shadows, no shine, its true colours'
+# The light is the viewer's (Model3D lights the scene): the picture is lit flat so as little of its light as possible is
+# baked into the model's colours, and there is no floor or shadow for the 3D step to take for part of the object.
 set_for = SETTINGS.get(name, {})
 args = {'prompt': prompt}
 if set_for:
     args.update(num_inference_steps=set_for['steps'], guidance_scale=set_for['guidance'], height=set_for['size'], width=set_for['size'])
 try:
-    image = pipe(negative_prompt='other objects, props, clutter, text, cropped, reflection', **args).images[0]
+    image = pipe(negative_prompt='other objects, props, clutter, text, cropped, reflection' + (', shadow, floor, ground, glare, highlights, dramatic lighting' if job['kind'] == '3d' else ''), **args).images[0]
 except TypeError:
     image = pipe(**args).images[0]
 image.save('out.png')
 del pipe
 gc.collect()
 torch.cuda.empty_cache()
+# A closed copy for printing: a mesh that is only its visible surface (TRELLIS's) is filled as voxels and its outside
+# traced again with marching cubes, then smoothed a little, so it is one watertight solid of the same size.
+def closed(mesh):
+    import trimesh, mcubes
+    if mesh.is_watertight:
+        return mesh
+    pitch = float(max(mesh.extents)) / 220
+    grid = mesh.voxelized(pitch).fill()
+    filled = np.pad(grid.matrix.astype(np.float32), 1)
+    verts, faces = mcubes.marching_cubes(filled, 0.5)
+    out = trimesh.Trimesh(trimesh.transform_points(verts - 1, grid.transform), faces, process=True)
+    trimesh.smoothing.filter_taubin(out, iterations=8)
+    # Thinned to about 60,000 triangles, kept only when it stays closed.
+    try:
+        thin = out.simplify_quadric_decimation(face_count=60000)
+        if thin.is_watertight: out = thin
+    except Exception:
+        pass
+    out.fix_normals()
+    return out
 def textured(mesh, size=1024):
     # TripoSR colours the corners of a very fine mesh; a texture travels better. The mesh is made lighter (a fifth of
     # its faces, which unwraps in seconds), unwrapped by xatlas, and each face's part of the image takes its colours
@@ -128,8 +150,10 @@ if job['kind'] == '3d':
         mid = (mesh.bounds[0] + mesh.bounds[1]) / 2
         mesh.apply_translation([-mid[0], -mesh.bounds[0][1], -mid[2]])
         textured(mesh).export('out.glb')
+    solid = closed(mesh)
+    solid.export('out.stl')
     size = mesh.bounds[1] - mesh.bounds[0]
-    result.update({'model': 'out.glb', 'engine': engine, 'size': [round(float(x), 1) for x in size], 'watertight': bool(mesh.is_watertight), 'faces': int(len(mesh.faces))})
+    result.update({'print': 'out.stl', 'printWatertight': bool(solid.is_watertight), 'model': 'out.glb', 'engine': engine, 'size': [round(float(x), 1) for x in size], 'watertight': bool(mesh.is_watertight), 'faces': int(len(mesh.faces))})
 result['seconds'] = round(time.time() - started, 1)
 result['peakGb'] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
 print('MEDIA ' + json.dumps(result), flush=True)

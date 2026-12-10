@@ -12845,6 +12845,11 @@ export const listSpecialistModels = asyncHandler(async (req, res) => {
 // on the person's computers, each with Mollama's own score where Mollama tested it and its public score where a board
 // lists it (never an estimate), and its
 // download size worked out from its parameters (about 0.6 bytes each at the usual 4 bits).
+// The graphics memory a model needs to run: what Mollama's own bench measured at its peak, where it ran it; otherwise
+// worked out from its file (weights, plus a tenth and half a GB for the context and the working space), marked so.
+export const choiceMemory = (scored, sizeMb) => (scored?.memoryGb
+    ? { memoryGb: scored.memoryGb, memoryMeasured: true }
+    : { memoryGb: sizeMb ? Math.round(((sizeMb * 1.1) + 512) / 102.4) / 10 : null, memoryMeasured: false });
 export const everyChoice = (kind, library, computers = [], catalogue = []) => {
     const seen = new Map();
     const scoreOf = (names) => names.map((one) => mollamaScore(one, kind)).find(Boolean) || null;
@@ -12861,6 +12866,7 @@ export const everyChoice = (kind, library, computers = [], catalogue = []) => {
             origin,
             billions,
             sizeMb: entry.sizeMb || (billions ? Math.round(billions * 0.6 * 1024) : null),
+            ...choiceMemory(scored, entry.sizeMb || (billions ? Math.round(billions * 0.6 * 1024) : null)),
             score: scored?.score ?? null,
             tested: scored?.run || null,
             note: scored?.note || null,
@@ -12935,6 +12941,7 @@ export const mediaChoices = async (specialist, computers = []) => {
             origin: 'huggingface',
             billions: total ? Math.round(total / 1e8) / 10 : null,
             sizeMb: total ? Math.round((total * 2) / MB) : Number(model.usedStorage) ? Math.round(Number(model.usedStorage) / MB) : null,
+            ...choiceMemory(scored, total ? Math.round((total * 2) / MB) : null),
             score: scored?.score ?? null,
             tested: scored?.run || null,
             note: scored?.note || null,
@@ -13006,7 +13013,8 @@ const mediaTool = (specialist, chat, computer) => ({
         // The model the person chose in the chat's table: a picture model by its name, a 3D model by its engine; the
         // picture a 3D model is made from comes from the picture specialist's choice.
         const chosen = (id) => pickOf((chat.specialistModels || {})[id])?.model || null;
-        const engine = specialist.kind === '3d' ? engineOf(chosen('make_3d')) || 'triposr' : null;
+        // With no model chosen, 3D is TRELLIS on Mollama's cards (by far the best) and TripoSR on the person's own.
+        const engine = specialist.kind === '3d' ? engineOf(chosen('make_3d')) || (computer.paid ? 'trellis' : 'triposr') : null;
         const job = { kind: specialist.kind, prompt: clip(description, 1000), height: Number(input?.height_mm) || 100, ...(chosen('make_picture') ? { picture: chosen('make_picture') } : {}), ...(engine ? { engine } : {}) };
         try {
             if (!computer.paid && computer.device) {
@@ -13064,7 +13072,8 @@ const specialistsForChat = async (chat, chosen) => {
             // An engine only Mollama's graphics cards have (TRELLIS), or a picture model other than SD-Turbo (the
             // desktop app's kit holds only SD-Turbo's libraries), always runs there.
             const chosenPicture = pickOf((chat.specialistModels || {}).make_picture)?.model;
-            const onlyOurs = (one.kind === '3d' && MEDIA_ENGINES[engineOf(pickOf((chat.specialistModels || {})[one.id])?.model)]?.serverless)
+            const picked3d = one.kind === '3d' ? pickOf((chat.specialistModels || {})[one.id])?.model : null;
+            const onlyOurs = (one.kind === '3d' && (picked3d ? MEDIA_ENGINES[engineOf(picked3d)]?.serverless : paid))
                 || (chosenPicture && !/(^|\/)sd-turbo$/i.test(chosenPicture));
             if (first && !onlyOurs) mediaTools.push(mediaTool(one, chat, { id: String(first._id || first.id), name: first.name, device: first }));
             else if (paid) mediaTools.push(mediaTool(one, chat, { id: null, name: 'Mollama\'s graphics cards', paid: true }));
