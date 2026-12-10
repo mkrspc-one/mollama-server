@@ -62,6 +62,7 @@ router.validRoutes = [
     '/api/v1/models/load',
     '/api/v1/models/scores',
     '/api/v1/specialists/:id/models',
+    '/api/v1/specialists/:id/local',
     '/api/v1/models/pull',
     '/api/v1/models/downloads',
     '/api/v1/models/downloads/stream',
@@ -179,6 +180,8 @@ router.post('/models/unload', ...manager, ownedTarget, named, aiController.unloa
 router.post('/models/load', ...signedIn, validateRequest(modelSchemas.load), aiController.loadModel);
 router.post('/models/scores', ...signedIn, validateRequest(modelSchemas.scores), aiController.getModelScores);
 router.get('/specialists/:id/models', ...signedIn, validateRequest(modelSchemas.specialistModels, 'query'), aiController.listSpecialistModels);
+router.get('/specialists/:id/local', ...signedIn, aiController.localSpecialistPlan);
+router.post('/specialists/:id/local', ...signedIn, aiController.localSpecialistSetUp);
 router.post('/models/create', ...manager, ownedTarget, validateRequest(modelSchemas.create), aiController.createModel);
 router.post('/models/update', ...manager, ownedTarget, validateRequest(modelSchemas.update), aiController.updateModel);
 

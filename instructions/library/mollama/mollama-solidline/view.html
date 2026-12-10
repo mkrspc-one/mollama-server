@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solidline</title>
+<style>
+:root{--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
+html,body{margin:0;background:var(--background-color);color:var(--text-color);font:12px system-ui,sans-serif}
+#h{width:100%;height:420px}
+#h [data-solid]{aspect-ratio:auto;width:100%;height:100%}
+#read{position:absolute;left:10px;bottom:8px;color:var(--text-muted)}
+</style></head>
+<body><div id="h"></div><div id="read"></div>
+<script>/*KERNEL*/</script>
+<script>/*SOLID*/</script>
+<script>/*MESH*/</script>
+<script>
+// A Solidline object drawn in line art: each part a mesh the build made, hidden lines removed, turned with the pointer.
+const OBJ = `/*PARTS*/`;
+const S = SolidKit(HL), M = MeshKit(HL, S), host = document.getElementById('h');
+const groups = OBJ.split(/^o /m).slice(1).map((chunk) => { const lines = chunk.split('\n'); return { name: lines[0].trim(), text: lines.slice(1).join('\n') }; });
+// OBJ faces count points through the whole file: each group gets its own points renumbered from one.
+let base = 0;
+const parts = groups.map((g) => {
+  const v = g.text.split('\n').filter((l) => l.startsWith('v ')), f = g.text.split('\n').filter((l) => l.startsWith('f '));
+  const text = v.join('\n') + '\n' + f.map((l) => 'f ' + l.slice(2).trim().split(/\s+/).map((n) => parseInt(n, 10) - base).join(' ')).join('\n');
+  base += v.length;
+  return { name: g.name, mesh: M.parse(text, { up: 'z', center: false }) };
+});
+const sc = S.scene(host, { w: host.clientWidth || 640, h: host.clientHeight || 420, az: 30, el: 28, label: 'The object, part by part' });
+const root = sc.node(null);
+const pts = [];
+for (const p of parts) {
+  M.add(sc, root, p.mesh, { id: p.name });
+  for (const k of [0, 1]) for (const j of [0, 1]) for (const i of [0, 1]) pts.push([[p.mesh.min, p.mesh.max][i][0], [p.mesh.min, p.mesh.max][j][1], [p.mesh.min, p.mesh.max][k][2]]);
+}
+sc.fit(pts, performance.now(), { margin: 0.86, dur: 1 });
+S.input(host, sc, { hover: (h) => { document.getElementById('read').textContent = h ? h.data.name || '' : parts.map((p) => p.name).join(' · '); } });
+document.getElementById('read').textContent = parts.map((p) => p.name).join(' · ');
+sc.render(performance.now()); sc.start();
+new ResizeObserver(() => sc.resize && sc.resize(host.clientWidth, host.clientHeight)).observe(host);
+</script></body></html>

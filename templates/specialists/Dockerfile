@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir --no-deps xformers==0.0.28.post1 --index-url http
 # so it uses the system's (a second copy breaks torchvision).
 RUN python -m venv --system-site-packages /app/media && /app/media/bin/pip install --no-cache-dir runpod==2.4.1 diffusers==0.33.1 \
     transformers==4.49.0 huggingface-hub==0.30.2 accelerate==1.6.0 omegaconf==2.3.0 einops==0.8.2 trimesh==5.2.3 rembg==2.0.91 \
-    onnxruntime-gpu==1.32.0 PyMCubes==0.1.6 xatlas==0.0.11 fast-simplification==0.2.0 scipy==1.17.1 Pillow sentencepiece==0.2.3 protobuf peft==0.22.0 \
+    onnxruntime-gpu==1.32.0 PyMCubes==0.1.6 xatlas==0.0.11 fast-simplification==0.2.0 scipy==1.17.1 Pillow sentencepiece==0.2.3 protobuf peft==0.22.0 pymeshfix==0.18.1 \
     && (/app/media/bin/pip uninstall -y torch torchvision torchaudio triton || true) \
     && /app/media/bin/python -c "import torch, torchvision, diffusers, transformers; print(torch.__version__)"
 # TripoSR at the commit the desktop app pins, with its marching cubes swapped for PyMCubes.

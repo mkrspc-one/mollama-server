@@ -61,7 +61,7 @@ const deviceSchema = new mongoose.Schema({
         ollama: { type: Boolean, default: true },
         pooling: { type: Boolean, default: true },
         training: { type: Boolean, default: true },
-        specialists: { type: Boolean, default: true }
+        specialists: { type: Boolean, default: false }
     },
     // People the owner lets chat on this computer's models. `as` is what the owner typed; a name that matched no
     // account is kept with no `user`, so adding one never says whether an account exists.

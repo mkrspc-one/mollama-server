@@ -2589,7 +2589,9 @@ export const checkPools = asyncHandler(async (req, res) => {
 // What the desktop app installs by itself (Ollama, llama.cpp for pooling, the training kit) is never asked about: the
 // owner switches each on or off for a computer here, the app is told at once and whenever it links, and it reports
 // back what is on the computer and how large it is (`installs-state`, kept in memory).
-const INSTALL_DEFAULTS = { ollama: true, pooling: true, training: true, specialists: true };
+// The specialists' kit is several GB, so it is never part of a computer's first setup: the person sets it up from a
+// specialist's model chooser, after seeing what it downloads (localSpecialistPlan).
+const INSTALL_DEFAULTS = { ollama: true, pooling: true, training: true, specialists: false };
 const installsOf = (device) => ({ ...INSTALL_DEFAULTS, ...(device.installs?.toObject?.() || device.installs || {}) });
 const tellInstalls = (device) => deviceGateway.order(String(device._id ?? device.id), { type: 'installs', choices: installsOf(device) });
 export const setInstalls = asyncHandler(async (req, res) => {
@@ -4986,6 +4988,7 @@ const solidFiles = () => [
     { path: 'solidline/manifold.wasm', buffer: fs.readFileSync(path.join(SOLIDLINE_FILES, 'manifold.wasm')) },
     { path: 'solidline/model.js', buffer: fs.readFileSync(path.join(LIBRARY, 'mollama', 'mollama-solidline', 'kit', 'model.js')) }
 ];
+const SOLID_PALETTE = 'background-color:background, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error';
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5022,13 +5025,17 @@ const buildSolid = async (given, input, context) => {
     const preview = (answer.files || []).find((file) => file.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
     const text = preview ? preview.buffer.toString('utf8') : '';
-    const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Model3D format="obj" fileName="${name}.obj">`, text, '</Model3D>', '```'].join('\n') : null;
+    // Shown as Solidline line art (the kit's own page, filled with the parts), turned with the pointer and saved as a
+    // page; the 3D files are offered beside it.
+    const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="440px" palette="${SOLID_PALETTE}">`,
+        '<Part name="KERNEL" file="mollama-solidline/kit/kernel.js" />', '<Part name="SOLID" file="mollama-solidline/kit/solid.js" />', '<Part name="MESH" file="mollama-solidline/kit/mesh.js" />',
+        `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, '</Frame>', '```'].join(String.fromCharCode(10)) : null;
     const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes].join('\n');
     if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults };
     if (block) show(block, `Object ${name}`);
     await saveOrOffer({ fn: 'solid_build', folder, made, context });
     kept?.set('solid_build', (kept.get('solid_build') || 0) + 1);
-    return { content: [`Built ${name} and ${block ? 'it is now shown in the chat\'s 3D viewer' : 'could not draw it in the chat'}; its STL, GLB and 3MF files are offered to the user to save.`, facts_, 'Say what was built from these measurements, and only what they show.'].join('\n') };
+    return { content: [`Built ${name} and ${block ? 'it is now drawn in the chat, part by part, for the user to turn and save as a page' : 'could not draw it in the chat'}; its STL, GLB and 3MF files are offered to the user to save.`, facts_, 'Say what was built from these measurements, and only what they show.'].join('\n') };
 };
 const SOLID_BUILD = {
     name: 'solid_build',
@@ -10178,7 +10185,7 @@ export const listSkills = asyncHandler(async (req, res) => {
         maxOwnSkills: MAX_OWN_SKILLS,
         tools: [
             ...BUILTIN_TOOLS.map(({ id, name, description }) => ({ id, name, description, kind: 'builtin', ready: true, count: 1 })),
-            ...SPECIALISTS.map(({ id, name, description, media, engine }) => ({ id, name, description, kind: 'specialist', media: Boolean(media), engine: engine || null, runsOn: media ? makers : [], ready: true, count: 1 })),
+            ...SPECIALISTS.map(({ id, name, description, media, engine, kind: makes }) => ({ id, name, description, kind: 'specialist', media: Boolean(media), makes, engine: engine || null, runsOn: media ? makers : [], ready: true, count: 1 })),
             ...servers.map((server) => ({ id: server.id, name: server.name, description: null, kind: server.kind, ready: server.health === 'healthy', state: TOOL_HEALTH[server.health].label, count: server.tools.length }))
         ]
     });
@@ -12853,7 +12860,7 @@ export const SPECIALISTS = [
     { id: 'ask_coder', kind: 'coding', skill: 'mollama-coding-specialist', name: 'Coding specialist', description: 'Hands a coding task to your best coding model (by public benchmarks) and gives its code back to the chat.', ask: 'Hands a coding task to a model that writes code better than you: a function, a script, a fix or a review. Give the whole task and everything it needs (language, inputs, what it must return, any code it works with); it sees nothing else of this chat. Its answer comes back for you to check and use.' },
     { id: 'ask_cad', kind: 'cad', skill: 'mollama-cad-specialist', with: ['cadsmith-make-model'], name: 'CAD specialist', description: 'Hands the design of a part or an assembly to your best CAD model: it plans the parts, sizes and joints and writes the CadSmith script, which the chat builds and checks.', ask: 'Hands the design of one object with exact sizes to a model that thinks like a mechanical engineer: it plans every part (size in mm, where it sits, how it joins or moves) and writes the whole build123d script, ending with PARTS. Give the object, its overall size and what it must do. Build the script it sends with cad_build.' },
     { id: 'make_picture', kind: 'picture', engine: 'SD-Turbo', hub: ['text-to-image'], runs: 'stabilityai/sd-turbo', name: 'Picture specialist', description: 'Makes a picture from a description with the picture model chosen in the chat (SD-Turbo unless another is chosen), on your own graphics card or Mollama\'s.', ask: 'Makes a picture from a description and shows it in the chat. Describe one picture: its subject, setting, style and light, in a sentence or two.', media: true },
-    { id: 'make_3d', kind: '3d', engine: 'TripoSR', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: 'Picture-to-model specialist', description: 'Makes a real-looking 3D model from a picture of a description (TripoSR, or TRELLIS when chosen): a look-alike with colours, not exact sizes or separate parts.', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
+    { id: 'make_3d', kind: '3d', engine: 'TRELLIS', hub: ['image-to-3d', 'text-to-3d'], runs: 'stabilityai/TripoSR', guide: 'models3d', name: 'Picture-to-model specialist', description: 'Makes a real-looking 3D model from a picture of a description (TRELLIS on Mollama\'s cards, TripoSR on your own computer), with a closed copy to print: a look-alike with colours, not exact sizes or separate parts.', ask: 'Makes a real-looking 3D model of one object from a description and shows it in the chat, with its files to download: for things that should look real (an animal, a mug, a chair), not for parts with exact sizes, which you build with CAD. Describe the one object, its colours and materials, and its height.', media: true },
     { id: 'ask_reasoner', kind: 'reasoning', skill: 'mollama-reasoning-specialist', name: 'Reasoning specialist', description: 'Hands a hard question to your best reasoning model (by public benchmarks) and gives its worked answer back to the chat.', ask: 'Hands a hard question to a model that reasons better than you: maths, logic, a plan with many conditions, a puzzle. Give the whole question with every number and condition; it sees nothing else of this chat. Its worked answer comes back for you to check and use.' }
 ];
 const SPECIALIST_SECONDS = 300;
@@ -13098,6 +13105,93 @@ const MEDIA_SECONDS = 30 * 60;
 // Paid runs (Stage 8A, decided 2026-12-08): with none of the person's computers able to make it, a job runs on
 // Mollama's RunPod Serverless endpoint (RUNPOD_SPECIALIST_ENDPOINT, the container in templates/specialists), paid by the
 // second it runs; the person's credit is charged that cost plus the markup, and the person agrees to each job first.
+// A picture or 3D model on one of the person's own computers (Stage 8A, 2026-12-10). Nothing is installed by default:
+// the person is shown everything that would be downloaded, each part's size and what it is for, beside the price of
+// running it on Mollama's cards instead, and it is set up only on their word, one model at a time.
+const LOCAL_RUNTIME = [
+    { name: 'uv', mb: 30, why: 'Sets up Python and the libraries below in a folder of their own, and touches nothing else.' },
+    { name: 'Python 3.11', mb: 60, why: 'Runs the picture and 3D programs.' },
+    { name: 'PyTorch with NVIDIA libraries', mb: 4600, why: 'Does the work on the graphics card. The largest part (measured on disk).' },
+    { name: 'diffusers, transformers and their helpers', mb: 1200, why: 'Load the models and make the pictures and 3D models.' },
+    { name: 'TripoSR\'s program', mb: 30, why: 'Turns a picture into a 3D model.' }
+];
+const LOCAL_SECONDS = { picture: 60, '3d': 190 };
+const hubSizes = new Map();
+// The tests give the sizes Hugging Face would say, so the suite never reaches it.
+export const setHubSizes = (sizes) => { hubSizes.clear(); for (const [repo, mb] of Object.entries(sizes || {})) hubSizes.set(repo, mb); };
+// What the app's download takes of one model: its configuration and weights, half precision where the maker gives it.
+export const hubFilesMb = async (repo) => {
+    if (hubSizes.has(repo)) return hubSizes.get(repo);
+    const answer = await fetch(`https://huggingface.co/api/models/${repo}?blobs=true`, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mollama/1.0 (+https://www.mollama.one)' } }).catch(() => null);
+    if (!answer?.ok) return null;
+    const files = (await answer.json().catch(() => ({}))).siblings || [];
+    const half = files.some((file) => /\.fp16\./.test(file.rfilename));
+    const kept = repo === 'stabilityai/TripoSR' ? files.filter((file) => ['config.yaml', 'model.ckpt'].includes(file.rfilename))
+        : files.filter((file) => /\.(json|txt|model|yaml)$/.test(file.rfilename) || (half ? /\.fp16\.safetensors$/.test(file.rfilename) : /\.safetensors$/.test(file.rfilename)));
+    const mb = Math.round(kept.reduce((sum, file) => sum + (Number(file.size) || 0), 0) / MB);
+    hubSizes.set(repo, mb);
+    return mb;
+};
+const mediaHere = new Map();
+// What a computer holds for the specialists, asked of its app and kept a minute.
+const mediaHereOf = async (deviceId, fresh = false) => {
+    const kept = mediaHere.get(deviceId);
+    if (!fresh && kept && Date.now() - kept.at < 60000) return kept.data;
+    const data = await deviceGateway.request(deviceId, { type: 'specialist', job: { action: 'here' } }, 8000).catch(() => null);
+    if (data) mediaHere.set(deviceId, { at: Date.now(), data });
+    return data;
+};
+export const localSpecialistPlan = asyncHandler(async (req, res) => {
+    const specialist = SPECIALISTS.find((one) => one.id === req.params.id && one.media);
+    if (!specialist) return res.status(404).json({ success: false, message: 'Specialist not found' });
+    const device = await allowedDevice(req, req.query.device);
+    if (!device || device.kind !== 'companion' || device.rental) return res.status(404).json({ success: false, message: 'Device not found' });
+    const id = String(device._id ?? device.id);
+    if (!deviceGateway.canMake(id)) return res.status(200).json({ success: true, can: false, reason: isOnline(device) ? `The Mollama app on ${device.name} is too old to make pictures and 3D models: update it from the Devices page.` : `${device.name} is offline.` });
+    const here = await mediaHereOf(id, true);
+    if (here?.kit === 'unsupported') return res.status(200).json({ success: true, can: false, reason: here.detail });
+    const picture = specialist.kind === 'picture' ? String(req.query.model || 'stabilityai/sd-turbo') : String(req.query.picture || 'stabilityai/sd-turbo');
+    const models = [picture, ...(specialist.kind === '3d' ? ['stabilityai/TripoSR'] : [])];
+    const items = [];
+    if (here?.kit !== 'ready') items.push(...LOCAL_RUNTIME.filter((one) => specialist.kind === '3d' || !one.name.startsWith('TripoSR')).map((one) => ({ ...one, part: 'runtime' })));
+    for (const model of models) {
+        if ((here?.models || []).includes(model)) continue;
+        items.push({ name: model, mb: await hubFilesMb(model), part: 'model', why: model === 'stabilityai/TripoSR' ? 'The 3D model\'s own weights.' : specialist.kind === '3d' ? 'Makes the picture the 3D model is built from.' : 'The picture model\'s own weights.' });
+    }
+    if (specialist.kind === '3d' && here?.kit !== 'ready') items.push({ name: 'Background remover (rembg)', mb: 980, part: 'model', why: 'Cuts the object out of its picture before it becomes 3D; downloaded with the first 3D model.' });
+    const memoryGb = specialist.kind === '3d' ? Math.max(3, choiceMemory(mollamaScore(picture, 'picture'), await hubFilesMb(picture)).memoryGb || 3) : choiceMemory(mollamaScore(picture, 'picture'), await hubFilesMb(picture)).memoryGb;
+    const cardMb = here?.cardMb || null;
+    res.status(200).json({
+        success: true, can: true, device: { id: device.id, name: device.name }, items, totalMb: items.reduce((sum, one) => sum + (one.mb || 0), 0),
+        held: here?.models || [], kitMb: here?.mb || 0, memoryGb, cardMb, fits: !cardMb || !memoryGb || cardMb >= memoryGb * 1024,
+        where: 'In the Mollama app\'s own folder for specialists, removed with the app or from its Settings.',
+        paid: serverlessReady() ? { cents: serverlessCents(LOCAL_SECONDS[specialist.kind]), per: specialist.kind === '3d' ? 'a 3D model' : 'a picture', model: specialist.kind === '3d' ? 'TRELLIS' : picture } : null
+    });
+});
+export const localSpecialistSetUp = asyncHandler(async (req, res) => {
+    const specialist = SPECIALISTS.find((one) => one.id === req.params.id && one.media);
+    if (!specialist) return res.status(404).json({ success: false, message: 'Specialist not found' });
+    const device = await allowedDevice(req, req.body.device);
+    if (!device || device.kind !== 'companion' || device.rental) return res.status(404).json({ success: false, message: 'Device not found' });
+    if (String(device.registeredBy) !== String(req.user.id)) return res.status(403).json({ success: false, code: 'NOT_YOUR_COMPUTER', message: `Only the owner of ${device.name} can set things up on it.` });
+    const id = String(device._id ?? device.id);
+    if (!deviceGateway.canMake(id)) return res.status(409).json({ success: false, code: 'NOT_ABLE', message: `${device.name} cannot make pictures and 3D models yet.` });
+    device.installs = { ...installsOf(device), specialists: true };
+    await device.save();
+    tellInstalls(device);
+    const picture = specialist.kind === 'picture' ? String(req.body.model || 'stabilityai/sd-turbo') : String(req.body.picture || 'stabilityai/sd-turbo');
+    const models = [picture, ...(specialist.kind === '3d' ? ['stabilityai/TripoSR'] : [])];
+    const user = String(req.user.id);
+    (async () => {
+        for (const model of models) {
+            const done = await deviceGateway.request(id, { type: 'specialist', job: { action: 'fetch', model } }, 90 * 60 * 1000).catch((error) => ({ error: error.message }));
+            if (done?.error) return getNotificationService().sendToUser(user, { type: 'specialist:failed', level: 'error', data: { specialist: specialist.id, device: device.name, message: done.error } });
+        }
+        mediaHere.delete(id);
+        getNotificationService().sendToUser(user, { type: 'specialist:ready', data: { specialist: specialist.id, device: device.name, message: `${specialist.name} is set up on ${device.name}.` } });
+    })();
+    res.status(202).json({ success: true, started: true, models });
+});
 export const SERVERLESS_RULES = { centsPerSecond: Number(process.env.RUNPOD_SPECIALIST_CENTS_PER_SECOND) || 0.04, markup: 0.3, least: 1, typicalSeconds: 60 };
 export const serverlessCents = (seconds) => Math.max(SERVERLESS_RULES.least, Math.ceil(seconds * SERVERLESS_RULES.centsPerSecond * (1 + SERVERLESS_RULES.markup)));
 const serverlessReady = () => Boolean(process.env.RUNPOD_API_KEY && process.env.RUNPOD_SPECIALIST_ENDPOINT) && billingOn();
@@ -13195,8 +13289,9 @@ const specialistsForChat = async (chat, chosen) => {
             // desktop app's kit holds only SD-Turbo's libraries), always runs there.
             const chosenPicture = pickOf((chat.specialistModels || {}).make_picture)?.model;
             const picked3d = one.kind === '3d' ? pickOf((chat.specialistModels || {})[one.id])?.model : null;
+            const held = first ? await mediaHereOf(String(first._id || first.id)) : null;
             const onlyOurs = (one.kind === '3d' && (picked3d ? MEDIA_ENGINES[engineOf(picked3d)]?.serverless : paid))
-                || (chosenPicture && !/(^|\/)sd-turbo$/i.test(chosenPicture));
+                || (chosenPicture && !/(^|\/)sd-turbo$/i.test(chosenPicture) && !(held?.models || []).includes(chosenPicture));
             if (first && !onlyOurs) mediaTools.push(mediaTool(one, chat, { id: String(first._id || first.id), name: first.name, device: first }));
             else if (paid) mediaTools.push(mediaTool(one, chat, { id: null, name: 'Mollama\'s graphics cards', paid: true }));
         }

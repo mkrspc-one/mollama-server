@@ -58,6 +58,16 @@ def closed(mesh):
     out = trimesh.Trimesh(np.asarray(mesh.vertices), np.asarray(mesh.faces), process=True)
     if not out.is_watertight:
         trimesh.repair.fill_holes(out)
+    # Still open (a mesh with folds or gaps, as TripoSR's can be): MeshFix mends it, keeping its triangles.
+    if not out.is_watertight:
+        try:
+            import pymeshfix
+            fix = pymeshfix.MeshFix(np.asarray(out.vertices), np.asarray(out.faces))
+            fix.repair()
+            mended = trimesh.Trimesh(getattr(fix, 'points', None) if getattr(fix, 'points', None) is not None else fix.v, getattr(fix, 'faces', None) if getattr(fix, 'faces', None) is not None else fix.f, process=True)
+            if mended.is_watertight: out = mended
+        except Exception:
+            pass
     out.fix_normals()
     return out
 def textured(mesh, size=1024):
