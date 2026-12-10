@@ -86,6 +86,13 @@ https://github.com/JonFermin/cadsmith
 
 Taken from `.claude/skills` at commit 00c334dd4202, each page unchanged. Beside each page are the files of the repository it names, copied unchanged at the same commit: Make Model's build123d guide, Make Mechanism's `mech` package, examples and previewer source, Edit Model's two agent pages, and Export Model's pipeline scripts. In the sandbox the whole repository is in `/root/skills/cadsmith`, with its `mech` command installed. Edit Model's review and fix agents and Export Model's Blender step are not available in Mollama. On 2026-12-06 Mollama added four short build123d scripts of its own to Make Model's `examples` folder (`bracket.py`, `tube.py`, `box-with-lid.py`, `rounded-plate.py`, each run in the sandbox) and an index, `examples/README.md`, then a parts library in its `gears`, `fasteners`, `motion`, `structure` and `everyday` folders with `SIZES.md` (each part built at the low, default and high end of its sizes); they are not part of the project.
 
+## elalish/manifold (manifold-3d)
+
+The Solidline skill (`mollama/mollama-solidline`, Mollama's own) builds its solids with manifold-3d 4.0.0
+(https://github.com/elalish/manifold), Copyright the Manifold authors, under the Apache License 2.0 below. Its
+`manifold.js` and `manifold.wasm` are kept unchanged in `server/templates/solidline/` with its licence beside them
+(`MANIFOLD-LICENSE`) and are run only inside a sandbox.
+
 ## MIT License
 
 Applies to every project above marked MIT, each under its own copyright line.

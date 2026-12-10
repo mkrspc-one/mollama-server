@@ -1,0 +1,332 @@
+/*
+ * solidline model kit: real solids (manifold-3d) for parts that must also be files.
+ *
+ *   const K = await ModelKit(wasm)      wasm = await Module(); wasm.setup()   (npm manifold-3d 4.x, Apache-2.0)
+ *   K.measure(solid)                    { ok, watertight, genus, volume, area, size:[x,y,z], pieces, tris }   mm, mm3, mm2
+ *   K.mesh(solid)                       { pos: Float32Array, tri: Uint32Array }   for MeshKit.fromMesh and the writers
+ *   K.stl(parts) K.obj(parts) K.glb(parts) K.threeMF(parts)    parts = [{ name, solid, colour? }] -> Uint8Array | string
+ *
+ * Units are millimetres, Z up. Every writer takes the same parts list, so one assembly gives every format.
+ */
+function ModelKit(wasm) {
+  "use strict";
+  const { Manifold } = wasm;
+  const K = { Manifold, CrossSection: wasm.CrossSection };
+
+  K.mesh = (solid) => {
+    const m = solid.getMesh(), np = m.numProp, nv = m.vertProperties.length / np;
+    const pos = new Float32Array(nv * 3);
+    for (let i = 0; i < nv; i++) { pos[i * 3] = m.vertProperties[i * np]; pos[i * 3 + 1] = m.vertProperties[i * np + 1]; pos[i * 3 + 2] = m.vertProperties[i * np + 2]; }
+    return { pos, tri: Uint32Array.from(m.triVerts) };
+  };
+
+  K.measure = (solid) => {
+    const b = solid.boundingBox(), status = solid.status();
+    const empty = solid.isEmpty();
+    return {
+      ok: status === 'NoError' && !empty, watertight: status === 'NoError' && !empty, status,
+      genus: empty ? 0 : solid.genus(), volume: +solid.volume().toFixed(1), area: +solid.surfaceArea().toFixed(1),
+      size: empty ? [0, 0, 0] : b.max.map((v, i) => +(v - b.min[i]).toFixed(2)), min: b.min.map((v) => +v.toFixed(2)),
+      pieces: empty ? 0 : solid.decompose().length, tris: solid.numTri(),
+    };
+  };
+
+  const meshes = (parts) => parts.map((p) => ({ name: String(p.name || 'part'), colour: p.colour, ...K.mesh(p.solid) }));
+
+  K.stl = (parts) => {
+    const ms = meshes(parts), n = ms.reduce((s, m) => s + m.tri.length / 3, 0);
+    const out = new Uint8Array(84 + n * 50), dv = new DataView(out.buffer);
+    new TextEncoder().encodeInto('solidline', out);
+    dv.setUint32(80, n, true);
+    let o = 84;
+    for (const { pos, tri } of ms) for (let t = 0; t < tri.length; t += 3) {
+      const a = tri[t] * 3, b = tri[t + 1] * 3, c = tri[t + 2] * 3;
+      const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+      const wx = pos[c] - pos[a], wy = pos[c + 1] - pos[a + 1], wz = pos[c + 2] - pos[a + 2];
+      let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1;
+      for (const v of [nx / l, ny / l, nz / l]) { dv.setFloat32(o, v, true); o += 4; }
+      for (const i of [a, b, c]) for (let k = 0; k < 3; k++) { dv.setFloat32(o, pos[i + k], true); o += 4; }
+      o += 2;
+    }
+    return out;
+  };
+
+  K.obj = (parts) => {
+    const lines = ['# solidline, millimetres, Z up'];
+    let base = 1;
+    for (const { name, pos, tri } of meshes(parts)) {
+      lines.push(`o ${name.replace(/\s+/g, '_')}`);
+      for (let i = 0; i < pos.length; i += 3) lines.push(`v ${+pos[i].toFixed(4)} ${+pos[i + 1].toFixed(4)} ${+pos[i + 2].toFixed(4)}`);
+      for (let t = 0; t < tri.length; t += 3) lines.push(`f ${tri[t] + base} ${tri[t + 1] + base} ${tri[t + 2] + base}`);
+      base += pos.length / 3;
+    }
+    return lines.join('\n') + '\n';
+  };
+
+  const rgb = (c) => { const h = /^#?([0-9a-f]{6})$/i.exec(c || ''); if (!h) return [0.8, 0.8, 0.8]; const n = parseInt(h[1], 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; };
+
+  // glTF binary: one mesh and node per part, metres and Y up as glTF asks.
+  K.glb = (parts) => {
+    const ms = meshes(parts), chunks = [], views = [], accessors = [], meshesJ = [], nodes = [], materials = [];
+    let len = 0;
+    const push = (arr, target) => { const pad = (4 - (len % 4)) % 4; if (pad) { chunks.push(new Uint8Array(pad)); len += pad; } views.push({ buffer: 0, byteOffset: len, byteLength: arr.byteLength, target }); chunks.push(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)); len += arr.byteLength; return views.length - 1; };
+    ms.forEach(({ name, colour, pos, tri }, i) => {
+      const p = new Float32Array(pos.length), min = [1e9, 1e9, 1e9], max = [-1e9, -1e9, -1e9];
+      for (let k = 0; k < pos.length; k += 3) { const v = [pos[k] / 1000, pos[k + 2] / 1000, -pos[k + 1] / 1000]; p.set(v, k); for (let j = 0; j < 3; j++) { min[j] = Math.min(min[j], v[j]); max[j] = Math.max(max[j], v[j]); } }
+      const pv = push(p, 34962), iv = push(new Uint32Array(tri), 34963);
+      accessors.push({ bufferView: pv, componentType: 5126, count: p.length / 3, type: 'VEC3', min, max }, { bufferView: iv, componentType: 5125, count: tri.length, type: 'SCALAR' });
+      materials.push({ name, pbrMetallicRoughness: { baseColorFactor: [...rgb(colour), 1], metallicFactor: 0, roughnessFactor: 0.7 } });
+      meshesJ.push({ name, primitives: [{ attributes: { POSITION: i * 2 }, indices: i * 2 + 1, material: i }] });
+      nodes.push({ name, mesh: i });
+    });
+    const json = new TextEncoder().encode(JSON.stringify({ asset: { version: '2.0', generator: 'solidline' }, scene: 0, scenes: [{ nodes: nodes.map((_, i) => i) }], nodes, meshes: meshesJ, materials, accessors, bufferViews: views, buffers: [{ byteLength: len + ((4 - len % 4) % 4) }] }));
+    const jl = json.length + ((4 - json.length % 4) % 4), bl = len + ((4 - len % 4) % 4);
+    const out = new Uint8Array(12 + 8 + jl + 8 + bl), dv = new DataView(out.buffer);
+    dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, out.length, true);
+    dv.setUint32(12, jl, true); dv.setUint32(16, 0x4e4f534a, true); out.fill(0x20, 20, 20 + jl); out.set(json, 20);
+    dv.setUint32(20 + jl, bl, true); dv.setUint32(24 + jl, 0x004e4942, true);
+    let o = 28 + jl; for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out;
+  };
+
+  // 3MF: a zip (stored, no compression) of three XML files; one object per part, millimetres.
+  const crcTable = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const zip = (files) => {
+    const enc = new TextEncoder(), local = [], central = [];
+    let off = 0;
+    for (const [name, text] of files) {
+      const n = enc.encode(name), d = typeof text === 'string' ? enc.encode(text) : text, crc = crc32(d);
+      const h = new Uint8Array(30 + n.length), hv = new DataView(h.buffer);
+      hv.setUint32(0, 0x04034b50, true); hv.setUint16(4, 20, true); hv.setUint32(14, crc, true); hv.setUint32(18, d.length, true); hv.setUint32(22, d.length, true); hv.setUint16(26, n.length, true); h.set(n, 30);
+      const c = new Uint8Array(46 + n.length), cv = new DataView(c.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint32(16, crc, true); cv.setUint32(20, d.length, true); cv.setUint32(24, d.length, true); cv.setUint16(28, n.length, true); cv.setUint32(42, off, true); c.set(n, 46);
+      local.push(h, d); central.push(c); off += h.length + d.length;
+    }
+    const cl = central.reduce((s, c) => s + c.length, 0), end = new Uint8Array(22), ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true); ev.setUint32(12, cl, true); ev.setUint32(16, off, true);
+    const out = new Uint8Array(off + cl + 22); let o = 0; for (const p of [...local, ...central, end]) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  K.threeMF = (parts) => {
+    const esc = (s) => s.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+    const objs = meshes(parts).map(({ name, pos, tri }, i) => {
+      const v = []; for (let k = 0; k < pos.length; k += 3) v.push(`<vertex x="${+pos[k].toFixed(4)}" y="${+pos[k + 1].toFixed(4)}" z="${+pos[k + 2].toFixed(4)}"/>`);
+      const t = []; for (let k = 0; k < tri.length; k += 3) t.push(`<triangle v1="${tri[k]}" v2="${tri[k + 1]}" v3="${tri[k + 2]}"/>`);
+      return `<object id="${i + 1}" name="${esc(name)}" type="model"><mesh><vertices>${v.join('')}</vertices><triangles>${t.join('')}</triangles></mesh></object>`;
+    });
+    const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${objs.join('')}</resources><build>${objs.map((_, i) => `<item objectid="${i + 1}"/>`).join('')}</build></model>`;
+    return zip([
+      ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'],
+      ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'],
+      ['3D/3dmodel.model', model],
+    ]);
+  };
+
+  return K;
+}
+
+/*
+ * PartKit: the short way to build an object from parts. One call makes a shape that both draws as Solidline lines and,
+ * when ModelKit is given, is a real solid that measures and exports.
+ *
+ *   const P = PartKit(S, { mesh: MeshKit(HL, S), model: K })      both optional: without model, no cut/measure/export
+ *
+ * Millimetres. Z up, +X right, -Y front, +Y back. Every shape stands on z = 0 and is centred on x and y.
+ *   Shapes   P.box(w,d,h,{r,b})  P.cyl(r,h)  P.cone(r1,r2,h)  P.tube(ro,ri,h)  P.ball(r)
+ *   Profiles P.rect(w,h,r?)  P.circle(r)  P.poly([[x,y],...])   then  P.extrude(profile,h)  P.spin([[r,z],...],deg?)
+ *   Combine  P.join(a,b,...)  P.cut(a,b,...)  P.hull(a,b,...)
+ *   Move     s.move(x,y,z)  s.turn(rx,ry,rz)  (degrees, about the shape's own origin)  s.at('top') -> [x,y,z]
+ *   Place    P.place(s,'bottom', on,'top', {gap, shift:[x,y,z]})   moves s so its anchor meets on's anchor
+ *            anchors: center top bottom left right front back, and joined ones like 'top-front' or 'bottom-left-back'
+ *   Repeat   P.row(s,n,[dx,dy,dz])  P.ring(s,n,radius)  P.grid(s,nx,ny,dx,dy)
+ *   Parts    P.part(name, shape, {tone, colour})   an assembly is a plain list of parts
+ *   Draw     P.draw(sc, node, parts)              adds them to a Solidline scene; convex pieces are exact, cut ones meshed
+ *   Check    P.measure(part)  P.check(parts)       sizes, watertight, and which parts touch, cross or float
+ *   Files    P.files(parts, 'stl'|'obj'|'glb'|'3mf')
+ */
+function PartKit(S, opt) {
+  "use strict";
+  opt = opt || {};
+  const K = opt.model || null, M = opt.mesh || null;
+  const P = {};
+  const D2R = Math.PI / 180;
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const mul = (a, b) => { const o = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]); return o; };
+  const app = (R, p) => [R[0] * p[0] + R[1] * p[1] + R[2] * p[2], R[3] * p[0] + R[4] * p[1] + R[5] * p[2], R[6] * p[0] + R[7] * p[1] + R[8] * p[2]];
+  const rot = (rx, ry, rz) => {
+    const [a, b, c] = [rx * D2R, ry * D2R, rz * D2R];
+    const X = [1, 0, 0, 0, Math.cos(a), -Math.sin(a), 0, Math.sin(a), Math.cos(a)];
+    const Y = [Math.cos(b), 0, Math.sin(b), 0, 1, 0, -Math.sin(b), 0, Math.cos(b)];
+    const Z = [Math.cos(c), -Math.sin(c), 0, Math.sin(c), Math.cos(c), 0, 0, 0, 1];
+    return mul(Z, mul(Y, X));
+  };
+  const fail = (msg) => { throw new Error(msg); };
+  const num = (v, name, fn) => (typeof v === 'number' && isFinite(v) ? v : fail(`${fn}: ${name} must be a number of millimetres, got ${JSON.stringify(v)}`));
+  const pos = (v, name, fn) => (num(v, name, fn) > 0 ? v : fail(`${fn}: ${name} must be above 0, got ${v}`));
+
+  // A shape: kind, its own numbers, its children, and where it sits (R then t).
+  const shape = (kind, a, kids = []) => {
+    const s = { kind, a, kids, R: I, t: [0, 0, 0] };
+    s.move = (x = 0, y = 0, z = 0) => moved(s, I, [num(x, 'x', 'move'), num(y, 'y', 'move'), num(z, 'z', 'move')]);
+    s.turn = (rx = 0, ry = 0, rz = 0) => moved(s, rot(num(rx, 'rx', 'turn'), num(ry, 'ry', 'turn'), num(rz, 'rz', 'turn')), [0, 0, 0]);
+    s.at = (name) => anchor(s, name);
+    return s;
+  };
+  // move shifts the shape; turn spins it in place, about the point it was moved to.
+  const moved = (s, R, t) => {
+    const n = shape(s.kind, s.a, s.kids);
+    n.R = mul(R, s.R);
+    n.t = [s.t[0] + t[0], s.t[1] + t[1], s.t[2] + t[2]];
+    return n;
+  };
+
+  // Local corner points of a shape, for its bounds and anchors.
+  const ringPts = (r, z, n = 16) => Array.from({ length: n }, (_, i) => [r * Math.cos(i / n * 2 * Math.PI), r * Math.sin(i / n * 2 * Math.PI), z]);
+  const localPts = (s) => {
+    const a = s.a;
+    switch (s.kind) {
+      case 'box': return [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [0, 1].map((z) => [x * a.w / 2, y * a.d / 2, z * a.h])));
+      case 'cyl': case 'tube': return [...ringPts(a.r, 0), ...ringPts(a.r, a.h)];
+      case 'cone': return [...ringPts(Math.max(a.r1, 1e-6), 0), ...ringPts(Math.max(a.r2, 1e-6), a.h)];
+      case 'ball': return [...ringPts(a.r, a.r), [0, 0, 0], [0, 0, 2 * a.r]];
+      case 'extrude': return a.pts.flatMap(([x, y]) => [[x, y, 0], [x, y, a.h]]);
+      case 'spin': { const R = Math.max(...a.pts.map((p) => p[0])); return a.pts.flatMap(([, z]) => ringPts(R, z, 8)); }
+      default: return s.kids.flatMap(worldPts);
+    }
+  };
+  const worldPts = (s) => localPts(s).map((p) => { const q = app(s.R, p); return [q[0] + s.t[0], q[1] + s.t[1], q[2] + s.t[2]]; });
+  const boundsOf = (s) => {
+    const pts = s.kind === 'cut' ? worldPts(s.kids[0]) : worldPts(s), min = [1e18, 1e18, 1e18], max = [-1e18, -1e18, -1e18];
+    for (const p of pts) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
+    return { min, max };
+  };
+  const WORDS = { left: [0, -1], right: [0, 1], front: [1, -1], back: [1, 1], bottom: [2, -1], top: [2, 1], center: null };
+  function anchor(s, name) {
+    const b = boundsOf(s), p = b.min.map((v, k) => (v + b.max[k]) / 2);
+    for (const w of String(name || 'center').toLowerCase().split(/[-+\s]+/).filter(Boolean)) {
+      if (!(w in WORDS)) fail(`anchor "${name}": use center, top, bottom, left, right, front, back, or joined like top-front`);
+      const k = WORDS[w]; if (k) p[k[0]] = k[1] < 0 ? b.min[k[0]] : b.max[k[0]];
+    }
+    return p;
+  }
+  P.bounds = boundsOf;
+
+  P.box = (w, d, h, o = {}) => shape('box', { w: pos(w, 'width', 'box'), d: pos(d, 'depth', 'box'), h: pos(h, 'height', 'box'), r: o.r || 0, b: o.b ?? 0.5 });
+  P.cyl = (r, h, o = {}) => shape('cyl', { r: pos(r, 'radius', 'cyl'), h: pos(h, 'height', 'cyl'), n: o.n });
+  P.cone = (r1, r2, h, o = {}) => shape('cone', { r1: num(r1, 'bottom radius', 'cone'), r2: num(r2, 'top radius', 'cone'), h: pos(h, 'height', 'cone'), n: o.n });
+  P.tube = (ro, ri, h, o = {}) => (ri >= ro ? fail(`tube: the inner radius ${ri} must be smaller than the outer ${ro}`) : shape('tube', { r: pos(ro, 'outer radius', 'tube'), ri: pos(ri, 'inner radius', 'tube'), h: pos(h, 'height', 'tube'), n: o.n }));
+  P.ball = (r, o = {}) => shape('ball', { r: pos(r, 'radius', 'ball'), n: o.n });
+  P.rect = (w, h, r = 0) => ({ profile: S.rr(-pos(w, 'width', 'rect') / 2, -pos(h, 'height', 'rect') / 2, w / 2, h / 2, r, 4) });
+  P.circle = (r, n = 32) => ({ profile: S.circle(0, 0, pos(r, 'radius', 'circle'), n) });
+  P.poly = (pts) => (Array.isArray(pts) && pts.length >= 3 ? { profile: pts.map(([x, y]) => [num(x, 'x', 'poly'), num(y, 'y', 'poly')]) } : fail('poly: give at least three [x, y] points'));
+  P.extrude = (pr, h) => shape('extrude', { pts: (pr && pr.profile) || fail('extrude: give a profile from rect, circle or poly'), h: pos(h, 'height', 'extrude') });
+  P.spin = (pts, deg = 360) => (Array.isArray(pts) && pts.length >= 2 ? shape('spin', { pts, deg }) : fail('spin: give [[radius, z], ...] from bottom to top'));
+  const many = (fn, list) => { const k = list.flat().filter(Boolean); if (k.length < (fn === 'cut' ? 2 : 1)) fail(`${fn}: give at least ${fn === 'cut' ? 'a shape and one to take away' : 'one shape'}`); return shape(fn, {}, k); };
+  P.join = (...s) => many('join', s);
+  P.cut = (...s) => many('cut', s);
+  P.hull = (...s) => many('hull', s);
+  P.place = (s, mine, on, theirs, o = {}) => {
+    const a = anchor(s, mine), b = anchor(on, theirs), g = o.gap || 0, sh = o.shift || [0, 0, 0];
+    const n = String(theirs).toLowerCase(), dir = [0, 0, 0];
+    for (const w of n.split(/[-+\s]+/)) { const k = WORDS[w]; if (k) dir[k[0]] = k[1]; }
+    return s.move(b[0] - a[0] + dir[0] * g + sh[0], b[1] - a[1] + dir[1] * g + sh[1], b[2] - a[2] + dir[2] * g + sh[2]);
+  };
+  P.row = (s, n, step) => P.join(Array.from({ length: n }, (_, i) => s.move(step[0] * i, step[1] * i, step[2] * i)));
+  P.grid = (s, nx, ny, dx, dy) => P.join(Array.from({ length: nx * ny }, (_, i) => s.move((i % nx - (nx - 1) / 2) * dx, (Math.floor(i / nx) - (ny - 1) / 2) * dy, 0)));
+  P.ring = (s, n, r) => P.join(Array.from({ length: n }, (_, i) => { const a = i / n * 360; return s.turn(0, 0, a).move(r * Math.cos(a * D2R), r * Math.sin(a * D2R), 0); }));
+  P.part = (name, s, o = {}) => (s && s.kind ? { name: String(name), shape: s, tone: o.tone || '', colour: o.colour } : fail(`part "${name}": give a shape`));
+
+  // Drawing: exact convex pieces where the shape allows, a measured mesh for cut and hull.
+  const convex = (pts) => { let sign = 0; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length], c = pts[(i + 2) % pts.length]; const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); if (Math.abs(cr) < 1e-9) continue; if (sign && Math.sign(cr) !== sign) return false; sign = Math.sign(cr); } return true; };
+  const ccw = (pts) => { let a = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; } return a >= 0 ? pts : pts.slice().reverse(); };
+  const pieces = (s, R, t) => {
+    const R2 = mul(R, s.R), t2 = (() => { const q = app(R, s.t); return [q[0] + t[0], q[1] + t[1], q[2] + t[2]]; })();
+    const a = s.a, b = Math.min(a.b ?? 0.5, 0.3 * Math.min(a.w || a.r * 2 || 9, a.h || 9));
+    switch (s.kind) {
+      case 'box': return [{ g: S.box(-a.w / 2, -a.d / 2, 0, a.w / 2, a.d / 2, a.h, { r: Math.min(a.r, a.w / 2 - 0.01, a.d / 2 - 0.01), b }), R: R2, t: t2 }];
+      case 'cyl': return [{ g: S.cyl(0, 0, a.r, 0, a.h, { n: a.n ?? 24, b: Math.min(0.5, a.r / 4) }), R: R2, t: t2 }];
+      case 'cone': return [{ g: S.lathe([[Math.max(a.r1, 0), 0], [Math.max(a.r2, 0), a.h]].flatMap((p, i) => (i === 0 ? [[0, 0], p] : [p, [0, a.h]])), { n: a.n ?? 24 }), R: R2, t: t2 }];
+      case 'ball': return [{ g: S.lathe(Array.from({ length: 9 }, (_, i) => { const th = -Math.PI / 2 + i / 8 * Math.PI; return [a.r * Math.cos(th), a.r + a.r * Math.sin(th)]; }), { n: a.n ?? 20 }), R: R2, t: t2 }];
+      case 'extrude': if (convex(a.pts)) return [{ g: S.prism(ccw(a.pts), 0, a.h, { b: 0.4 }), R: R2, t: t2 }]; break;
+      case 'spin': if (a.deg >= 360) { try { return [{ g: S.lathe(a.pts, { n: 24 }), R: R2, t: t2 }]; } catch { /* not convex: mesh */ } } break;
+      case 'join': return s.kids.flatMap((k) => pieces(k, R2, t2));
+    }
+    return [{ mesh: true, s, R: R2, t: t2 }];
+  };
+  P.draw = (sc, node, parts) => {
+    const out = [];
+    for (const p of [].concat(parts)) {
+      for (const [i, pc] of pieces(p.shape, I, [0, 0, 0]).entries()) {
+        const id = `${p.name}${i ? '.' + i : ''}`;
+        if (pc.mesh) {
+          if (!K || !M) fail(`part "${p.name}": a cut, hull, tube or uneven profile needs PartKit(S, { mesh, model }) to draw`);
+          const solid = toSolid(pc.s, I, [0, 0, 0]);
+          const m = K.mesh(solid), lines = [];
+          for (let v = 0; v < m.pos.length; v += 3) lines.push(`v ${m.pos[v]} ${m.pos[v + 1]} ${m.pos[v + 2]}`);
+          for (let f = 0; f < m.tri.length; f += 3) lines.push(`f ${m.tri[f] + 1} ${m.tri[f + 1] + 1} ${m.tri[f + 2] + 1}`);
+          free();
+          const part = M.add(sc, node, M.parse(lines.join('\n'), { up: 'z', center: false }), { id, pos: pc.t, tone: p.tone });
+          if (part && pc.R !== I) part.R = pc.R;
+          out.push(part);
+        } else out.push(sc.add(node, pc.g, { id, pos: pc.t, R: pc.R, tone: p.tone || undefined }));
+      }
+    }
+    return out;
+  };
+
+  // Real solids. Every Manifold made in one call is freed at its end (WASM memory is not collected).
+  let made = [];
+  const keep = (m) => { made.push(m); return m; };
+  const free = () => { for (const m of made) { try { m.delete(); } catch { /* freed */ } } made = []; };
+  const mat4 = (R, t) => [R[0], R[3], R[6], 0, R[1], R[4], R[7], 0, R[2], R[5], R[8], 0, t[0], t[1], t[2], 1];
+  const seg = (r) => Math.max(24, Math.min(96, Math.round(r * 4)));
+  function toSolid(s, R, t) {
+    const { Manifold: Mf, CrossSection: CS } = K;
+    const R2 = mul(R, s.R), t2 = (() => { const q = app(R, s.t); return [q[0] + t[0], q[1] + t[1], q[2] + t[2]]; })();
+    const a = s.a, place = (m) => keep(keep(m).transform(mat4(R2, t2)));
+    switch (s.kind) {
+      case 'box': return place(a.r > 0 ? keep(new CS([S.rr(-a.w / 2, -a.d / 2, a.w / 2, a.d / 2, Math.min(a.r, a.w / 2 - 0.01, a.d / 2 - 0.01), 8)])).extrude(a.h) : Mf.cube([a.w, a.d, a.h]).translate([-a.w / 2, -a.d / 2, 0]));
+      case 'cyl': return place(Mf.cylinder(a.h, a.r, a.r, a.n || seg(a.r)));
+      case 'cone': return place(Mf.cylinder(a.h, Math.max(a.r1, 0), Math.max(a.r2, 0), a.n || seg(Math.max(a.r1, a.r2))));
+      case 'ball': return place(Mf.sphere(a.r, a.n || seg(a.r)).translate([0, 0, a.r]));
+      case 'tube': { const n = a.n || seg(a.r); return place(Mf.cylinder(a.h, a.r, a.r, n).subtract(keep(Mf.cylinder(a.h + 2, a.ri, a.ri, n)).translate([0, 0, -1]))); }
+      case 'extrude': return place(keep(new CS([ccw(a.pts)])).extrude(a.h));
+      case 'spin': return place(keep(new CS([ccw([[0, a.pts[0][1]], ...a.pts.map(([r, z]) => [Math.max(r, 0), z]), [0, a.pts[a.pts.length - 1][1]]])])).revolve(seg(Math.max(...a.pts.map((p) => p[0]))), a.deg));
+      case 'join': return keep(Mf.union(s.kids.map((k) => toSolid(k, R2, t2))));
+      case 'cut': return keep(Mf.difference(s.kids.map((k) => toSolid(k, R2, t2))));
+      case 'hull': return keep(Mf.hull(s.kids.map((k) => toSolid(k, R2, t2))));
+    }
+    fail(`unknown shape ${s.kind}`);
+  }
+  const need = (fn) => K || fail(`${fn}: needs PartKit(S, { model: ModelKit(wasm) })`);
+  P.measure = (part) => { need('measure'); try { const m = K.measure(toSolid(part.shape, I, [0, 0, 0])); return { name: part.name, ...m }; } finally { free(); } };
+  P.check = (parts) => {
+    need('check');
+    try {
+      const solids = parts.map((p) => toSolid(p.shape, I, [0, 0, 0]));
+      const each = parts.map((p, i) => ({ name: p.name, ...K.measure(solids[i]) }));
+      const pairs = [];
+      for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
+        const bi = solids[i].boundingBox(), bj = solids[j].boundingBox();
+        const gap = Math.max(...[0, 1, 2].map((k) => Math.max(bj.min[k] - bi.max[k], bi.min[k] - bj.max[k])));
+        if (gap > 2) continue;
+        const both = keep(solids[i].intersect(solids[j])), vol = both.isEmpty() ? 0 : both.volume();
+        pairs.push({ a: parts[i].name, b: parts[j].name, is: vol > 0.5 ? 'CROSSING' : gap <= 0.01 ? 'TOUCHING' : 'NEAR_GAP', overlap: +vol.toFixed(1), gap: +Math.max(gap, 0).toFixed(2) });
+      }
+      const linked = new Set(pairs.filter((p) => p.is !== 'NEAR_GAP').flatMap((p) => [p.a, p.b]));
+      const floating = parts.length > 1 ? parts.map((p) => p.name).filter((n) => !linked.has(n)) : [];
+      return { parts: each, pairs, floating, ok: each.every((e) => e.watertight) && !pairs.some((p) => p.is === 'CROSSING') && !floating.length };
+    } finally { free(); }
+  };
+  P.files = (parts, kind = 'stl') => {
+    need('files');
+    try {
+      const list = [].concat(parts).map((p) => ({ name: p.name, colour: p.colour, solid: toSolid(p.shape, I, [0, 0, 0]) }));
+      const w = { stl: K.stl, obj: K.obj, glb: K.glb, '3mf': K.threeMF }[String(kind).toLowerCase()];
+      return w ? w(list) : fail(`files: kind must be stl, obj, glb or 3mf, got ${kind}`);
+    } finally { free(); }
+  };
+  return P;
+}
+if (typeof module !== 'undefined') module.exports = { ModelKit, PartKit };

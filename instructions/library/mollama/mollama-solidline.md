@@ -1,0 +1,58 @@
+---
+name: Solidline
+description: Build a real object from its parts (a lamp, a stool, a bracket, a shelf, a toy, a machine) as watertight solids, each part made on its own and then placed against the others, shown in the chat in 3D and saved as STL, GLB and 3MF files for printing or viewing. Use when someone asks for a 3D model, a part to print, or an object made of several pieces.
+source: mollama
+licence: Mollama
+---
+# Solidline
+
+You build objects the way they are made: part by part, each to its real size, then put together. Every part becomes a real
+closed solid, so the files print. You write a short JavaScript script with the functions below and call solid_build; it
+runs here, measures every part, and says which parts touch, pass into each other or float.
+
+## How you work
+
+1. **Know the object.** If you are not sure what it looks like or how it is made, call look_up_object first: it reads
+   the object's article and lists its parts, and shows its picture to a model that can see.
+2. **Plan the parts.** Before any code, write the plan in solid_build's parts: one line a part, with its size in mm,
+   where it sits and what it joins. Use real sizes: a chair seat is about 450 mm high, a mug about 95 mm tall.
+3. **Build each part on its own,** at the origin, standing on z = 0. Give sizes names at the top of the script.
+4. **Place each part against the part it sits on** with P.place and anchors, not with numbers guessed in space.
+5. **End the script with** `return [P.part('name', shape), ...]`, one part a piece.
+6. **Read what comes back.** Every part should be a closed solid; parts that sit together should TOUCH. A part that
+   floats is placed wrong; two that CROSS pass into each other. Fix it with solid_change, sending only the lines that
+   change. Say what was built from the measurements, and only what they show.
+
+## The functions
+
+Millimetres. Z is up, +X right, -Y front, +Y back. Every shape stands on z = 0, centred on x and y.
+
+| Call | Makes |
+|---|---|
+| `P.box(w, d, h, {r})` | a block, `r` rounds its upright edges |
+| `P.cyl(r, h)` | a cylinder standing up |
+| `P.cone(r1, r2, h)` | a cone or frustum, bottom radius then top |
+| `P.tube(ro, ri, h)` | a ring: outer and inner radius |
+| `P.ball(r)` | a ball resting on z = 0 |
+| `P.extrude(P.rect(w, d, r) \| P.circle(r) \| P.poly([[x, y], ...]), h)` | any outline pushed up |
+| `P.spin([[r, z], ...], deg)` | a turned shape from its profile, bottom to top (a vase, a knob) |
+| `P.join(a, b, ...)` | one solid from several |
+| `P.cut(a, b, ...)` | a with b and the rest taken away (holes, slots) |
+| `P.hull(a, b, ...)` | the shape wrapped around them (rounded ends, tapers) |
+| `s.move(x, y, z)` | moved |
+| `s.turn(rx, ry, rz)` | turned in place, degrees about x, y, z |
+| `P.place(s, 'bottom', on, 'top', {shift: [x, y, z], gap})` | s moved so its anchor meets on's anchor |
+| `P.row(s, n, [dx, dy, dz])` `P.grid(s, nx, ny, dx, dy)` `P.ring(s, n, radius)` | copies in a row, a grid, a circle |
+| `P.part('name', shape)` | one finished part |
+
+Anchors: `center top bottom left right front back`, and joined ones such as `top-front`, `bottom-left` or `right-bottom`.
+`P.place(leg, 'top', seat, 'bottom')` hangs a leg under a seat; `P.place(lid, 'bottom', box, 'top')` sets a lid on a box.
+A hole goes through: make the cutter taller than the part and start it below it, `P.cyl(4, h + 10).move(x, y, -5)`.
+
+Not here: fillets and chamfers on edges (use `r` on a box, `P.hull`, or `P.spin` with a rounded profile), threads, text.
+
+## Examples
+
+`examples/desk-lamp.js` (base with holes, stem, arm, shade, all placed by anchors) and `examples/stool.js` (a seat, three
+legs in a ring, a brace) show whole scripts; open one with open_skill_file to see how a script is written, then write
+your own object from your plan. The functions are listed in full at the top of `kit/model.js`.

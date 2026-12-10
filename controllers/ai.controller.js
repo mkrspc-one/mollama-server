@@ -4935,6 +4935,127 @@ const CAD_CHANGE = {
         return buildCad(edited.code, { ...input, name: held.name, save_to: held.folder }, context, held.mode);
     }
 };
+// Solidline (Mollama's own skill): an object built from parts with the kit's short functions (P.box, P.cyl, P.place,
+// P.part...), on manifold-3d (Apache-2.0), which makes every part a real watertight solid. The script runs in the chat's
+// sandbox as a Node job beside the kit; each part is measured, which parts touch, cross or float is worked out, and the
+// object is shown in the chat's 3D viewer and offered as STL, GLB and 3MF.
+const SOLIDLINE_FILES = path.join(import.meta.dirname, '..', 'templates', 'solidline');
+export const SOLID_JOB = String.raw`const fs = require('fs'), path = require('path'), vm = require('vm'), { pathToFileURL } = require('url');
+const NAME = __NAME__;
+const say = (o) => console.log('SOLID ' + JSON.stringify(o));
+(async () => {
+  const ctx = { console, Math, Float64Array, Float32Array, Uint32Array, Int32Array, Uint8Array, Array, Map, Set, Object, JSON, Number, String, Error };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('solidline/solid.js', 'utf8') + ';this.SolidKit = SolidKit;', ctx);
+  const S = ctx.SolidKit({ mk: () => ({}), disposer: () => ({}) });
+  const { ModelKit, PartKit } = require(path.resolve('solidline/model.js'));
+  const { default: Module } = await import(pathToFileURL(path.resolve('solidline/manifold.mjs')).href);
+  const wasm = await Module(); wasm.setup();
+  const P = PartKit(S, { model: ModelKit(wasm) });
+  const made = [], part = P.part;
+  P.part = (...a) => { const p = part(...a); made.push(p); return p; };
+  const code = fs.readFileSync(NAME + '.js', 'utf8');
+  let given;
+  try {
+    const fn = vm.runInNewContext('(function (P) {\n' + code + '\n})', { Math, console }, { filename: NAME + '.js', lineOffset: -1 });
+    given = fn(P);
+  } catch (e) {
+    const at = String(e && e.stack || '').match(new RegExp(NAME.replace(/[^\w]/g, '\\$&') + '\\.js:(\\d+)'));
+    say({ error: String(e && e.message || e), line: at ? Number(at[1]) : null });
+    process.exit(1);
+  }
+  const list = (Array.isArray(given) && given.length ? given.flat(3) : made).filter(Boolean);
+  if (!list.length || list.some((p) => !p || !p.shape)) { say({ error: 'the script gave no parts: end it with return [P.part(name, shape), ...], one part for each piece' }); process.exit(1); }
+  const names = new Set();
+  for (const p of list) { if (names.has(p.name)) { say({ error: 'two parts are both called "' + p.name + '": give every part its own name' }); process.exit(1); } names.add(p.name); }
+  let check;
+  try { check = P.check(list); } catch (e) { say({ error: 'the parts could not be made into solids: ' + String(e && e.message || e) }); process.exit(1); }
+  fs.mkdirSync('output', { recursive: true });
+  fs.writeFileSync('output/' + NAME + '.stl', Buffer.from(P.files(list, 'stl')));
+  fs.writeFileSync('output/' + NAME + '.glb', Buffer.from(P.files(list, 'glb')));
+  fs.writeFileSync('output/' + NAME + '.3mf', Buffer.from(P.files(list, '3mf')));
+  fs.writeFileSync('output/' + NAME + '.js', code);
+  fs.writeFileSync('solid-preview.obj', P.files(list, 'obj'));
+  const lo = [0, 1, 2].map((k) => Math.min(...check.parts.map((p) => p.min[k]))), hi = [0, 1, 2].map((k) => Math.max(...check.parts.map((p) => p.min[k] + p.size[k])));
+  say({ parts: check.parts, pairs: check.pairs, floating: check.floating, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)) });
+})().catch((e) => { say({ error: String(e && e.message || e) }); process.exit(1); });
+`;
+const solidFiles = () => [
+    { path: 'solidline/solid.js', buffer: fs.readFileSync(path.join(SOLIDLINE_FILES, 'solid.js')) },
+    { path: 'solidline/manifold.mjs', buffer: fs.readFileSync(path.join(SOLIDLINE_FILES, 'manifold.js')) },
+    { path: 'solidline/manifold.wasm', buffer: fs.readFileSync(path.join(SOLIDLINE_FILES, 'manifold.wasm')) },
+    { path: 'solidline/model.js', buffer: fs.readFileSync(path.join(LIBRARY, 'mollama', 'mollama-solidline', 'kit', 'model.js')) }
+];
+const buildSolid = async (given, input, context) => {
+    const { show, kept, chat, userId } = context;
+    const name = cadName(input?.name, 'object');
+    const code = String(given ?? '').replace(/\r\n/g, '\n').replace(/^```\w*\n|\n```\s*$/g, '').trim();
+    const folder = inHome(String(input?.save_to ?? '').trim() || 'Solidline');
+    const nothing = (why) => ({ content: `Nothing was built. ${why}`, failed: 'failed' });
+    if (!code || code.startsWith(PROGRAM_AWAY)) return nothing('Give the whole script in code, as text, ending with return [P.part(...), ...]; or mend the last one with solid_change.');
+    if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
+    if (/^\s*(?:from|import)\s+(?:build123d|cadquery)\b/m.test(code)) return nothing('A Solidline script is JavaScript with the P functions, not build123d. Write it with P.box, P.cyl, P.cut, P.place and P.part, as the skill page shows.');
+    keepFigure(userId, chat, { code, name, folder, parts: String(input?.parts ?? '').trim() || null }, 'solid');
+    let answer;
+    try {
+        answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__NAME__', () => JSON.stringify(name)), files: [...solidFiles(), { path: `${name}.js`, buffer: Buffer.from(`${code}\n`) }], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
+    } catch (error) {
+        return nothing(error.message);
+    }
+    const line = String(answer.stdout || '').split('\n').find((one) => one.startsWith('SOLID {'));
+    let facts = null;
+    try { facts = JSON.parse(line?.slice(6) || 'null'); } catch { facts = null; }
+    const mend = 'The script is kept. Mend it with solid_change, sending only the lines that change.';
+    if (!facts || facts.error) {
+        const why = answer.timedOut ? 'it ran for longer than three minutes' : answer.killed ? 'the computer it ran on ended it, most likely for using too much memory' : facts?.error || 'it failed';
+        const where = facts?.line ? `\nLine ${facts.line}: ${linesOf(code)[facts.line - 1]?.trim() || ''}` : '';
+        return { content: [`Nothing was built: ${why}.${where}`, !facts && answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2500)}`, mend].filter(Boolean).join('\n'), failed: 'failed', faults: [`Nothing was built: ${why}.`] };
+    }
+    const n = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
+    const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}`);
+    const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
+    const faults = [
+        ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
+        ...facts.floating.map((name_) => `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`)
+    ];
+    const notes = [...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). Fine for a peg in a hole cut for it; otherwise move one so they only touch.`)];
+    const preview = (answer.files || []).find((file) => file.path === 'solid-preview.obj');
+    const made = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
+    const text = preview ? preview.buffer.toString('utf8') : '';
+    const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Model3D format="obj" fileName="${name}.obj">`, text, '</Model3D>', '```'].join('\n') : null;
+    const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes].join('\n');
+    if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults };
+    if (block) show(block, `Object ${name}`);
+    await saveOrOffer({ fn: 'solid_build', folder, made, context });
+    kept?.set('solid_build', (kept.get('solid_build') || 0) + 1);
+    return { content: [`Built ${name} and ${block ? 'it is now shown in the chat\'s 3D viewer' : 'could not draw it in the chat'}; its STL, GLB and 3MF files are offered to the user to save.`, facts_, 'Say what was built from these measurements, and only what they show.'].join('\n') };
+};
+const SOLID_BUILD = {
+    name: 'solid_build',
+    label: 'Solidline build',
+    doing: 'Building the object…',
+    ready: () => sandboxReady(),
+    description: 'Builds an object from parts with the Solidline functions (P.box, P.cyl, P.cut, P.place, P.part...) and shows it in the chat.\nGive: name, the parts plan, then the script, ending with return [P.part(name, shape), ...].\nBack: every part\'s size and whether it is a closed solid, and which parts touch, cross or float. Mend it with solid_change.',
+    parameters: { type: 'object', properties: { name: CAD_NAME, parts: PLAN_PARTS, code: { type: 'string', description: 'The whole script: JavaScript using P, ending with return [P.part(...), ...]' }, unfinished: PART_UNFINISHED, save_to: { type: 'string', description: 'The FilesystemOne folder for its files. Left out, a Solidline folder in the user\'s own folder.' } }, required: ['name', 'code'] },
+    run: async (input, context) => (input?.unfinished === true ? keepPart('solid', input.code, { name: cadName(input?.name, 'object'), folder: inHome(String(input?.save_to ?? '').trim() || 'Solidline') }, context, 'solid_change') : buildSolid(input?.code, input, context))
+};
+const SOLID_CHANGE = {
+    name: 'solid_change',
+    label: 'Solidline build',
+    doing: 'Mending the object…',
+    ready: () => sandboxReady(),
+    description: 'Changes the last script given to solid_build in this chat, then builds, measures and shows it as solid_build does. Give only the pieces that change.',
+    parameters: { type: 'object', properties: { change: CHANGES, add: PART_ADD, unfinished: PART_UNFINISHED, show: { type: 'string', description: 'Lines of the script to read, such as 10-40. Nothing is built.' } } },
+    run: async (input, context) => {
+        const held = chatFigures.get(programKey(context.userId, context.chat))?.solid;
+        if (!held) return { content: 'There is no Solidline script in this chat to change. Build one with solid_build.', failed: 'failed' };
+        if (String(input?.show ?? '').trim()) return { content: shownLines(held.code, input.show) };
+        const edited = editHeld(held.code, input);
+        if (edited.problem) return { content: `Nothing was changed or built. ${edited.problem}`, failed: 'failed' };
+        if (input?.unfinished === true) return keepPart('solid', edited.code, held, context, 'solid_change');
+        return buildSolid(edited.code, { name: held.name, save_to: held.folder, parts: held.parts }, context);
+    }
+};
 const CAD_EXPORT = {
     name: 'cad_export',
     label: 'CadSmith export',
@@ -5962,6 +6083,7 @@ const SKILL_FUNCTIONS = {
     'medical-medicare-drug-stats': [MEDICARE_SPENDING],
     'anthropic-algorithmic-art': ART_FUNCTIONS,
     'cadsmith-make-model': [LOOK_UP_OBJECT, SHAPE_BUILD, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
+    'mollama-solidline': [LOOK_UP_OBJECT, SOLID_BUILD, SOLID_CHANGE],
     'cadsmith-edit-model': [LOOK_UP_OBJECT, SHAPE_BUILD, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
     'cadsmith-make-mechanism': [LOOK_UP_OBJECT, MECH_RUN, CAD_CHANGE],
     'cadsmith-export-model': [CAD_EXPORT],
