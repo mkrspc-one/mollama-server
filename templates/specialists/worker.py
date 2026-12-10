@@ -50,24 +50,14 @@ image.save('out.png')
 del pipe
 gc.collect()
 torch.cuda.empty_cache()
-# A closed copy for printing: a mesh that is only its visible surface (TRELLIS's) is filled as voxels and its outside
-# traced again with marching cubes, then smoothed a little, so it is one watertight solid of the same size.
+# A closed copy for printing. A textured mesh repeats the points along its texture seams, so it reads as open though
+# its surface is closed: the points are joined (the triangles stay exactly as made), and a hole that is really there is
+# filled. Nothing is remeshed, so every detail is kept.
 def closed(mesh):
-    import trimesh, mcubes
-    if mesh.is_watertight:
-        return mesh
-    pitch = float(max(mesh.extents)) / 220
-    grid = mesh.voxelized(pitch).fill()
-    filled = np.pad(grid.matrix.astype(np.float32), 1)
-    verts, faces = mcubes.marching_cubes(filled, 0.5)
-    out = trimesh.Trimesh(trimesh.transform_points(verts - 1, grid.transform), faces, process=True)
-    trimesh.smoothing.filter_taubin(out, iterations=8)
-    # Thinned to about 60,000 triangles, kept only when it stays closed.
-    try:
-        thin = out.simplify_quadric_decimation(face_count=60000)
-        if thin.is_watertight: out = thin
-    except Exception:
-        pass
+    import trimesh
+    out = trimesh.Trimesh(np.asarray(mesh.vertices), np.asarray(mesh.faces), process=True)
+    if not out.is_watertight:
+        trimesh.repair.fill_holes(out)
     out.fix_normals()
     return out
 def textured(mesh, size=1024):
