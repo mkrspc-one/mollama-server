@@ -195,6 +195,11 @@ const ERROR_TABLE = {
         message: 'Nothing exists at this address.',
         action: 'The address may have been written from memory instead of found. Ask the model to search for the file again.'
     },
+    REMOTE_REFUSED: {
+        status: 502,
+        message: 'The site refused to let this address be read.',
+        action: 'It may need a sign-in or a subscription. Open it in a new tab.'
+    },
     REMOTE_BUSY: {
         status: 503,
         message: 'The site is limiting how often its files can be loaded.',
@@ -1899,7 +1904,7 @@ export const createFilesClient = ({ baseUrl, accessToken }) => {
 };
 
 export const MAX_REMOTE_BYTES = 50 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
+const MAX_REDIRECTS = 5;
 
 export const isPublicAddress = (address) => {
     const family = net.isIP(address);
@@ -1931,7 +1936,7 @@ const realRemote = {
     request: (url, pinned) => new Promise((resolve, reject) => {
         const request = https.get(url, {
             timeout: 20000,
-            headers: { 'User-Agent': 'Mollama/1.0 (local file viewer)', Accept: '*/*' },
+            headers: { 'User-Agent': 'Mollama/1.0 (+https://www.mollama.one; reads pages for a chat)', Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', 'Accept-Language': 'en' },
             lookup: (hostname, options, callback) => (options?.all
                 ? callback(null, [{ address: pinned.address, family: pinned.family }])
                 : callback(null, pinned.address, pinned.family))
@@ -1988,9 +1993,11 @@ export const fetchRemote = async (address, redirects = 0, retried = false) => {
         await new Promise((resolve) => setTimeout(resolve, remoteRetryMs));
         return fetchRemote(url.href, redirects, true);
     }
-    if (response.status !== 200) {
+    // Any success counts: PubMed answers its pages with 203.
+    if (!(response.status >= 200 && response.status < 300)) {
         response.stream?.destroy?.();
-        throw new OllamaError([404, 410].includes(response.status) ? 'REMOTE_NOT_FOUND' : 'REMOTE_FAILED', `status ${response.status}`);
+        const code = [404, 410].includes(response.status) ? 'REMOTE_NOT_FOUND' : [401, 402, 403, 451].includes(response.status) ? 'REMOTE_REFUSED' : 'REMOTE_FAILED';
+        throw new OllamaError(code, `status ${response.status}`);
     }
     if (Number(response.headers['content-length']) > MAX_REMOTE_BYTES) {
         response.stream?.destroy?.();
@@ -2240,7 +2247,14 @@ export const readPage = async (address) => {
         size += chunk.length;
         if (size >= MAX_PAGE_BYTES) break;
     }
-    const raw = Buffer.concat(chunks).toString('utf8');
+    const bytes = Buffer.concat(chunks);
+    const charset = (String(contentType || '').match(/charset=["']?([\w-]+)/i) || bytes.subarray(0, 2048).toString('latin1').match(/<meta[^>]+charset=["']?([\w-]+)/i) || [])[1];
+    let raw;
+    try {
+        raw = new TextDecoder(charset || 'utf-8').decode(bytes);
+    } catch {
+        raw = bytes.toString('utf8');
+    }
     if (!type.includes('html') && !/^\s*<(?:!doctype|html)/i.test(raw)) return { title: '', content: raw, links: [], media: [], embedded: [], file: type || null };
 
     const title = decodeEntities((raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/\s+/g, ' ').trim());
@@ -2256,16 +2270,37 @@ export const readPage = async (address) => {
         ...absolute(/<meta\s[^>]*?(?:property|name)\s*=\s*["']og:(?:image|video|audio)[^"']*["'][^>]*?content\s*=\s*["']([^"']+)["']/gi),
         ...absolute(/<(?:img|source|video|audio|embed)\s[^>]*?(?:data-src|src)\s*=\s*["']([^"'#]+)["']/gi)
     ])];
-    const content = decodeEntities(raw
-        .replace(/<(script|style|noscript|svg|head|template)\b[\s\S]*?<\/\1>/gi, ' ')
+    const textOf = (html) => decodeEntities(html
+        .replace(/<(script|style|noscript|svg|head|template|nav|header|footer|aside|form|select|button)\b[\s\S]*?<\/\1>/gi, ' ')
         .replace(/<!--[\s\S]*?-->/g, ' ')
         .replace(/<\/(?:p|div|li|h\d|tr|section|article|pre|blockquote)>|<br\s*\/?>/gi, '\n')
         .replace(/<[^>]+>/g, ' '))
         .replace(/[ \t\r]+/g, ' ')
         .replace(/ ?\n[ \n]*/g, '\n')
         .trim();
+    // A page's own article or main part, when it has one with real text, so menus do not take the model's room.
+    const whole = textOf(raw);
+    const part = [...raw.matchAll(/<(article|main)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((match) => textOf(match[2])).sort((a, b) => b.length - a.length)[0] || '';
+    const content = part.length >= 400 && part.length >= whole.length * 0.3 ? part : whole;
     const embedded = [...new Set(raw.replace(/\\\//g, '/').match(/https:\/\/[^\s"'<>\\)]+/g) || [])].slice(0, 2000);
-    return { title, content, links, media, embedded, file: null };
+    return { title, content, links, media, embedded, file: null, unreadable: unreadableOf(title, content, raw) };
+};
+
+// A page that came back but holds no page: a robot check, a shell drawn by JavaScript, or a "not found" page sent as a
+// success. Staging chats of 2026-12-07 had ClinicalTrials.gov give its reCAPTCHA page and its empty JavaScript shell, and a
+// shop give "Whoops, we couldn't find that.", each read by the model as the page.
+const BOT_CHECK = /checking your browser|cookies must be enabled|enable cookies|just a moment\.\.\.|attention required|verify (?:that )?you are (?:a )?human|are you a robot|captcha|unusual traffic|request (?:was )?blocked|access denied/i;
+const NEEDS_SCRIPT = /enable javascript|javascript is (?:disabled|required|not enabled)|requires javascript|turn on javascript/i;
+const SOFT_MISSING = /\b(?:404|page not found|not found|could ?n['’]?t find|can['’]?t find|cannot find|no longer available|does not exist|whoops)\b/i;
+export const unreadableOf = (title, content, raw = '') => {
+    const text = String(content ?? '');
+    const head = `${title}\n${text.slice(0, 600)}`;
+    if (BOT_CHECK.test(head) && text.length < 3000) return 'blocked';
+    if (SOFT_MISSING.test(title) && text.length < 4000) return 'missing';
+    if (text.length < 1500 && NEEDS_SCRIPT.test(head)) return 'script';
+    if (text.length < 400 && (String(raw).match(/<script\b/gi) || []).length >= 3) return 'script';
+    if (!text.trim()) return 'empty';
+    return null;
 };
 
 // Tool servers. Each state says what is true now; "needs" says what has to be true for the server to be usable.

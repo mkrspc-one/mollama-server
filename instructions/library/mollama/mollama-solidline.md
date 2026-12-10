@@ -1,6 +1,6 @@
 ---
 name: Solidline
-description: Build a real object from its parts (a lamp, a stool, a bracket, a shelf, a toy, a machine) as watertight solids, each part made on its own and then placed against the others, shown in the chat in 3D and saved as STL, GLB and 3MF files for printing or viewing. Use when someone asks for a 3D model, a part to print, or an object made of several pieces.
+description: Build a real object from its parts (a lamp, a stool, a bracket, a shelf, a toy, a machine) as watertight solids, each part made on its own and then placed against the others, shown in the chat in 3D and saved as STL, GLB and 3MF files for printing or viewing, with a drawing of its front, top and side views (SVG). Use when someone asks for a 3D model, a part to print, or an object made of several pieces.
 source: mollama
 licence: Mollama
 ---
@@ -48,6 +48,7 @@ Millimetres. Z is up, +X right, -Y front, +Y back. Every shape stands on z = 0, 
 Anchors: `center top bottom left right front back`, and joined ones such as `top-front`, `bottom-left` or `right-bottom`.
 `P.place(leg, 'top', seat, 'bottom')` hangs a leg under a seat; `P.place(lid, 'bottom', box, 'top')` sets a lid on a box.
 A hole goes through: make the cutter taller than the part and start it below it, `P.cyl(4, h + 10).move(x, y, -5)`.
+A pin, axle or bolt through a part: place the pin first, then cut its hole with the pin itself, `wheel = P.cut(wheel, axle)`, so they touch and do not cross. Do it for every part the pin passes through.
 
 Not here: fillets and chamfers on edges (use `r` on a box, `P.hull`, or `P.spin` with a rounded profile), threads, text.
 

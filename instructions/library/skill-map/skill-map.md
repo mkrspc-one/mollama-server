@@ -15,7 +15,7 @@ A long answer has no limit: a visual for each part that needs one.
 | Need | Skill | Done by |
 |---|---|---|
 | A fact or short answer | none | your words |
-| News, prices, anything recent | Web Search | web_search, web_fetch (while search is on) |
+| News, prices, rates, anything recent | Web Search | current_data, web_search, web_fetch (while search is on) |
 | Steps, a comparison, a plan | Rich Markdown First | Markdown tables, lists, Mermaid |
 | A diagram, tree or table; explaining how a thing works | Components (always on) | a component block in the reply, never a saved file |
 | A page with several connected figures | Visual Explainer | visual_explainer_render |

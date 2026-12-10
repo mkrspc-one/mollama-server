@@ -295,8 +295,9 @@ const liveCatalogue = async (query, hardware, { picks = true, downloadable = fal
     const models = await libraryModels();
     const limit = downloadable ? Number(query?.limit) || CATALOGUE_LIMIT : Infinity;
     const words = String(query?.q || '').toLowerCase().split(/[\s:]+/).filter(Boolean);
-    // A word such as 7b asks for that size of a model, unless it is part of a model's name.
-    const sizes = words.filter((word) => SIZE_WORD.test(word) && !models.some((model) => squash(model.name).includes(squash(word))));
+    // A word such as 7b asks for that size of a model when some model comes in that size; "qwen 7b" is Qwen at 7b, never
+    // a model whose name happens to hold the letters (27b).
+    const sizes = words.filter((word) => SIZE_WORD.test(word) && models.some((model) => model.sizes.some((own) => own.toLowerCase() === word)));
     const terms = words.filter((word) => !sizes.includes(word));
     const purpose = query?.purpose || null;
     const can = String(query?.can || '').split(',').filter(Boolean);
@@ -3424,21 +3425,175 @@ export const runawayAt = (text) => {
     return cut + (source.slice(cut, cut + 3).match(/^[.!?)\]"']*/)?.[0].length || 0);
 };
 const SEARCH_CONTEXT = 16384;
+// Trusted, often updated sources read by this server itself (current_data): fixed public addresses that take no key and
+// whose makers allow automated reading (public data and official feeds; checked 2026-12-09). News outlets' own feeds were
+// left out: BBC's, NPR's and The Guardian's allow personal use only. No keyless source of share prices allows it either.
+const WORLD_BANK_MEASURES = { gdp: ['NY.GDP.MKTP.CD', 'US dollars'], gdp_growth: ['NY.GDP.MKTP.KD.ZG', '% a year'], gdp_per_person: ['NY.GDP.PCAP.CD', 'US dollars'], inflation: ['FP.CPI.TOTL.ZG', '% a year, consumer prices'], unemployment: ['SL.UEM.TOTL.ZS', '% of the labour force'], population: ['SP.POP.TOTL', 'people'] };
+const NEWS_FEEDS = {
+    economy: { source: 'Federal Reserve press releases', address: 'https://www.federalreserve.gov/feeds/press_all.xml' },
+    economy_eu: { source: 'European Central Bank press releases', address: 'https://www.ecb.europa.eu/rss/press.html' },
+    health: { source: 'FDA press releases', address: 'https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/press-releases/rss.xml' },
+    government: { source: 'US Federal Register', address: 'https://www.federalregister.gov/api/v1/documents.json?per_page=8&order=newest&fields[]=title&fields[]=publication_date&fields[]=html_url&fields[]=abstract&fields[]=agencies' },
+    technology: { source: 'Hacker News', address: 'https://hacker-news.firebaseio.com/v0/topstories.json' },
+    science: { source: 'arXiv', address: 'https://export.arxiv.org/api/query' }
+};
+// Search results from these sites are put first and marked trusted: news agencies and papers of record, official
+// statistics, central banks, regulators, journals and reference works.
+const TRUSTED_SITES = /(?:^|\.)(?:reuters\.com|apnews\.com|bbc\.(?:co\.uk|com)|ft\.com|wsj\.com|bloomberg\.com|economist\.com|cnbc\.com|nytimes\.com|theguardian\.com|npr\.org|nasdaq\.com|sec\.gov|federalreserve\.gov|ecb\.europa\.eu|europa\.eu|bls\.gov|bea\.gov|census\.gov|treasury\.gov|worldbank\.org|imf\.org|oecd\.org|ons\.gov\.uk|bankofengland\.co\.uk|who\.int|nih\.gov|cdc\.gov|fda\.gov|nature\.com|science\.org|thelancet\.com|nejm\.org|arxiv\.org|techcrunch\.com|theverge\.com|arstechnica\.com|wired\.com|wikipedia\.org|[a-z0-9-]+\.gov|[a-z0-9-]+\.gov\.[a-z]{2})$/i;
+export const trustedSite = (address) => {
+    try {
+        return TRUSTED_SITES.test(new URL(address).hostname);
+    } catch {
+        return false;
+    }
+};
+// The items of an RSS or Atom feed.
+export const feedItems = (xml) => [...String(xml).matchAll(/<(item|entry)\b[\s\S]*?<\/\1>/gi)].map(([block]) => {
+    const tag = (name) => xmlText(String(block.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'i'))?.[1] ?? '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1'));
+    const link = (tag('link') || block.match(/<link\b[^>]*href=["']([^"']+)["']/i)?.[1] || '').replace(/^http:\/\//i, 'https://').replace(/^(https:\/\/[^/]+)\/\/+/, '$1/');
+    return { title: tag('title'), link, date: tag('pubDate') || tag('published') || tag('updated') || tag('dc:date'), summary: tag('description') || tag('summary') };
+}).filter((item) => item.title);
+let worldBankCountries = null;
+const COUNTRY_NAMES = { us: 'USA', usa: 'USA', america: 'USA', unitedstates: 'USA', uk: 'GBR', britain: 'GBR', greatbritain: 'GBR', england: 'GBR', korea: 'KOR', southkorea: 'KOR', russia: 'RUS', iran: 'IRN', egypt: 'EGY', vietnam: 'VNM', eu: 'EUU', europeanunion: 'EUU', eurozone: 'EMU', euroarea: 'EMU', world: 'WLD' };
+const worldBankCountry = async (named) => {
+    const wanted = String(named ?? '').trim().toLowerCase();
+    if (!wanted) return null;
+    if (!worldBankCountries) worldBankCountries = ((await medicalJson('https://api.worldbank.org/v2/country?format=json&per_page=400'))[1] || []);
+    const plain = (text) => String(text).toLowerCase().replace(/[^a-z]/g, '');
+    return worldBankCountries.find((one) => [one.id, one.iso2Code].some((code) => code.toLowerCase() === wanted))
+        || worldBankCountries.find((one) => plain(one.name) === plain(wanted))
+        || worldBankCountries.find((one) => one.id === COUNTRY_NAMES[plain(wanted)])
+        || (plain(wanted).length >= 4 ? worldBankCountries.find((one) => plain(one.name).startsWith(plain(wanted))) : null)
+        || null;
+};
+const CITE = 'Cite the source and its date in your answer; use only these figures, never others from memory.';
+export const readCurrent = async (given) => {
+    // Small models leave kind out or give a wrong one beside the fields of the right one.
+    const named = String(given?.kind ?? '').trim();
+    const kind = named === 'news' || (!/^(exchange_rate|economy|interest_rates)$/.test(named) && NEWS_FEEDS[given?.topic]) ? 'news'
+        : named === 'economy' && !given?.country && NEWS_FEEDS[given?.topic] ? 'news'
+            : /^(exchange_rate|economy|interest_rates)$/.test(named) ? named
+                : given?.from && given?.to ? 'exchange_rate' : given?.country ? 'economy' : /rate/i.test(named) ? 'interest_rates' : named;
+    if (kind === 'exchange_rate') {
+        const from = String(given.from ?? '').toUpperCase().match(/[A-Z]{3}/)?.[0];
+        const to = [...new Set(String(given.to ?? '').toUpperCase().match(/[A-Z]{3}/g) || [])].filter((code) => code !== from).slice(0, 10);
+        if (!from || to.length === 0) return { content: 'Nothing was read. Give from and to as currency codes, such as from USD to EUR,GBP.', failed: 'failed' };
+        const address = `https://api.frankfurter.dev/v1/latest?base=${from}&symbols=${to.join(',')}`;
+        const body = await medicalJson(address);
+        const rates = Object.entries(body.rates || {});
+        if (rates.length === 0) return { content: `The European Central Bank publishes no rate between ${from} and ${to.join(', ')}. Say so; for other currencies use web_search.` };
+        return { content: `${rates.map(([code, rate]) => `1 ${from} = ${rate} ${code}`).join('\n')}\nSource: European Central Bank reference rates through Frankfurter (${address}), for ${body.date}. Set once each working day at about 16:00 CET; a bank or card rate differs. ${CITE}` };
+    }
+    if (kind === 'economy') {
+        const measure = WORLD_BANK_MEASURES[given.measure] ? given.measure : 'gdp';
+        const country = await worldBankCountry(given.country);
+        if (!country) return { content: `Nothing was read: ${given.country ? `the World Bank has no country called ${clip(given.country, 60)}` : 'give country'}. Use the country's name or its code, such as Germany or DE.`, failed: 'failed' };
+        const [code, unit] = WORLD_BANK_MEASURES[measure];
+        const address = `https://api.worldbank.org/v2/country/${country.id}/indicator/${code}?format=json&mrv=6`;
+        const rows = ((await medicalJson(address))[1] || []).filter((row) => row.value !== null);
+        if (rows.length === 0) return { content: `The World Bank has no ${measure.replace(/_/g, ' ')} figures for ${country.name}. Say so.` };
+        const shown = (value) => (Math.abs(value) >= 1e9 ? `${(value / 1e9).toLocaleString('en-GB', { maximumFractionDigits: 1 })} billion` : Math.abs(value) >= 1e6 ? `${(value / 1e6).toLocaleString('en-GB', { maximumFractionDigits: 1 })} million` : value.toLocaleString('en-GB', { maximumFractionDigits: 2 }));
+        return { content: `${rows[0].indicator.value}, ${country.name} (${unit}):\n${rows.map((row) => `${row.date}: ${shown(row.value)}`).join('\n')}\nSource: World Bank (${address}). Yearly figures: the latest year shown is the latest published, usually a year or two behind. ${CITE}` };
+    }
+    if (kind === 'interest_rates') {
+        const address = 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=20';
+        const rows = (await medicalJson(address)).data || [];
+        const latest = rows.filter((row) => row.record_date === rows[0]?.record_date);
+        if (latest.length === 0) return { content: 'The US Treasury gave no rates just now. Say so.', failed: 'failed' };
+        return { content: `Average interest rates on US Treasury securities, ${latest[0].record_date}:\n${latest.map((row) => `${row.security_desc} (${row.security_type_desc}): ${row.avg_interest_rate_amt}%`).join('\n')}\nSource: US Treasury Fiscal Data (${address}), monthly. For the Federal Reserve's policy rate use current_data news with topic economy. ${CITE}` };
+    }
+    if (kind === 'news') {
+        const topic = NEWS_FEEDS[given.topic] ? given.topic : null;
+        if (!topic) return { content: `Nothing was read. Give topic: ${Object.keys(NEWS_FEEDS).join(', ')}. For business or company news use web_search.`, failed: 'failed' };
+        const { source, address } = NEWS_FEEDS[topic];
+        let items;
+        let read = address;
+        if (topic === 'government') {
+            items = ((await medicalJson(address)).results || []).map((one) => ({ title: one.title, link: one.html_url, date: one.publication_date, summary: [one.agencies?.map((agency) => agency.name).filter(Boolean).join(', '), one.abstract].filter(Boolean).join(': ') }));
+        } else if (topic === 'technology') {
+            const ids = (await medicalJson(address)).slice(0, 10);
+            items = (await Promise.all(ids.map((id) => medicalJson(`https://hacker-news.firebaseio.com/v0/item/${Number(id)}.json`).catch(() => null)))).filter((one) => one?.title)
+                .map((one) => ({ title: one.title, link: one.url || `https://news.ycombinator.com/item?id=${one.id}`, date: new Date(one.time * 1000).toISOString().slice(0, 16).replace('T', ' '), summary: `${one.score} points, ${one.descendants ?? 0} comments: https://news.ycombinator.com/item?id=${one.id}` }));
+        } else if (topic === 'science') {
+            const words = String(given.query ?? '').replace(/[^\p{L}\p{N} -]/gu, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 8);
+            if (words.length === 0) return { content: 'Nothing was read. Give query: what the papers are about.', failed: 'failed' };
+            read = `${address}?search_query=${encodeURIComponent(words.map((word) => `all:${word}`).join(' AND '))}&sortBy=submittedDate&sortOrder=descending&max_results=8`;
+            items = feedItems(await medicalText(read)).map((one) => ({ ...one, summary: clip(one.summary, 300) }));
+        } else {
+            items = feedItems(await medicalText(address));
+        }
+        items = items.slice(0, 8);
+        if (items.length === 0) return { content: `${source} gave nothing just now. Say so.` };
+        return { content: `The latest from ${source}:\n${items.map((one) => `- ${one.title}${one.date ? ` (${one.date})` : ''}: ${one.link}${one.summary ? `\n  ${clip(one.summary.replace(/\s+/g, ' '), 300)}` : ''}`).join('\n')}\nSource: ${read}. Read an item with web_fetch for more. ${CITE}` };
+    }
+    return { content: 'Nothing was read. Give kind: exchange_rate, economy, interest_rates or news.', failed: 'failed' };
+};
+// The official machine copy of a page whose own site turns automated readers away: PubMed's pages need cookies and
+// ClinicalTrials.gov's are a JavaScript shell behind a robot check, but both have public data addresses for the same record.
+const readerCopy = async (address) => {
+    const pmid = String(address).match(/^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{5,9})/i)?.[1];
+    if (pmid) return { source: 'PubMed', ...(await PUBMED_SEARCH.run({ pmids: [pmid] })) };
+    const nct = String(address).match(/^https:\/\/(?:www\.)?clinicaltrials\.gov\/(?:study|ct2\/show)\/(NCT\d{8})/i)?.[1];
+    if (nct) return { source: 'ClinicalTrials.gov', ...(await TRIALS_SEARCH.run({ nct_id: nct })) };
+    return null;
+};
+const READ_FAILED = {
+    REMOTE_NOT_FOUND: 'Nothing is at that address (not found).',
+    missing: 'The site answered with a "not found" page.',
+    REMOTE_REFUSED: 'The site refuses automated reading of that page: it may need a sign-in or a subscription.',
+    blocked: 'The site showed a robot check instead of the page.',
+    script: 'The page is drawn by JavaScript, so no text came from it.',
+    empty: 'The page came back empty.',
+    REMOTE_BUSY: 'The site is limiting how often it is read.'
+};
+// What a model is told when a page cannot be read: why, what the search said of it, and the next addresses to try.
+// Bench and staging chats of 2026-12-01 to 2026-12-08 had small models give up or guess after a 404 or an empty read.
+const unreadPage = (address, why, web) => {
+    const found = web?.found.get(address);
+    const others = [...(web?.found.keys() || [])].filter((one) => one !== address && !web.tried.has(one)).slice(0, 3);
+    return [
+        `Could not read ${address}. ${READ_FAILED[why] || 'The site did not answer as expected.'}`,
+        !found && why === 'REMOTE_NOT_FOUND' ? 'That address was not in any search result in this reply, so it may have been written from memory: search, then read an address the search gave.' : '',
+        found?.content ? `What the search result said of it (a short extract from the search, not the whole page): ${found.title}: ${clip(found.content, 1200)}` : '',
+        others.length > 0 ? `Read one of these instead: ${others.join(' , ')}` : 'Search again with other words, or use current_data for rates, economic figures and official news.',
+        'In your answer, say plainly that this page could not be read, and use only what you did read; never fill the gap from memory.'
+    ].filter(Boolean).join('\n');
+};
 const SEARCH_TOOLS = [
     {
         type: 'function',
         function: {
             name: 'web_search',
-            description: 'Search the web. Returns the title, address and text of the best matching pages. The user turned web search on for this chat: use it for facts, figures, sources and pictures in place of recalling them, and search again when the first results fall short.',
-            parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to search for' } }, required: ['query'] }
+            description: 'Search the web. Returns the title, address and text of the best matching pages, trusted sources first. Use it for facts, figures, sources and pictures in place of recalling them, and search again with other words when the first results fall short.',
+            parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to search for, in plain words' } }, required: ['query'] }
         }
     },
     {
         type: 'function',
         function: {
             name: 'web_fetch',
-            description: 'Read one web page. Returns its text and the addresses of the links on it.',
+            description: 'Read one web page, by an address a search gave you. Returns its text and the addresses of the links on it.',
             parameters: { type: 'object', properties: { url: { type: 'string', description: 'The https address of the page' } }, required: ['url'] }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'current_data',
+            description: 'Reads trusted sources that are kept up to date, straight from their own public data. kind exchange_rate: today\'s rate (European Central Bank). economy: a country\'s gdp, gdp_growth, gdp_per_person, inflation, unemployment or population by year (World Bank). interest_rates: US Treasury rates. news: the latest from the Federal Reserve (topic economy), the European Central Bank (economy_eu), the FDA (health), the US Federal Register (government), Hacker News (technology) or arXiv papers (science, give query). Each answer gives its source, date and address: cite them. For share prices and company news use web_search.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    kind: { type: 'string', enum: ['exchange_rate', 'economy', 'interest_rates', 'news'] },
+                    from: { type: 'string', description: 'exchange_rate: currency code, such as USD' },
+                    to: { type: 'string', description: 'exchange_rate: currency codes, such as EUR,GBP' },
+                    country: { type: 'string', description: 'economy: the country, such as Germany or DE' },
+                    measure: { type: 'string', enum: Object.keys(WORLD_BANK_MEASURES) },
+                    topic: { type: 'string', enum: Object.keys(NEWS_FEEDS) },
+                    query: { type: 'string', description: 'news about science: what the papers are about' }
+                },
+                required: ['kind']
+            }
         }
     }
 ];
@@ -3454,6 +3609,7 @@ const toolInput = (name, raw) => {
             args = {};
         }
     }
+    if (name === 'current_data') return Object.entries(args || {}).filter(([, value]) => value !== undefined && value !== null && value !== '').map(([key, value]) => `${key}: ${value}`).join(', ').slice(0, 500);
     return String((name === 'web_fetch' ? args?.url : args?.query) ?? '').trim().slice(0, 500);
 };
 
@@ -3741,7 +3897,7 @@ export const writtenToolCalls = (text) => readTextCalls(text, SEARCH_TOOLS);
 const CALL_JUNK = /\[\/?TOOL_CALLS\]|\[CALL_ID\]\w*|<\|python_tag\|>|<\/?(?:tool_calls?|function_calls?)>|<([a-z]+_[a-z_]+)\b[^<>]*\/?>(?:[^<]*<\/\1\s*>)?|<\/[a-z]+_[a-z_]+\s*>/g;
 // A small model's call written as labelled lines ("SKILL: run_program", "PARAMETERS:", key: value lines, then the bare name).
 const WORDED_CALL = /(^|\n)[ \t*]*(?:SKILL|TOOL|FUNCTION|ACTION|CALL)[ \t*]*:[ \t*]*[\w .-]{2,64}[ \t]*\n(?:[ \t]*\n)*[ \t*]*(?:PARAMETERS|ARGUMENTS|ARGS|INPUT)[ \t*]*:[^\n]*(?:\n[ \t]*[\w-]+[ \t]*:[^\n]*)*(?:(?:\n[ \t]*)*\n[ \t]*[a-z]+_[a-z_]+[ \t]*(?=\n|$))?/g;
-const OWN_FUNCTION_NAMES = /^(?:ask_user|open_skill|find_skill|open_skill_file|open_component|save_note|calculator|date_time|web_search|read_web_page|run_program|change_program|compress_context|find_earlier|save_to_files|list_my_files|read_my_file|find_in_my_files|index_my_folder)$/;
+const OWN_FUNCTION_NAMES = /^(?:ask_user|open_skill|find_skill|open_skill_file|open_component|save_note|calculator|date_time|web_search|current_data|read_web_page|run_program|change_program|compress_context|find_earlier|save_to_files|list_my_files|read_my_file|find_in_my_files|index_my_folder)$/;
 export const callResidue = (text) => {
     const source = String(text ?? '');
     const parts = source.split(/(```[\s\S]*?(?:```|$))/);
@@ -3799,18 +3955,46 @@ const nearestFunction = (name, names) => {
         || names.find((one) => closeTo(plain(one), asked, 2))
         || null;
 };
-const runSearchTool = async (name, input) => {
+// web holds what this reply's searches found and which pages it tried, so a page that cannot be read is answered with
+// what the search said of it and the next results to read.
+export const newWebMemory = () => ({ found: new Map(), tried: new Set(), heard: [] });
+export const runSearchTool = async (name, input, given = {}, web = newWebMemory()) => {
     const text = (content) => ({ content, failed: null });
     try {
+        if (name === 'current_data') {
+            try {
+                return await readCurrent(given);
+            } catch (error) {
+                logger.warn('[Chat] Current data not read', { kind: given?.kind || null, code: error?.code || null, detail: error?.detail || error?.message || null });
+                return { content: `The source could not be read just now (${error?.code === 'REMOTE_BUSY' ? 'it is busy' : 'it did not answer as expected'}). Say so, and try web_search; never answer from memory as if it had been read.`, failed: 'unreachable' };
+            }
+        }
         if (!input) return text('The tool was called with nothing to look up.');
         if (name === 'web_search') {
-            const results = (await searchWeb(input)).map((result) => ({ title: clip(result.title, 200), url: result.url, content: clip(result.content, 1500) }));
-            return text(results.length > 0 ? JSON.stringify(results) : 'The search found nothing.');
+            // A query with no word in it ("+") is refused by the search service: say so before asking it.
+            if (!/[\p{L}\p{N}]{2,}/u.test(input)) return { content: 'Nothing was searched: give words to search for, such as "euro area inflation November 2026".', failed: 'failed' };
+            const results = (await searchWeb(input)).map((result) => ({ title: clip(result.title, 200), url: result.url, content: clip(result.content, 1500), ...(trustedSite(result.url) ? { trusted: true } : {}) }))
+                .sort((a, b) => Number(Boolean(b.trusted)) - Number(Boolean(a.trusted)));
+            for (const result of results) if (!web.found.has(result.url)) web.found.set(result.url, result);
+            return text(results.length > 0 ? JSON.stringify(results) : 'The search found nothing. Search again with fewer or other words.');
         }
         if (name === 'web_fetch') {
             if (!/^https:\/\//i.test(input)) return text('web_fetch needs a full address that starts with https://');
-            const page = await readPage(input);
-            return text(JSON.stringify({ title: clip(page?.title, 200), content: clip(page?.content, 8000), links: (page?.links || []).slice(0, 80) }));
+            web.tried.add(input);
+            let page = null;
+            let why = null;
+            try {
+                page = await readPage(input);
+                why = page?.unreadable || null;
+            } catch (error) {
+                if (!READ_FAILED[error?.code] && error?.code !== 'REMOTE_FAILED') throw error;
+                why = error.code;
+                logger.warn('[Chat] Web page not read', { code: error.code, detail: error.detail || null });
+            }
+            if (!why) return text(JSON.stringify({ title: clip(page?.title, 200), content: clip(page?.content, 8000), links: (page?.links || []).slice(0, 80) }));
+            const copy = await readerCopy(input).catch(() => null);
+            if (copy && !copy.failed) return text(`${input} turns automated readers away, so this is the same record from ${copy.source}'s public data:\n${copy.content}`);
+            return { content: unreadPage(input, why, web), failed: 'unreachable' };
         }
         return text(`There is no tool called ${name}.`);
     } catch (error) {
@@ -4567,6 +4751,7 @@ const askUserTool = (chat) => ({
 const DOING = {
     web_search: 'Searching the web…',
     web_fetch: 'Reading a web page…',
+    current_data: 'Reading a trusted source…',
     read_web_page: 'Reading a web page…',
     open_skill: 'Opening a skill…',
     open_skill_file: "Reading one of a skill's files…",
@@ -4977,9 +5162,10 @@ const say = (o) => console.log('SOLID ' + JSON.stringify(o));
   fs.writeFileSync('output/' + NAME + '.glb', Buffer.from(P.files(list, 'glb')));
   fs.writeFileSync('output/' + NAME + '.3mf', Buffer.from(P.files(list, '3mf')));
   fs.writeFileSync('output/' + NAME + '.js', code);
+  try { fs.writeFileSync('output/' + NAME + '-drawing.svg', P.sheet(list, { title: NAME })); } catch { /* the 3D files still stand */ }
   fs.writeFileSync('solid-preview.obj', P.files(list, 'obj'));
   const lo = [0, 1, 2].map((k) => Math.min(...check.parts.map((p) => p.min[k]))), hi = [0, 1, 2].map((k) => Math.max(...check.parts.map((p) => p.min[k] + p.size[k])));
-  say({ parts: check.parts, pairs: check.pairs, floating: check.floating, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)) });
+  say({ parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)) });
 })().catch((e) => { say({ error: String(e && e.message || e) }); process.exit(1); });
 `;
 const solidFiles = () => [
@@ -5019,9 +5205,9 @@ const buildSolid = async (given, input, context) => {
     const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
     const faults = [
         ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
-        ...facts.floating.map((name_) => `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`)
+        ...facts.floating.map((name_) => { const near = facts.near?.[name_]; return near && near.gap > 0 ? `${name_} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
     ];
-    const notes = [...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). Fine for a peg in a hole cut for it; otherwise move one so they only touch.`)];
+    const notes = [...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
     const preview = (answer.files || []).find((file) => file.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
     const text = preview ? preview.buffer.toString('utf8') : '';
@@ -5675,6 +5861,18 @@ const remoteImage = async (address) => {
     }
 };
 const PLAN_NEXT = 'Now plan before you build: list the parts this object really has, each with its size, where it sits and how it joins or moves, and give them as parts when you build. Build those parts, not an example\'s.';
+// More photographs of an object from Wikimedia Commons, kept only under a licence that allows it to be used (CC0, CC BY,
+// CC BY-SA, public domain), each with its author and licence so the model can name them. A fixed public address, no key.
+export const commonsPictures = async (words, most = 2) => {
+    const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(`filetype:bitmap ${words}`)}&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=512&format=json&formatversion=2&origin=*`;
+    const pages = (await medicalJson(url)).query?.pages || [];
+    const strip = (html) => String(html || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    return pages.map((page) => {
+        const info = page.imageinfo?.[0] || {}, meta = info.extmetadata || {};
+        const licence = strip(meta.LicenseShortName?.value);
+        return { title: String(page.title || '').replace(/^File:/, ''), thumb: info.thumburl, page: info.descriptionurl, licence, author: clip(strip(meta.Artist?.value), 80) || 'unknown' };
+    }).filter((one) => one.thumb && /^(cc0|cc by(-sa)?( \d\.\d)?|public domain|pd\b)/i.test(one.licence)).slice(0, most);
+};
 const LOOK_UP_OBJECT = {
     name: 'look_up_object',
     label: 'Object lookup',
@@ -5693,9 +5891,12 @@ const LOOK_UP_OBJECT = {
             const title = page.title || found.title;
             const named = objectParts(page.extract, title);
             const references = referenceText(await referencesFor(words).catch(() => []));
+            const more = await commonsPictures(title).catch(() => []);
+            const extra = (await Promise.all(more.map((one) => remoteImage(one.thumb).catch(() => null)))).map((image, at) => (image ? { image, ...more[at] } : null)).filter(Boolean);
+            const credits = extra.length ? `More photographs from Wikimedia Commons are attached: ${extra.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Name a photograph's author and licence if you show it.` : '';
             return {
-                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', PLAN_NEXT].filter(Boolean).join('\n\n'),
-                ...(picture ? { images: [picture] } : {})
+                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
+                ...(picture || extra.length ? { images: [picture, ...extra.map((one) => one.image)].filter(Boolean) } : {})
             };
         } catch (error) {
             return { content: `Nothing could be read about it just now (${error?.code === 'REMOTE_BUSY' ? 'the encyclopedia is busy' : 'it did not answer as expected'}). Plan the parts from what you know of the real object. ${PLAN_NEXT}`, failed: 'failed' };
@@ -8849,9 +9050,21 @@ export const limitFaults = (reply, limits) => {
     return faults;
 };
 // A live figure (a price, a rate, the weather, a score) written with no search behind it is made up: sent back once.
-const LIVE_ASKED = /\b(?:stock|share price|closing price|price of|exchange rate|weather|forecast|score|latest|news|right now|currently|yesterday|today'?s?)\b/i;
+const LIVE_ASKED = /\b(?:stock|share price|inflation|interest rates?|gdp|unemployment rate|market size|closing price|price of|exchange rate|weather|forecast|score|latest|news|right now|currently|yesterday|today'?s?)\b/i;
+const WEB_STEPS = /^(?:web_search|web_fetch|current_data|Read a web page)$/;
+// The money amounts, percentages and scaled or decimal numbers in a reply that none of the texts holds (within 1%).
+// Years and the numbers of a list or a date are not figures.
+export const unreadFigures = (reply, texts) => {
+    const known = (texts.join(' ').match(/\d[\d,]*(?:\.\d+)?/g) || []).map((text) => Number(text.replace(/,/g, ''))).filter((value) => value > 0);
+    const figures = String(reply ?? '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/https?:\/\/\S+/g, ' ')
+        .match(/(?:[$€£¥]\s?)?\d[\d,]*(?:\.\d+)?\s?(?:%|per ?cent|percent|billion|million|trillion|bn\b)|[$€£¥]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*\.\d+\b/gi) || [];
+    return [...new Set(figures.map((figure) => figure.trim()))].filter((figure) => {
+        const value = Number(figure.replace(/[^\d.]/g, ''));
+        return value > 0 && !known.some((have) => Math.abs(have - value) <= Math.max(0.011 * value, 0.005));
+    }).slice(0, 6);
+};
 const LIVE_FIGURE = /[$€£¥]\s?\d|\b\d[\d,.]*\s?(?:%|usd|eur|gbp|dollars|euros|pounds|degrees|°)/i;
-const SEARCH_STEP = /search|web page|fetch/i;
+const SEARCH_STEP = /search|web page|fetch|current_data/i;
 // A request that asks for a search, or for what is recent, is offered search on the plain route too.
 const SEARCH_WANTED = /\b(?:search|look (?:it |this |that )?up|google|online|on the web|internet|most recent|recent(?:ly)?|current|this (?:week|month|year)|20[2-3]\d)\b/i;
 export const plainSearch = (request) => LIVE_ASKED.test(String(request ?? '')) || SEARCH_WANTED.test(String(request ?? ''));
@@ -10908,6 +11121,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const spent = { read: 0, tools: 0, requests: 0, sent: 0, cached: null };
         let promptEvalCount = null;
         const results = new Map();
+        const web = newWebMemory();
         // Each tool result, with the step it came in, so results already read can be put away (see putAway).
         const marks = [];
         const awayKeys = new Set();
@@ -11416,6 +11630,22 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         : 'That figure is live, and you cannot look anything up here. Say plainly that you cannot check it and give no figure; say where the person can find it. Do not mention this note.' });
                     continue;
                 }
+                // Figures in a reply that searched, read or looked up, that nothing it read gave: sent back once. The web bench
+                // of 2026-12-09 had qwen3.5 4B and llama3.2 3B give market sizes and rates found in no result they had.
+                const unreadFigs = calls.length === 0 && !gone && !corrected && said.trim() && !chat.arena && reply.steps.some((step) => WEB_STEPS.test(step.tool))
+                    ? unreadFigures(said, [...(chat.messages || []).map((message) => String(message.content ?? '')), ...results.values(), ...web.heard]) : [];
+                if (unreadFigs.length > 0) {
+                    corrected = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: REPLY_STEP, input: 'Figures nothing it read gave', failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: REPLY_STEP, input: 'Figures nothing it read gave' });
+                    write({ type: 'note', text: 'Asking it to give only figures it read…' });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: `${unreadFigs.join(", ")} ${unreadFigs.length === 1 ? 'is' : 'are'} in nothing you read for this reply. Give only figures a search result, a page or current_data gave you, each with its source named; work out anything new with the calculator; and say plainly what you could not find. Do not mention this note.` });
+                    continue;
+                }
                 // A build skill is on and the request asks for something made, but the reply ends with nothing built: it never
                 // tried ("I don't have the tools", r8) or stopped at a failed build. Sent back, up to three times a reply.
                 if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 3 && (!corrected || !reply.steps.some((step) => BUILD_STEP.test(String(step.tool || '')))) && !buildClaim(said, lastBuild)) {
@@ -11574,11 +11804,12 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
                     const outcome = refusedMend ? refusedMend : copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) && !repeats.has(same) && mine?.fn !== 'open_component' ? (repeats.set(same, 1), { content: results.get(same) }) : results.has(same) && mine?.fn !== 'open_component' ? { content: repeatAnswer(mine ? mine.fn : name, same) } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
                         mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
-                            : offered.includes(name) ? runSearchTool(name, input)
+                            : offered.includes(name) ? runSearchTool(name, input, given, web)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
                         stopSignal.then(() => ({ content: 'The reply was stopped.', failed: 'stopped' }))
                     ]);
                     spent.tools += (Date.now() - began) / 1000;
+                    if (!mine && SEARCH_TOOLS.some((tool) => tool.function.name === name)) web.heard.push(String(outcome.content ?? ''));
                     // A question refused twice in a reply is not asked a third time: the function closes.
                     if (name === 'ask_user' && outcome.content === ASK_FIRST && (askRefusals += 1) >= 2) {
                         shutFns.add('ask_user');
@@ -12829,8 +13060,18 @@ export const BUILTIN_TOOLS = [
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'The full address, starting with https://' } }, required: ['url'] },
         run: async ({ url }) => {
             if (!/^https:\/\//i.test(String(url || ''))) return 'This tool needs a full address that starts with https://';
-            const page = await readPage(String(url));
-            if (!String(page?.content ?? '').trim()) return `That page gave no text that could be read. ${NOTHING_CAME}`;
+            let page;
+            try {
+                page = await readPage(String(url));
+            } catch (error) {
+                if (!READ_FAILED[error?.code]) throw error;
+                return unreadPage(String(url), error.code, null);
+            }
+            if (page?.unreadable) {
+                const copy = await readerCopy(String(url)).catch(() => null);
+                return copy && !copy.failed ? `${url} turns automated readers away, so this is the same record from ${copy.source}'s public data:
+${copy.content}` : unreadPage(String(url), page.unreadable, null);
+            }
             return JSON.stringify({ title: clip(page?.title, 200), content: clip(page?.content, 8000) });
         }
     }
@@ -13861,6 +14102,7 @@ export const TRAIN_SETTINGS = [
     { id: 'grow', group: 'adapter', type: 'number', label: 'New layers to add', min: 0, max: 4, whole: true, picks: [[0, 'None'], [1, 'One'], [2, 'Two']], about: 'Instead of an adapter, new layers are put into the model (copies of its own, starting silent) and only they learn. The model grows a little. On Qwen2.5 0.5B with two new layers it learned its lessons in 79 seconds and took about 6.4 GB on the graphics card, far more than an adapter, and it forgot one thing it knew (2026-12-07). The adapter settings below do not apply then.' },
     { id: 'r', group: 'adapter', type: 'number', from: 'kind', label: 'Adapter size', min: 4, max: 512, whole: true, picks: [[16, 'Small'], [64, 'Medium'], [256, 'Large']], about: 'A larger adapter holds more new things and can push out more of what the model knew. Habits took at 64 in our tests; facts needed 256.' },
     { id: 'alpha', group: 'adapter', type: 'number', from: 'kind', label: 'Adapter strength', min: 1, max: 1024, whole: true, about: 'How loudly the adapter speaks over the model. Equal to its size is the usual choice and follows the size unless you set it; lower is gentler.' },
+    { id: 'strengths', group: 'adapter', type: 'strengths', label: 'Strength for each kind of matrix', parts: [['query', 'Query'], ['key', 'Key'], ['value', 'Value'], ['out', 'Attention out'], ['gate', 'Gate'], ['up', 'Up'], ['down', 'Down']], min: 0.25, max: 2, about: 'How strongly training changes each kind of weight matrix, as a share of the adapter strength: 1 is the usual, a quarter barely changes it, 2 changes it twice as much. Only the kinds the adapter reaches are changed at all; the usual run reaches query and value. Set in the Training Lab, on a pane.' },
     { id: 'dropout', group: 'adapter', type: 'number', label: 'Share left out at each step', min: 0, max: 0.3, about: 'Leaves out a random share of the adapter at each step, so it learns the point of a lesson and not its exact words. 0.05 is usual.' },
     { id: 'parts', group: 'adapter', type: 'choice', label: 'Parts of the model it reaches', options: [['usual', 'The usual two'], ['all', 'Every layer']], about: 'The usual two parts are the lightest. Every layer learns much more: in a full run here it gave back 18 of 20 lessons against 8 with the usual two, kept what it knew (14 of 15 both times), and took 0.6 GB more graphics memory and a little longer.' },
     { id: 'dora', group: 'adapter', type: 'switch', label: 'Also learn how strongly each part speaks (DoRA)', about: 'Said to learn more from a small adapter. In a short run here it changed nothing after one pass, and on every layer it took half as much graphics memory again.' },
@@ -13895,6 +14137,7 @@ export const settingsProblem = (given) => {
         const one = TRAIN_SETTINGS.find((setting) => setting.id === id);
         if (!one) return `There is no setting called ${clip(id, 40)}.`;
         if (one.type === 'switch' && typeof value !== 'boolean') return `${one.label} is either on or off.`;
+        if (one.type === 'strengths' && (!value || typeof value !== 'object' || Array.isArray(value) || Object.entries(value).some(([part, share]) => !one.parts.some(([known]) => known === part) || typeof share !== 'number' || !Number.isFinite(share) || share < one.min || share > one.max))) return `${one.label} gives each of ${one.parts.map(([, label]) => label).join(', ')} a share from ${one.min} to ${one.max}.`;
         if (one.type === 'choice' && !one.options.some(([option]) => option === value)) return `${one.label} must be one of: ${one.options.map(([, label]) => label).join(', ')}.`;
         if (one.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value) || value < one.min || value > one.max || (one.whole && !Number.isInteger(value)))) return `${one.label} must be ${one.whole ? 'a whole number ' : ''}between ${one.min} and ${one.max}.`;
     }
@@ -13914,7 +14157,7 @@ export const trainSettings = (lessons, kind, given = {}, room = null) => {
     const batch = own.batch ?? (maxLength <= 256 ? 8 : maxLength <= 512 ? 4 : 2);
     const set = {
         r, alpha: own.r !== undefined ? own.r : alpha, dropout: 0.05, parts: 'usual', dora: false, rslora: false, loraplus: 0, quantization, epochs: 0, lr: 0.0002, batch, accumulate: 1, scheduler: 'cosine', warmup: 0.03, decay: 0.01, clip: 1, neftune: 0,
-        seed: 42, maxLength, valSplit: 0.1, ordinary: 60, onPrompt: false, maskHistory: false, curriculum: false, watchdog: false, checkpointing: false, shrink: 'auto', grow: 0, ...own
+        seed: 42, maxLength, valSplit: 0.1, ordinary: 60, onPrompt: false, maskHistory: false, curriculum: false, watchdog: false, checkpointing: false, shrink: 'auto', grow: 0, strengths: {}, ...own
     };
     // On a card the usual step does not fit, fewer lessons are read at a time and more steps are added up, which trains
     // the same way; if one at a time is still too much, memory is traded for time. Never what the person set.
@@ -13962,7 +14205,7 @@ const trainKits = new Map();
 const presentTraining = (job) => ({
     id: job.id, where: job.where, device: String(job.device), name: job.name, base: job.base, kind: job.kind, settings: job.settings || null, lessons: job.lessons, status: job.status, stage: job.stage, percent: job.percent, loss: job.loss,
     before: job.before?.of ? job.before : null, after: job.after?.of ? job.after : null, seconds: job.seconds, detail: job.detail, startedAt: job.createdAt, finishedAt: job.finishedAt,
-    adapter: Boolean(job.adapter), merged: job.merged?.length ? job.merged : null
+    adapter: Boolean(job.adapter), merged: job.merged?.length ? job.merged : null, change: job.change || null
 });
 const TRAIN_LIVE = ['queued', 'setting-up', 'scoring', 'training', 'saving'];
 const trainingReady = (device) => {
@@ -14262,7 +14505,8 @@ deviceGateway.on('train', async (deviceId, data) => {
             detail: report.detail ? clip(String(report.detail), 400) : job.detail,
             ...(scoreOf(report.before) ? { before: scoreOf(report.before) } : {}), ...(scoreOf(report.after) ? { after: scoreOf(report.after) } : {}),
             ...(ended ? { finishedAt: new Date(), percent: report.status === 'done' ? 100 : job.percent } : {}),
-            ...(report.status === 'done' && report.kept === true ? { adapter: true } : {})
+            ...(report.status === 'done' && report.kept === true ? { adapter: true } : {}),
+            ...(report.status === 'done' && report.change && typeof report.change === 'object' ? { change: Object.fromEntries(Object.entries(report.change).filter(([name, one]) => ['query', 'key', 'value', 'out', 'gate', 'up', 'down'].includes(name) && Number.isFinite(one?.mean)).map(([name, one]) => [name, { mean: one.mean, layers: (Array.isArray(one.layers) ? one.layers : []).slice(0, 256).map(Number).map((v) => (Number.isFinite(v) ? v : 0)) }])) } : {})
         });
         await job.save();
         const notices = getNotificationService();
@@ -16378,7 +16622,9 @@ export const replayArenaStep = asyncHandler(async (req, res) => {
 // starts; and an exam asks the model as it was and as it became the same questions on its own computer: questions kept
 // out of the lessons, things it already knew, and a few items of Stage 6B's fixed benchmark sample.
 const LAB_EXAM = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'instructions', 'lab-exam.json'), 'utf8'));
-export const LAB_RULES = { passage: 1800, passages: 14, pairs: 5, most: 600, held: 20, labs: 12, book: 400000 };
+// A book of about 500 pages (1.5 million characters) is read whole; the helper writes from 40 passages spread evenly
+// across all of it, five cards each.
+export const LAB_RULES = { passage: 1800, passages: 40, pairs: 5, most: 600, held: 20, labs: 12, book: 1500000 };
 const LAB_THEMES = ['cooking at home', 'a trip abroad', 'a small garden', 'personal money', 'a school project', 'looking after a bicycle'];
 const LAB_REPLY = 'Reply with one JSON list and nothing else, like this: [{"question":"...","answer":"..."}]';
 // What a binder teaches and what the helper is asked to write for it. `focus` is how the drawing splits its training
@@ -16770,7 +17016,12 @@ export const trainLab = asyncHandler(async (req, res) => {
     await endLoaded(String(lab.device)).catch(() => {});
     // The blank drawer: new layers that learn instead of an adapter.
     const grow = Number.isInteger(req.body?.grow) && req.body.grow > 0 && req.body.grow <= 4 ? req.body.grow : 0;
-    const { status, body } = await beginTraining(req.user.id, { device: String(lab.device), base: lab.base, name: lab.name, kind: lab.kind, lessons, ...(grow ? { settings: { grow } } : {}) });
+    // How strongly each kind of matrix is changed, set on the panes.
+    const strengths = req.body?.strengths && typeof req.body.strengths === 'object' && Object.keys(req.body.strengths).length ? req.body.strengths : null;
+    const problem = strengths ? settingsProblem({ strengths }) : null;
+    if (problem) return res.status(400).json({ success: false, message: problem });
+    const settings = { ...(grow ? { grow } : {}), ...(strengths ? { strengths } : {}) };
+    const { status, body } = await beginTraining(req.user.id, { device: String(lab.device), base: lab.base, name: lab.name, kind: lab.kind, lessons, ...(Object.keys(settings).length ? { settings } : {}) });
     if (status !== 202) return res.status(status).json(body);
     Object.assign(lab, { training: body.training.id, exam: { status: 'idle', tests: [] }, result: 'none' });
     await lab.save();

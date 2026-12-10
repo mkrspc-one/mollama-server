@@ -143,7 +143,7 @@ function ModelKit(wasm) {
  *   Parts    P.part(name, shape, {tone, colour})   an assembly is a plain list of parts
  *   Draw     P.draw(sc, node, parts)              adds them to a Solidline scene; convex pieces are exact, cut ones meshed
  *   Check    P.measure(part)  P.check(parts)       sizes, watertight, and which parts touch, cross or float
- *   Files    P.files(parts, 'stl'|'obj'|'glb'|'3mf')
+ *   Files    P.files(parts, 'stl'|'obj'|'glb'|'3mf')   P.sheet(parts, {title}) -> SVG of the front, top and side views
  */
 function PartKit(S, opt) {
   "use strict";
@@ -316,7 +316,21 @@ function PartKit(S, opt) {
       }
       const linked = new Set(pairs.filter((p) => p.is !== 'NEAR_GAP').flatMap((p) => [p.a, p.b]));
       const floating = parts.length > 1 ? parts.map((p) => p.name).filter((n) => !linked.has(n)) : [];
-      return { parts: each, pairs, floating, ok: each.every((e) => e.watertight) && !pairs.some((p) => p.is === 'CROSSING') && !floating.length };
+      // For a floating part: the nearest other part, how far, and the move that brings their boxes together.
+      const near = {};
+      for (const name of floating) {
+        const i = parts.findIndex((p) => p.name === name), bi = solids[i].boundingBox();
+        let best = null;
+        parts.forEach((p, j) => {
+          if (j === i) return;
+          const bj = solids[j].boundingBox();
+          const move = [0, 1, 2].map((k) => (bj.min[k] > bi.max[k] ? bj.min[k] - bi.max[k] : bi.min[k] > bj.max[k] ? -(bi.min[k] - bj.max[k]) : 0));
+          const gap = Math.hypot(...move);
+          if (!best || gap < best.gap) best = { part: p.name, gap: +gap.toFixed(1), move: move.map((v) => +v.toFixed(1)) };
+        });
+        if (best) near[name] = best;
+      }
+      return { parts: each, pairs, floating, near, ok: each.every((e) => e.watertight) && !pairs.some((p) => p.is === 'CROSSING') && !floating.length };
     } finally { free(); }
   };
   P.files = (parts, kind = 'stl') => {
@@ -326,6 +340,50 @@ function PartKit(S, opt) {
       const w = { stl: K.stl, obj: K.obj, glb: K.glb, '3mf': K.threeMF }[String(kind).toLowerCase()];
       return w ? w(list) : fail(`files: kind must be stl, obj, glb or 3mf, got ${kind}`);
     } finally { free(); }
+  };
+  // A drawing sheet: the object's front, top and right side views (third angle: top above the front, side to its right),
+  // each part's outline drawn on its own so the joins show, with the overall sizes in millimetres. Returns SVG text.
+  P.sheet = (parts, o = {}) => {
+    need('sheet');
+    const views = { front: [[-90, 0, 0]], top: [], side: [[0, 0, -90], [-90, 0, 0]] }, out = {};
+    try {
+      const list = [].concat(parts);
+      for (const [view, turns] of Object.entries(views)) {
+        out[view] = list.map((p) => {
+          let m = toSolid(p.shape, I, [0, 0, 0]);
+          for (const r of turns) m = keep(m.rotate(r));
+          const cs = m.project(), polys = cs.toPolygons();
+          cs.delete();
+          return polys.map((poly) => poly.map(([x, y]) => [x, -y]));
+        });
+      }
+    } finally { free(); }
+    const box = (v) => { const pts = out[v].flat(2); return pts.length ? [Math.min(...pts.map((q) => q[0])), Math.min(...pts.map((q) => q[1])), Math.max(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[1]))] : [0, 0, 1, 1]; };
+    const b = { front: box('front'), top: box('top'), side: box('side') };
+    const wd = (k) => b[k][2] - b[k][0], ht = (k) => b[k][3] - b[k][1];
+    const gap = Math.max(12, 0.25 * Math.max(wd('front'), ht('front'), wd('side'))), pad = gap * 0.9;
+    const at = { top: [pad - b.top[0], pad - b.top[1]], front: [pad - b.front[0], pad + ht('top') + gap - b.front[1]], side: [pad + wd('front') + gap - b.side[0], pad + ht('top') + gap - b.side[1]] };
+    const W = pad * 2 + wd('front') + gap + wd('side'), H = pad * 2 + ht('top') + gap + ht('front');
+    const f = (n) => +n.toFixed(2), mm = (n) => String(Math.round(n * 10) / 10);
+    const sw = f(Math.max(W, H) / 500), font = f(Math.max(W, H) / 60);
+    const path = (v) => out[v].map((polys) => `<path d="${polys.map((poly) => 'M' + poly.map(([x, y]) => `${f(x + at[v][0])} ${f(y + at[v][1])}`).join('L') + 'Z').join('')}"/>`).join('');
+    const dim = (x1, y1, x2, y2, text, side) => {
+      const hor = y1 === y2, d = font * 1.4 * side, a = hor ? [x1, y1 + d, x2, y2 + d] : [x1 + d, y1, x2 + d, y2];
+      const tx = (a[0] + a[2]) / 2 + (hor ? 0 : d * 0.5), ty = (a[1] + a[3]) / 2 + (hor ? (side > 0 ? font * 1.1 : -font * 0.4) : font * 0.35);
+      return `<g class="dim"><path d="M${f(x1)} ${f(y1)}L${f(a[0])} ${f(a[1])}M${f(x2)} ${f(y2)}L${f(a[2])} ${f(a[3])}M${f(a[0])} ${f(a[1])}L${f(a[2])} ${f(a[3])}"/><text x="${f(tx)}" y="${f(ty)}" text-anchor="${hor ? 'middle' : side > 0 ? 'start' : 'end'}">${mm(text)}</text></g>`;
+    };
+    const F = (k, i) => b.front[i] + at.front[k];
+    const dims = [
+      dim(F(0, 0), F(1, 3), F(0, 2), F(1, 3), wd('front'), 1),
+      dim(F(0, 0), F(1, 1), F(0, 0), F(1, 3), ht('front'), -1),
+      dim(b.side[0] + at.side[0], b.side[3] + at.side[1], b.side[2] + at.side[0], b.side[3] + at.side[1], wd('side'), 1)
+    ].join('');
+    const label = (v, text) => `<text class="name" x="${f(b[v][0] + at[v][0])}" y="${f(b[v][1] + at[v][1] - font * 0.6)}">${text}</text>`;
+    const title = String(o.title || '').replace(/[<&>"]/g, '');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(W)} ${f(H + (title ? font * 2 : 0))}" width="${f(W * 2)}" style="color:var(--text-color,#222);background:var(--background-color,#fff)">` +
+      `<style>.v path{fill:none;stroke:currentColor;stroke-width:${sw};stroke-linejoin:round}.dim path{fill:none;stroke:currentColor;stroke-width:${f(sw * 0.5)};opacity:.6}text{font:${font}px sans-serif;fill:currentColor}.name{opacity:.6}</style>` +
+      `<g class="v">${path('top')}${path('front')}${path('side')}</g>${label('top', 'Top')}${label('front', 'Front')}${label('side', 'Right side')}${dims}` +
+      (title ? `<text x="${f(pad)}" y="${f(H + font)}">${title}, sizes in mm</text>` : '') + `</svg>`;
   };
   return P;
 }

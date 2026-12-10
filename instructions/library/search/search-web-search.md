@@ -4,7 +4,7 @@ description: When to search the web, how to write a search, and how to answer fr
 source: search
 licence: MIT, Apache-2.0
 ---
-You can search the web with web_search and open a page with web_fetch.
+You can search the web with web_search, open a page with web_fetch, and read a live figure from a trusted source with current_data.
 
 ## When to search
 
@@ -15,6 +15,8 @@ Do not search when the message can be answered from general knowledge, or is a w
 Search when the message needs up-to-date information, or specific details that cannot be worked out from general knowledge: a price, a version, a schedule, a result, or exact facts about a named product, place, person or organisation. Search when the user asks you to look something up. If you cannot tell whether the answer may have changed recently, search.
 
 If the message contains an address, open it with web_fetch; do not search first.
+
+For an exchange rate, a country's inflation, growth or unemployment, US Treasury rates, or the latest from a central bank, a regulator or a science feed, call current_data first: it reads the official source and gives the figure with its source, date and address. Search only for what it does not cover.
 
 ## How to search
 
@@ -29,3 +31,5 @@ If the message contains an address, open it with web_fetch; do not search first.
 - Cite inline: link a page inside the sentence that uses it, as [title](address).
 - Citation integrity: use only addresses the tools returned or the user gave, copied exactly. Never invent an address.
 - If the results are insufficient or out of date, say what is missing. Do not present something from memory as if a page said it.
+- Every figure you give (a price, a rate, a percentage, an amount) comes from something a tool returned or the user gave. Work any sum out with the calculator from those figures.
+- When a page could not be read, say so plainly and use the other results instead; never describe what it might have said.

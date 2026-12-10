@@ -629,6 +629,8 @@ const trainingSchema = new mongoose.Schema({
     detail: { type: String, default: null },
     // The computer kept what this run learned (its adapter), so it can be merged with another run of the same original.
     adapter: { type: Boolean, default: false },
+    // How much the run changed each kind of weight matrix (query, value...), measured from its adapter: mean and per layer.
+    change: { type: Object, default: undefined },
     // A merge of two trained models: their names.
     merged: { type: [String], default: undefined },
     finishedAt: { type: Date, default: null }
