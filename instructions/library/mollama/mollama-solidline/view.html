@@ -56,6 +56,9 @@ button .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-r
 .fab:hover{background:color-mix(in srgb,var(--primary-color) 86%,var(--text-color))}
 .fab[aria-pressed="true"]{background:color-mix(in srgb,var(--primary-color) 80%,var(--text-color))}
 #fabR{right:10px}#fabL{left:10px}
+/* Inside the app the frame dresses every button its own way; the round buttons and the icon buttons keep their shape. */
+#fabR,#fabL{width:40px!important;height:40px!important;padding:0!important;border-radius:50%!important;background:var(--primary-color)!important;border-color:var(--primary-color)!important;color:var(--background-color)!important}
+button.icon{width:28px!important;padding:0!important}
 .genie{position:absolute;bottom:58px;display:none;flex-direction:column;align-items:stretch;gap:8px;padding:10px;width:252px;max-height:calc(100% - 70px);overflow:auto}
 .genie.open{display:flex}
 #genieR{right:10px}#genieL{left:10px}
@@ -253,7 +256,9 @@ const raster = (shots) => {
       if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue;
       const z = w0 * A[2] + w1 * B[2] + w2 * C[2], at = y * DW + x;
       if (section.on && removed(w0 * ca + w1 * cb + w2 * cc)) continue;
-      if (z > D[at]) { D[at] = z; I[at] = S.part.index; NX[at] = n[0]; NY[at] = n[1]; NZ[at] = n[2]; CUT[at] = 0; }
+      // Two parts flush at the same depth: the earlier part always wins, so the picture never flickers between them.
+      const near = 0.02 * dpr;
+      if (z > D[at] + near || (z > D[at] - near && I[at] > S.part.index)) { D[at] = z; I[at] = S.part.index; NX[at] = n[0]; NY[at] = n[1]; NZ[at] = n[2]; CUT[at] = 0; }
     }
   }
 };
@@ -274,9 +279,12 @@ const viewLines = (colourOf) => {
       const b = a + dx + dy * DW, ia = I[a], ib = I[b];
       if (ia < 0 && ib < 0) continue;
       let edge = false;
-      if (ia !== ib) edge = true;
-      else if (Math.abs(D[a] - D[b]) > 1.5 * dpr + 2.5 * Math.min(slope(a, dx, dy), slope(b, dx, dy))) edge = true;
-      else if (NX[a] * NX[b] + NY[a] * NY[b] + NZ[a] * NZ[b] < CREASE) edge = true;
+      const jump = Math.abs(D[a] - D[b]) > 1.5 * dpr + 2.5 * Math.min(slope(a, dx, dy), slope(b, dx, dy)), turn = NX[a] * NX[b] + NY[a] * NY[b] + NZ[a] * NZ[b];
+      // Against nothing it is the outline. Between two parts it is a line where one stands in front of the other or where
+      // their surfaces meet at an angle (a cone set into a cylinder); two parts flush on one plane draw none.
+      if (ia < 0 || ib < 0) edge = true;
+      else if (ia !== ib) edge = jump || turn < 0.985;
+      else edge = jump || turn < CREASE;
       if (!edge) continue;
       if (!CUT[a]) { if (ia >= 0) mark(a, ia); else mark(a, ib); }
       if (!CUT[b]) { if (ib >= 0) mark(b, ib); else mark(b, ia); }

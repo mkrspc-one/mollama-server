@@ -5240,7 +5240,8 @@ const CAD_CHANGE = {
 const SOLIDLINE = path.join(LIBRARY, 'mollama', 'mollama-solidline');
 const SOLIDLINE_UPLOAD = ['solid.mjs', 'view.html', 'kit/model.js', 'kit/solid.js', 'kit/manifold.mjs', 'kit/manifold.wasm'];
 const solidFiles = () => SOLIDLINE_UPLOAD.map((file) => ({ path: `solidline/${file}`, buffer: fs.readFileSync(path.join(SOLIDLINE, file)) }));
-export const SOLID_JOB = String.raw`import('./solidline/solid.mjs').then((m) => m.main(__ARGS__)).then((code) => process.exit(code), (e) => { console.log('SOLID ' + JSON.stringify({ error: String(e && e.message || e) })); process.exit(1); });`;
+// The job file sits apart from the working folder the skill is uploaded to, so the engine is found from there.
+export const SOLID_JOB = String.raw`import(require('url').pathToFileURL(require('path').join(process.cwd(), 'solidline', 'solid.mjs')).href).then((m) => m.main(__ARGS__)).then((code) => process.exit(code), (e) => { console.log('SOLID ' + JSON.stringify({ error: String(e && e.message || e) })); process.exit(1); });`;
 const SOLID_PALETTE = 'background-color:background, surface-color:surface, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error';
 const FORM_MEND = 'The form is kept. Change it with solid_change by part name: set (such as {"arm.turn": [0, -30, 0]}), steps (new steps, or steps that replace the one making the same part), remove (part names).';
 // Changes to a form by name: set "part.field" (or "part.field.sub") to a value (null takes it out), steps added or put
