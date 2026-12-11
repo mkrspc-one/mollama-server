@@ -517,12 +517,17 @@ export const CLOUD_RULES = { markup: 0.30, least: 25, listMs: 10 * 60 * 1000 };
 export const cloudOn = () => billingOn() && Boolean(process.env.HYPERSTACK_API_KEY)
     && (moneyIsReal() || !hasRight([ROLES.USER], RIGHTS.USE_CLOUD_MODELS) || process.env.ADMIN_ONLY === 'true' || process.env.NODE_ENV === 'test');
 let cloudList = { at: 0, models: [] };
-export const forgetCloudList = () => { cloudList = { at: 0, models: [] }; };
+// Models the service lists but answers "no such model" for (2026-12-11: Qwen/Qwen3.6-27B and google/gemma-4-31B-it,
+// listed for inference, refused when asked) are left out of the list for a day.
+const cloudRefused = new Map();
+const CLOUD_REFUSED_MS = 24 * 60 * 60 * 1000;
+export const forgetCloudList = () => { cloudList = { at: 0, models: [] }; cloudRefused.clear(); };
+const servedOnly = (models) => models.filter((model) => !(Date.now() - (cloudRefused.get(model.name) || 0) < CLOUD_REFUSED_MS));
 const cloudModels = async () => {
-    if (Date.now() - cloudList.at < CLOUD_RULES.listMs && cloudList.models.length) return cloudList.models;
+    if (Date.now() - cloudList.at < CLOUD_RULES.listMs && cloudList.models.length) return servedOnly(cloudList.models);
     const { models } = await createCloudClient(CLOUD_SERVICE, process.env.HYPERSTACK_API_KEY).list();
     cloudList = { at: Date.now(), models: models.slice(0, 500).map((model) => ({ name: model.name, title: model.cloud?.title || null, contextLength: model.cloud?.contextLength || null, vision: Boolean(model.cloud?.vision), tools: model.cloud?.tools !== false, costIn: model.cloud?.costIn ?? null, costOut: model.cloud?.costOut ?? null })) };
-    return cloudList.models;
+    return servedOnly(cloudList.models);
 };
 // The price a person pays per million tokens, in dollars.
 const cloudPrice = (cost) => (Number.isFinite(cost) ? Math.ceil(cost * (1 + CLOUD_RULES.markup) * 1000) / 1000 : null);
@@ -574,11 +579,22 @@ const cloudSpend = async (provider, model, sent, wrote) => {
 // stopped before the service counted it is charged from what was sent and written.
 const meteredCloud = (client, provider) => ({
     ...client,
+    list: async () => { const listed = await client.list(); return { ...listed, models: servedOnly(listed.models || []) }; },
     chat: async (request, signal) => {
         const { balance } = await balanceOf(provider.owner);
         if (balance - Math.ceil(provider.owed || 0) < CLOUD_RULES.least) throw new OllamaError('CLOUD_NO_CREDIT');
         const guessSent = () => Math.ceil(JSON.stringify(request.messages || []).length / 4);
-        const answer = await client.chat(request, signal);
+        let answer;
+        try {
+            answer = await client.chat(request, signal);
+        } catch (error) {
+            if (error?.code === 'MODEL_NOT_FOUND' && request.model) {
+                cloudRefused.set(request.model, Date.now());
+                logger.warn('[Cloud] A listed model was refused by the service', { model: request.model, keep: true });
+                throw new OllamaError('MODEL_NOT_FOUND', 'Cloud lists this model but cannot run it right now. Pick another Cloud model.');
+            }
+            throw error;
+        }
         if (!request.stream) {
             await cloudSpend(provider, request.model, answer.prompt_eval_count || guessSent(), answer.eval_count || 0).catch((error) => logger.error('[Cloud] A request could not be charged', { reason: error.message }));
             return answer;
@@ -2940,7 +2956,7 @@ const describeInstalled = async (ollama, model, personalByName) => {
 // The models of an online provider, in the same shape as the models on a computer so the picker needs no second path.
 const listOnlineModels = async (req, res) => {
     const provider = await Provider.findOne({ _id: currentTarget().id, service: SERVICE });
-    const models = (provider?.models || []).map((model) => ({
+    const models = (provider?.kind === CLOUD_SERVICE.id ? servedOnly(provider?.models || []) : provider?.models || []).map((model) => ({
         name: model.name, displayName: model.title || knownModels.get(model.name.replace(/[-:]cloud$/i, ''))?.name || cloudTitle(model.name), description: '', sizeBytes: 0, family: null, parameterSize: null, quantization: null,
         contextLength: model.contextLength || null, capabilities: ['completion', ...(model.tools === false ? [] : ['tools']), ...(model.vision ? ['vision'] : [])], modifiedAt: null, personal: false,
         fit: { verdict: 'cloud', label: 'Online', fits: true }, ready: true, canChat: true, usedBy: [],
