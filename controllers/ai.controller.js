@@ -5271,11 +5271,16 @@ export const editForm = (spec, input) => {
         if (segs[0] === 'joint') return [joints().find(([st]) => childOf(st) === segs[1])?.[0], segs.slice(2)];
         if (segs[1] === 'joint') return [joints().find(([st]) => childOf(st) === segs[0])?.[0], segs.slice(2)];
         const part = segs[0], keys = segs.slice(1);
+        // "side plate 2" or "side plate2" with two parts both called "side plate": the second of them, as the engine numbers it.
+        const nth = /^(.*?)\s*(\d+)$/.exec(part), same = nth ? next.steps.filter((st) => String(st.make) === nth[1].trim()) : [];
+        if (!next.steps.some((st) => String(st.make) === part) && same.length >= Number(nth?.[2] || 0) && Number(nth?.[2]) > 0) return [same[Number(nth[2]) - 1], keys];
         return [next.steps.find((st) => String(st.make) === part && (keys[0] in st || !next.steps.some((other) => other.do !== undefined && String(other.part ?? other.from) === part && keys[0] in other))) || next.steps.find((st) => st.do !== undefined && String(st.part ?? st.from) === part) || next.steps.find((st) => st.joint !== undefined && childOf(st) === part), keys];
     };
     for (const [where, value] of sets) {
         const [step, keys] = stepAt(String(where).split('.'));
         if (!step) return { problem: `set "${where}": that names no step; ${known()}.` };
+        // A part's fields given together ({"axle": {"length": 40, "turn": [0, 90, 0]}}) are set one by one.
+        if (!keys.length && value && typeof value === 'object' && !Array.isArray(value)) { Object.assign(step, value); continue; }
         if (!keys.length) return { problem: `set "${where}": name the field too, such as "arm.turn" or "lid.joint.origin".` };
         let at = step;
         for (const key of keys.slice(0, -1)) { if (!at[key] || typeof at[key] !== 'object') at[key] = typeof at[key] === 'string' && key === 'on' ? { part: at[key] } : {}; at = at[key]; }

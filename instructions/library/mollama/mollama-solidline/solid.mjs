@@ -310,6 +310,14 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
   if (!list.length || list.some((p) => !p || !p.shape)) return { error: 'the script gave no parts: end it with return [P.part(name, shape), ...], one part for each piece' };
   const seen = new Set();
   for (const p of list) { if (seen.has(p.name)) return { error: `two parts are both called "${p.name}": give every part its own name` }; seen.add(p.name); }
+  // Parts that move in or against the part they are joined to get the room they move through cut out of it first.
+  const swept = [];
+  if (P.motionGiven()) {
+    try {
+      const pre = P.moveThrough(list, { cuts: true });
+      for (const c of pre.cuts || []) { const part = list.find((p) => p.name === c.part); if (!part) continue; part.shape = P.cut(part.shape, c.cutter); swept.push(`${c.part} has the room ${c.by} moves through cut out of it (in "${c.study}"), so ${c.by} moves in it without passing into it; leave 0.3 mm more for a printed fit`); }
+    } catch { /* the motion is checked again below */ }
+  }
   let check;
   try { check = P.check(list); } catch (e) { return { error: `the parts could not be made into solids: ${String(e && e.message || e)}` }; }
   fs.mkdirSync(out, { recursive: true });
@@ -328,7 +336,7 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
   if (P.motionGiven()) { try { motion = P.moveThrough(list); } catch (e) { motion = { ok: false, problems: [String(e && e.message || e)] }; } }
   const facts = { views, parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)), motion, relations };
   const described = Object.fromEntries(list.map((p) => [p.name, P.describe ? P.describe(p) : {}]));
-  const report = reportOf({ facts, plan, size, parts, form: !!form, described, assumed: [...(stripped ? ['the lines that made P were taken out: P is given'] : []), ...(given.assumed || [])] });
+  const report = reportOf({ facts, plan, size, parts, form: !!form, described, assumed: [...(stripped ? ['the lines that made P were taken out: P is given'] : []), ...(given.assumed || []), ...swept] });
   report.scene = sceneOf({ name, facts, plan, play: report.play, order: given.order, leave: given.leave });
   try { const bom = check.parts.map((p) => ({ name: p.name, count: Math.max(1, p.pieces), material: p.material || 'pla', size: p.size.map((v) => Math.round(v * 10) / 10).join(' × ') })); const o2 = { title: name, bom, facts: `${check.parts.length} parts · ${round(report.scene.info.mass)} g` }; write(`${name}-drawing.svg`, P.sheet(list, o2)); write(`${name}-drawing.pdf`, Buffer.from(P.sheetPdf(list, o2))); } catch { /* the 3D files still stand */ }
   if (page) { try { write(`${name}.html`, pageOf(obj, report.scene, name)); } catch { /* the page is extra */ } }

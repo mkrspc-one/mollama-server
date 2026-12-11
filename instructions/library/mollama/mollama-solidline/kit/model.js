@@ -882,7 +882,7 @@ function PartKit(S, opt) {
 
   // Runs every study: drives its joints over its positions, closes the loops, and checks at each position every pair of
   // parts that move against each other: an overlap deeper than allowed is a collision, a gap under P.clearance is tight.
-  P.moveThrough = (parts) => {
+  P.moveThrough = (parts, opts = {}) => {
     need('moveThrough');
     const names = parts.map((p) => p.name), has = new Set(names), joints = motion.joints, byName = new Map(joints.map((j) => [j.name, j]));
     const problems = [];
@@ -1100,6 +1100,38 @@ function PartKit(S, opt) {
         for (const j of Object.keys(S.frames[0] || {})) { const v = S.frames.map((x) => x[j]); ranges[j] = [Math.min(...v), Math.max(...v)]; }
         S.ranges = ranges;
         out.studies.push(S);
+      }
+      // Running room: where a part moves in or against the part it is joined to (a shaft in its bearing, a piston in its
+      // block, a wheel on its pin, a fork under its plate), the space the smaller one sweeps through, relative to the
+      // larger, is given back to be cut out of the larger. The bore, the cylinder and the clearance come from the motion.
+      if (opts.cuts) {
+        out.cuts = [];
+        const volOf = new Map(names.map((n, i) => [n, home[i].volume()])), done = new Set();
+        for (const S of out.studies) for (const h of S.hits) {
+          const kk = key(h.a, h.b);
+          if (done.has(kk) || !linkedBodies.has(key(bodyOf.get(h.a), bodyOf.get(h.b)))) continue;
+          done.add(kk);
+          const [big, small] = volOf.get(h.a) >= volOf.get(h.b) ? [h.a, h.b] : [h.b, h.a];
+          // Every pose the two take in every study, each once.
+          const sp = parts[idx.get(small)].shape, shapes = [], poses = new Set();
+          for (const fr of out.studies.flatMap((x) => x.frames)) {
+            const T = poseOf({ ...fr }), A = T.get(big), B = T.get(small), r = rel(A, B);
+            if (poses.has(r)) continue; poses.add(r);
+            const inv = { R: [A.R[0], A.R[3], A.R[6], A.R[1], A.R[4], A.R[7], A.R[2], A.R[5], A.R[8]] }; inv.t = scale3(app(inv.R, A.t), -1);
+            const X = then(inv, B), at = app(X.R, sp.t);
+            shapes.push(moved(sp, X.R, [at[0] + X.t[0] - sp.t[0], at[1] + X.t[1] - sp.t[1], at[2] + X.t[2] - sp.t[2]]));
+          }
+          // Only a part that moves along itself (a shaft turning in place, a piston sliding on its axis) is given room:
+          // its sweep is little more than itself and takes little of the part it moves in. A link swinging across
+          // another, or a lid closing onto a peg, sweeps far more, and stays a fault: those parts are in each other's way.
+          const cutter = shapes.length > 1 ? P.join(...shapes) : shapes[0];
+          try {
+            const cm = keep(toSolid(cutter, I, [0, 0, 0])), inside = keep(home[idx.get(big)].intersect(cm));
+            const sweepVol = cm.volume(), takes = inside.isEmpty() ? 0 : inside.volume();
+            if (sweepVol > 3 * volOf.get(small) || takes > 0.25 * volOf.get(big)) continue;
+          } catch { continue; }
+          out.cuts.push({ part: big, by: small, study: out.studies.filter((x) => x.hits.some((y) => key(y.a, y.b) === kk)).map((x) => x.name).join('", "'), cutter });
+        }
       }
       const say = (d) => Object.entries(d).map(([j, v]) => `${j} = ${v}${byName.get(j)?.kind === 'slide' ? ' mm' : '°'}`).join(', ');
       for (const S of out.studies) {
