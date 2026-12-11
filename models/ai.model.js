@@ -111,7 +111,7 @@ const chatAssetSchema = new mongoose.Schema({
     data: { type: Buffer, required: true },
     // A file a reply made and offered: its offer and place in it, and when it is taken away (the database removes it
     // then by itself). Specialist models have no until and stay with their chat.
-    save: { type: String, maxlength: 32, index: true },
+    offer: { type: String, maxlength: 32, index: true },
     index: { type: Number },
     until: { type: Date }
 }, { timestamps: true });

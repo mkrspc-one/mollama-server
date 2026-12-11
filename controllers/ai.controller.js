@@ -5963,7 +5963,13 @@ const remoteImage = async (address) => {
 const PLAN_NEXT = 'Now plan before you build: list the parts this object really has, each with its size, where it sits and how it joins or moves, and give them as parts when you build. Build those parts, not an example\'s.';
 // More photographs of an object from Wikimedia Commons, kept only under a licence that allows it to be used (CC0, CC BY,
 // CC BY-SA, public domain), each with its author and licence so the model can name them. A fixed public address, no key.
-export const commonsPictures = async (words, most = 2) => {
+// The words as a phrase in the file's name come first ("desk lamp" finds desk lamps, where a loose search finds ceiling
+// lights); the loose search is the fallback.
+export const commonsPictures = async (words, most = 2, loose = false) => {
+    if (!loose) {
+        const named = await commonsPictures(`intitle:"${String(words).replace(/"/g, '')}"`, most, true).catch(() => []);
+        if (named.length) return named;
+    }
     const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(`filetype:bitmap ${words}`)}&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=512&format=json&formatversion=2&origin=*`;
     const pages = (await medicalJson(url)).query?.pages || [];
     const strip = (html) => String(html || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
@@ -6036,14 +6042,18 @@ const LOOK_UP_OBJECT = {
             const title = page.title || found.title;
             const named = objectParts(page.extract, title);
             const references = referenceText(await referencesFor(words).catch(() => []));
-            const more = await commonsPictures(title).catch(() => []);
+            // Photographs of what was asked for ("desk lamp"), not of the article it led to ("Light fixture"), else the article's.
+            const asked = await commonsPictures(words).catch(() => []);
+            const more = asked.length ? asked : await commonsPictures(title).catch(() => []);
             const extra = (await Promise.all(more.map((one) => remoteImage(one.thumb).catch(() => null)))).map((image, at) => (image ? { image, ...more[at] } : null)).filter(Boolean);
-            const outline = await photoOutline(picture);
+            // A photograph of a whole scene gives no outline: the next photograph is tried.
+            let outline = null;
+            for (const one of [picture, ...extra.map((item) => item.image)].filter(Boolean)) if (!outline) outline = await photoOutline(one);
             const traced = outline ? `The photograph's outline, roughly (# is the object, ${outline.ratio} times as tall as it is wide; the photograph may show it at an angle):
 ${outline.grid}` : '';
             const credits = extra.length ? `More photographs from Wikimedia Commons are attached: ${extra.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Name a photograph's author and licence if you show it.` : '';
             return {
-                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', traced, credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
+                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, traced, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
                 ...(picture || extra.length ? { images: [picture, ...extra.map((one) => one.image)].filter(Boolean) } : {})
             };
         } catch (error) {
@@ -6051,6 +6061,7 @@ ${outline.grid}` : '';
         }
     }
 };
+export const lookUpObject = (input) => LOOK_UP_OBJECT.run(input);
 // The first build of an object in a chat says what is being built: its parts, and for a model its overall size and how
 // many separate pieces. The script is then checked for each part, and a model's measured size and pieces against the
 // plan, so a disc sent for a half ring, or a back rest left floating, is said rather than shown as done.
@@ -7860,7 +7871,7 @@ const keepMade = async ({ userId, chat, saveId, files }) => {
     let room = MADE_KEEP.personMb * 1024 * 1024 - total, kept = 0;
     for (const [index, file] of files.entries()) {
         if (file.buffer.length > MADE_KEEP.fileMb * 1024 * 1024 || file.buffer.length > room) continue;
-        await ChatAsset.create({ chat: chat._id ?? chat.id, owner: userId, name: String(file.path).slice(0, 200), kind: String(path.extname(String(file.path))).slice(1, 20), data: file.buffer, save: saveId, index, until });
+        await ChatAsset.create({ chat: chat._id ?? chat.id, owner: userId, name: String(file.path).slice(0, 200), kind: String(path.extname(String(file.path))).slice(1, 20), data: file.buffer, offer: saveId, index, until });
         room -= file.buffer.length;
         kept += 1;
     }
@@ -7868,7 +7879,7 @@ const keepMade = async ({ userId, chat, saveId, files }) => {
 };
 // The suite's stand-in for a restart: what is held in memory is gone, what is kept with the chat stays.
 export const forgetSavesInMemory = () => pendingSaves.clear();
-const keptFiles = async (saveId, chatId, userId) => (await ChatAsset.find({ save: saveId, chat: chatId, owner: userId, until: { $gt: new Date() } }).sort({ index: 1 }).lean()).map((one) => ({ path: one.name, buffer: Buffer.from(one.data.buffer ?? one.data), index: one.index }));
+const keptFiles = async (saveId, chatId, userId) => (await ChatAsset.find({ offer: saveId, chat: chatId, owner: userId, until: { $gt: new Date() } }).sort({ index: 1 }).lean()).map((one) => ({ path: one.name, buffer: Buffer.from(one.data.buffer ?? one.data), index: one.index }));
 const SAVES_BYTES = 300 * 1024 * 1024;
 const pendingSaves = new Map();
 const tidySaves = () => {
@@ -7942,7 +7953,7 @@ export const answerSave = asyncHandler(async (req, res) => {
     const state = answer === 'no' ? 'dropped' : 'saved';
     // Saved, the chat reads them from FilesystemOne; saved or dropped, the copy kept here goes.
     pendingSaves.delete(req.params.saveId);
-    await ChatAsset.deleteMany({ save: req.params.saveId, chat: req.params.id, owner: req.user.id }).catch(() => {});
+    await ChatAsset.deleteMany({ offer: req.params.saveId, chat: req.params.id, owner: req.user.id }).catch(() => {});
     if (held.step?.save) { held.step.save.state = state; if (savedTo.length) held.step.save.savedTo = savedTo; }
     const allow = answer === 'always' ? (PROGRAM_CALLS.has(held.fn) ? [...PROGRAM_CALLS] : [held.fn]) : [];
     if (allow.length > 0) held.chat.allowedTools = [...new Set([...(held.chat.allowedTools || []), ...allow])];
