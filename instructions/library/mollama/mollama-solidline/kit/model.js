@@ -452,7 +452,13 @@ function PartKit(S, opt) {
   // asked. mirror gives the mirror image across the plane through the origin square to x, y or z.
   P.fillet = (s, r) => shape('round', { r: pos(r, 'radius', 'fillet'), tool: 'ball' }, [s]);
   P.chamfer = (s, c) => shape('round', { r: pos(c, 'size', 'chamfer'), tool: 'diamond' }, [s]);
-  P.shell = (s, wall, o = {}) => shape('shell', { wall: pos(wall, 'wall', 'shell'), open: o.open || '' }, [s]);
+  // A wall too thick for the part (nothing would be left inside) is thinned to a third of its thinnest side, and said.
+  P.shell = (s, wall, o = {}) => {
+    let w = pos(wall, 'wall', 'shell');
+    const b = boundsOf(s), thin = Math.min(...[0, 1, 2].map((k) => b.max[k] - b.min[k]));
+    if (w * 2 >= thin - 0.2) { const took = Math.max(0.6, +(thin / 3).toFixed(1)); motion.assumed.push(`a ${w} mm wall leaves nothing inside a part whose thinnest side is ${+thin.toFixed(1)} mm, so its wall is ${took} mm`); w = took; }
+    return shape('shell', { wall: w, open: o.open || '' }, [s]);
+  };
   P.mirror = (s, axis = 'x') => { const k = 'xyz'.indexOf(String(axis).toLowerCase()); return k < 0 ? fail("mirror: axis is 'x', 'y' or 'z'") : shape('mirror', { k }, [s]); };
   // loft joins outlines at heights into one skin: P.loft([[P.circle(20), 0], [P.rect(30, 30), 40]]). sweep carries an
   // outline along a path of points ([[x, y, z], ...], or P.arc), square to it all the way.
@@ -815,7 +821,10 @@ function PartKit(S, opt) {
     if (!Math.hypot(...axis)) fail(`${fn}: axis cannot be [0, 0, 0]`);
     const limits = o.limits === undefined || o.limits === null ? null : Array.isArray(o.limits) && o.limits.length === 2 ? [num(o.limits[0], 'limits[0]', fn), num(o.limits[1], 'limits[1]', fn)] : fail(`${fn}: limits are [lowest, highest]`);
     if (limits && limits[0] >= limits[1]) fail(`${fn}: limits must go from the lower to the higher, got ${JSON.stringify(limits)}`);
-    const at = o.at === undefined || o.at === null ? null : pointOf(o.at) || vec(o.at, 'at', fn);
+    // A point given as {x, y, z} is read; one that cannot be read (a word, a function not called) is worked out where
+    // the two parts meet, and said.
+    const readAt = (v) => { if (v === undefined || v === null) return null; const p = pointOf(v); if (p) return p; if (v && typeof v === 'object' && ['x', 'y', 'z'].every((k) => typeof v[k] === 'number')) return [v.x, v.y, v.z]; motion.assumed.push(`${name}: its at (${typeof v === 'function' ? 'a function, not a point' : JSON.stringify(v)}) is not a point, so it is worked out where its parts meet`); return null; };
+    const at = readAt(o.at);
     motion.joints.push({ name, kind, parent: named(parent, 'the parent', fn), child: named(child, 'the child', fn), at: at || [0, 0, 0], axis: unit3(axis), limits, home: o.home === undefined ? 0 : num(o.home, 'home', fn), guessAt: !at && kind !== 'fix', guessAxis: (o.axis === undefined || o.axis === null) && kind !== 'fix' });
     return name;
   };
@@ -867,6 +876,8 @@ function PartKit(S, opt) {
     for (const l of motion.loops) for (const side of ['a', 'b']) if (!has.has(l[side])) problems.push(`loop "${l.name}": there is no part "${l[side]}"${near(l[side], names)}`);
     for (const t of [...motion.touches, ...motion.probes]) for (const one of [t.a, t.b, t.part].filter(Boolean)) if (!has.has(one)) problems.push(`there is no part "${one}"${near(one, names)}`);
     const childOf = new Map();
+    // A part fixed to a second part as well as hanging from a joint: the extra fixing is left out and said.
+    for (const j of [...joints]) { const first = joints.find((x) => x !== j && x.child === j.child); if (first && (j.kind === 'fix' || first.kind === 'fix') && joints.indexOf(first) < joints.indexOf(j)) { const drop = j.kind === 'fix' ? j : first; joints.splice(joints.indexOf(drop), 1); motion.assumed.push(`${drop.child} was also fixed to ${drop.parent}; it hangs from ${(drop === j ? first : j).parent} already, so that fixing was left out`); } }
     for (const j of joints) {
       if (j.parent === j.child) problems.push(`joint "${j.name}" joins "${j.child}" to itself`);
       if (childOf.has(j.child)) problems.push(`"${j.child}" is the child of two joints, "${childOf.get(j.child).name}" and "${j.name}": a part hangs from one joint; close a loop with P.loop instead`);
@@ -878,6 +889,15 @@ function PartKit(S, opt) {
       if (driven.has(c.driven)) problems.push(`"${c.driven}" is driven by two couplings`);
       driven.set(c.driven, c);
       if (['screw', 'rack'].includes(c.kind) && byName.get(c.driven)?.kind === 'hinge') problems.push(`P.${c.kind}Drive: "${c.driven}" must be a slide`);
+    }
+    // Joints that go round in a circle through a fixed joint: that fixed joint only holds parts already held, so it is
+    // left out and said; a circle of moving joints still needs P.loop.
+    for (let round = 0; round < 8; round++) {
+      let cut = null;
+      for (const n of names) { const seen = new Set([n]), path = []; let at = childOf.get(n); while (at) { path.push(at); if (seen.has(at.parent)) { cut = path.find((j) => j.kind === 'fix'); break; } seen.add(at.parent); at = childOf.get(at.parent); } if (cut) break; }
+      if (!cut) break;
+      motion.joints.splice(motion.joints.indexOf(cut), 1); childOf.delete(cut.child);
+      motion.assumed.push(`${cut.child} fixed to ${cut.parent} made the joints go round in a circle, so that fixing was left out (${cut.child} is held already)`);
     }
     for (const n of names) { const seen = new Set([n]); let at = childOf.get(n); while (at) { if (seen.has(at.parent)) { problems.push(`the joints go round in a circle at "${n}": close loops with P.loop`); break; } seen.add(at.parent); at = childOf.get(at.parent); } }
     for (const s of motion.studies) for (const j of Object.keys(s.drive)) { if (!byName.has(j) || byName.get(j).kind === 'fix') problems.push(`study "${s.name}": there is no hinge or slide called "${j}"`); else if (driven.has(j)) problems.push(`study "${s.name}" drives "${j}", which "${driven.get(j).driver}" already drives: drive "${driven.get(j).driver}" instead`); }
@@ -1273,7 +1293,7 @@ function PartKit(S, opt) {
   const PRESETS = { steel: 'steel', 'brushed steel': 'steel', chrome: 'steel', 'stainless steel': 'stainless', aluminium: 'aluminium', aluminum: 'aluminium', brass: 'brass', copper: 'copper', gold: 'copper', 'black plastic': 'abs', 'white plastic': 'abs', 'colored plastic': 'abs', 'coloured plastic': 'abs', plastic: 'pla', rubber: 'rubber', oak: 'wood', walnut: 'wood', pine: 'wood', bamboo: 'wood', wood: 'wood', plywood: 'plywood', mdf: 'mdf', glass: 'glass', acrylic: 'acrylic', nylon: 'nylon' };
   const FACES = { top: ['bottom', 'top'], bottom: ['top', 'bottom'], left: ['right', 'left'], right: ['left', 'right'], front: ['back', 'front'], back: ['front', 'back'] };
   const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
-  const JOINT_WORDS = { swivel: 'hinge', pivot: 'hinge', revolute: 'hinge', rotate: 'hinge', rotating: 'hinge', turn: 'hinge', turning: 'hinge', hinged: 'hinge', rotary: 'hinge', prismatic: 'slide', linear: 'slide', slider: 'slide', sliding: 'slide', rail: 'slide', rigid: 'fixed', fix: 'fixed', glued: 'fixed', glue: 'fixed', weld: 'fixed', welded: 'fixed', bolted: 'fixed', screwed: 'fixed', gears: 'gear', pulley: 'belt', chain: 'belt', leadscrew: 'screw', 'lead screw': 'screw', pinion: 'rack' };
+  const JOINT_WORDS = { swivel: 'hinge', pivot: 'hinge', revolute: 'hinge', rotate: 'hinge', rotating: 'hinge', turn: 'hinge', turning: 'hinge', hinged: 'hinge', rotary: 'hinge', prismatic: 'slide', linear: 'slide', slider: 'slide', sliding: 'slide', rail: 'slide', rigid: 'fixed', fix: 'fixed', glued: 'fixed', glue: 'fixed', weld: 'fixed', welded: 'fixed', bolted: 'fixed', screwed: 'fixed', gears: 'gear', pulley: 'belt', chain: 'belt', leadscrew: 'screw', 'lead screw': 'screw', pinion: 'rack', pin: 'hinge', pinned: 'hinge', axle: 'hinge', rotation: 'hinge', spin: 'hinge', spinning: 'hinge', revolve: 'hinge', bearing: 'hinge', joint: 'hinge', slot: 'slide', track: 'slide', fixed_joint: 'fixed', attached: 'fixed', attach: 'fixed', mount: 'fixed', mounted: 'fixed', press: 'fixed', 'press fit': 'fixed' };
   // A field a model may write by another name, read as the one the shape takes (said in the report).
   const FIELD_WORDS = { r: 'radius', rad: 'radius', d: 'diameter', dia: 'diameter', h: 'height', len: 'length', l: 'length', thickness: 'thick', w: 'width', z: 'teeth', n: 'teeth', m: 'module', od: 'outer', id: 'inner', r1: 'bottom', r2: 'top', dimensions: 'size', dims: 'size' };
   const HEIGHTISH = ['height', 'length', 'thick', 'depth', 'width'];
@@ -1381,6 +1401,9 @@ function PartKit(S, opt) {
           if (NOT_HERE[st.shape]) here(`Solidline has no ${NOT_HERE[st.shape]}: use shape_build for that, or build it from simpler shapes`);
           let s, meta = {};
           const usual = [];
+          // A round part given only its radius is as tall as it is wide, a usual proportion, and said.
+          if (['cylinder', 'cone', 'tube'].includes(st.shape) && st.height === undefined && typeof (st.radius ?? st.outer ?? st.bottom) === 'number') { st.height = +((st.radius ?? st.outer ?? st.bottom) * 2).toFixed(1); usual.push(`height ${st.height} (as tall as it is wide)`); }
+          if (st.shape === 'pin' && st.length === undefined && typeof st.radius === 'number') { st.length = +(st.radius * 8).toFixed(1); usual.push(`length ${st.length} (eight times its radius)`); }
           if ((st.shape === 'gear' || st.shape === 'ring gear') && st.thick === undefined && st.module > 0) { st.thick = 5 * st.module; usual.push(`thick ${st.thick} (5 × module)`); }
           if (st.shape === 'fork' && st.height > 0) {
             if (st.gap === undefined) { const held = spec.steps.slice(k + 1).map((x) => stepOf(x, [])).find((x) => x && x.between !== undefined && names(x.between).includes(name)); const width = held ? (held.height ?? held.h ?? held.width ?? (Array.isArray(held.size) ? held.size[0] : undefined)) : undefined; st.gap = width > 0 ? width + 2 * P.CLEAR : st.height / 3; usual.push(`gap ${+st.gap.toFixed(2)} (${width > 0 ? `${held.make}'s width and a running gap each side` : 'a third of its height'})`); }
@@ -1564,6 +1587,10 @@ function PartKit(S, opt) {
     jointSteps.sort((a, b) => Number(couplingKind(a.st)) - Number(couplingKind(b.st)) || a.k - b.k);
     for (const { st, k, here } of jointSteps) {
       try {
+        // A joint naming only the part that moves hangs it from the part it is on or between.
+        const one = names(st.between).length === 1 ? names(st.between)[0] : names(st.between).length === 0 ? String(st.part ?? st.child ?? st.name ?? '') : null;
+        const holder = one ? placedBy.get(one)?.on ?? betweenOf.get(one)?.[0] : null;
+        if (one && holder && parts.has(one)) { assumed.push(`${at(k)}: joint for ${one} hung from ${holder}, the part it is on`); st.between = [holder, one]; }
         const said = String(st.joint).toLowerCase().trim(), kind = jointWord(said) || said, listed = names(st.between), pair = listed.length === 2 ? listed : here(`between is [the part it hangs from, the part that moves]${listed.length ? `; got ${listed.join(', ')}` : ''}`);
         for (const n of pair) if (!parts.has(n)) here(`there is no part "${n}" (the parts are ${[...parts.keys()].map((x) => `"${x}"`).join(', ')})`);
         if (kind !== said) assumed.push(`${at(k)}: joint "${said}" read as ${kind}`);

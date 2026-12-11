@@ -263,15 +263,17 @@ export const movesJoined = (form, plan) => {
   const steps = form.steps.filter((st) => st && typeof st === 'object'), makes = steps.filter((st) => st.make !== undefined);
   const named = (n) => makes.find((st) => normName(st.make) === normName(n));
   const jointed = (n) => steps.some((st) => st.joint !== undefined && [].concat(st.between || []).map(normName).includes(normName(n)));
-  const added = [];
+  const added = [], rangeOf = (n) => { const m = [].concat(plan?.moves || []).find((x) => normName(x?.part || x?.what) === normName(n)); return Array.isArray(m?.range) && m.range.length === 2 && m.range.every((v) => typeof v === 'number') ? m.range : null; };
+  // A joint with no limits takes the plan's range for the part it moves, so a lid is not swung through a full turn.
+  const steps2 = form.steps.map((st) => (st && st.joint !== undefined && st.limits === undefined && /hinge|slide|pivot|swivel|revolute|pin|rotate/i.test(String(st.joint)) && rangeOf([].concat(st.between || []).at(-1) ?? st.part ?? st.child) ? { ...st, limits: rangeOf([].concat(st.between || []).at(-1) ?? st.part ?? st.child) } : st));
   for (const m of moves) {
     const st = named(m);
     if (!st || jointed(st.make)) continue;
     const on = st.on === undefined ? null : typeof st.on === 'string' ? st.on : st.on?.part, between = [].concat(st.between || [])[0];
     const parent = on || between || (makes[0] && makes[0] !== st ? makes[0].make : null);
-    if (parent && named(parent)) added.push({ joint: 'hinge', between: [String(named(parent).make), String(st.make)] });
+    if (parent && named(parent)) added.push({ joint: 'hinge', between: [String(named(parent).make), String(st.make)], ...(rangeOf(st.make) ? { limits: rangeOf(st.make) } : {}) });
   }
-  return added.length ? { ...form, steps: [...form.steps, ...added] } : form;
+  return { ...form, steps: [...steps2, ...added] };
 };
 
 export const build = async ({ source, form = null, name = 'object', plan = null, size = '', parts = '', out = 'output', preview = null, page = true, stripped = 0 }) => {
