@@ -100,6 +100,9 @@ export const planFaults = (input, facts) => {
     const upright = planned[2] > 0 && planned[0] > 0 && planned[1] > 0 && measured[2] > planned[2] * 1.25 && (measured[0] < planned[0] * 0.75 || measured[1] < planned[1] * 0.75)
       ? (facts?.parts || []).filter((one) => Array.isArray(one.size) && one.size[2] >= 2.5 * Math.max(one.size[0], one.size[1])).map((one) => `${one.name} (${one.size.map((v) => Math.round(v)).join(' × ')} mm)`) : [];
     if (upright.length) faults.push(`${upright.join(', ')} ${upright.length === 1 ? 'stands' : 'stand'} straight up, which makes the object too tall and too narrow. A part that should reach out sideways or lean is turned before it is placed: .turn(0, 90, 0) lays it along x, .turn(0, 60, 0) leans it 60 degrees.`);
+    // Something that folds, opens or turns is measured at rest: smaller than planned there is a note, not a fault.
+    const moves = (facts?.motion?.joints || []).some((j) => j.kind && j.kind !== 'fix');
+    if (moves && off.length && off.every((k) => measured[k] < planned[k])) { faults.push(`Note: at rest it is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, smaller than the plan's ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}; right if the plan's size is when it is open or set up, wrong if not.`); off.length = 0; }
     if (off.length) faults.push(`It is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, but the plan says ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}. Every shape starts standing upright: a part that should lie on its side (a wheel on its rim, an axle across, an arm reaching out) needs .turn(...), such as P.cyl(r, w).turn(90, 0, 0) for a wheel. Compare the views below with the object.`);
   }
   for (const one of facts?.parts || []) {
@@ -262,7 +265,10 @@ export const movesJoined = (form, plan) => {
   if (!moves.length || !Array.isArray(form?.steps)) return form;
   const steps = form.steps.filter((st) => st && typeof st === 'object'), makes = steps.filter((st) => st.make !== undefined);
   const named = (n) => makes.find((st) => normName(st.make) === normName(n));
-  const jointed = (n) => steps.some((st) => st.joint !== undefined && [].concat(st.between || []).map(normName).includes(normName(n)));
+  const moving = (st) => st.joint !== undefined && !/^(?:fixed|fix|rigid|glue|glued|weld|welded|bolted|screwed|attached|mount|mounted)$/i.test(String(st.joint).trim());
+  const jointed = (n) => steps.some((st) => moving(st) && normName([].concat(st.between || []).at(-1) ?? st.part ?? '') === normName(n));
+  // A part the plan says moves, held only by a fixed joint, turns on that joint instead.
+  form = { ...form, steps: form.steps.map((st) => (st && st.joint !== undefined && !moving(st) && moves.some((m) => normName(m) === normName([].concat(st.between || []).at(-1))) ? { ...st, joint: 'hinge' } : st)) };
   const added = [], rangeOf = (n) => { const m = [].concat(plan?.moves || []).find((x) => normName(x?.part || x?.what) === normName(n)); return Array.isArray(m?.range) && m.range.length === 2 && m.range.every((v) => typeof v === 'number') ? m.range : null; };
   // A joint with no limits takes the plan's range for the part it moves, so a lid is not swung through a full turn.
   const steps2 = form.steps.map((st) => (st && st.joint !== undefined && st.limits === undefined && /hinge|slide|pivot|swivel|revolute|pin|rotate/i.test(String(st.joint)) && rangeOf([].concat(st.between || []).at(-1) ?? st.part ?? st.child) ? { ...st, limits: rangeOf([].concat(st.between || []).at(-1) ?? st.part ?? st.child) } : st));

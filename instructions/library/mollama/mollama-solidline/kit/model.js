@@ -246,7 +246,7 @@ function PartKit(S, opt) {
   }
   P.bounds = boundsOf;
 
-  P.box = (w, d, h, o = {}) => shape('box', { w: pos(w, 'width', 'box'), d: pos(d, 'depth', 'box'), h: pos(h, 'height', 'box'), r: o.r || 0, b: o.b ?? 0.5 });
+  P.box = (w, d, h, o = {}) => (Array.isArray(w) && w.length === 3 ? P.box(w[0], w[1], w[2], d && typeof d === 'object' ? d : {}) : shape('box', { w: pos(w, 'width', 'box'), d: pos(d, 'depth', 'box'), h: pos(h, 'height', 'box'), r: o.r || 0, b: o.b ?? 0.5 }));
   P.cyl = (r, h, o = {}) => shape('cyl', { r: pos(r, 'radius', 'cyl'), h: pos(h, 'height', 'cyl'), n: o.n });
   P.cone = (r1, r2, h, o = {}) => shape('cone', { r1: num(r1, 'bottom radius', 'cone'), r2: num(r2, 'top radius', 'cone'), h: pos(h, 'height', 'cone'), n: o.n });
   P.tube = (ro, ri, h, o = {}) => (ri >= ro ? fail(`tube: the inner radius ${ri} must be smaller than the outer ${ro}`) : shape('tube', { r: pos(ro, 'outer radius', 'tube'), ri: pos(ri, 'inner radius', 'tube'), h: pos(h, 'height', 'tube'), n: o.n }));
@@ -550,11 +550,19 @@ function PartKit(S, opt) {
   P.row = (s, n, step) => P.join(Array.from({ length: n }, (_, i) => s.move(step[0] * i, step[1] * i, step[2] * i)));
   P.grid = (s, nx, ny, dx, dy) => P.join(Array.from({ length: nx * ny }, (_, i) => s.move((i % nx - (nx - 1) / 2) * dx, (Math.floor(i / nx) - (ny - 1) / 2) * dy, 0)));
   P.ring = (s, n, r) => P.join(Array.from({ length: n }, (_, i) => { const a = i / n * 360; return s.turn(0, 0, a).move(r * Math.cos(a * D2R), r * Math.sin(a * D2R), 0); }));
-  P.part = (name, s, o = {}) => {
+  P.part = (name, s0, o = {}) => {
+    // A part given as a shape's part is that part's shape; a part moves and turns like a shape, keeping its name.
+    const s = s0 && !s0.kind && s0.shape && s0.shape.kind ? s0.shape : s0;
     if (!s || !s.kind) fail(`part "${name}": give a shape`);
     const material = o.material ? String(o.material).toLowerCase().replace(/[\s-]+/g, '_') : '';
     if (material && !P.MATERIALS[material] && !o.density) fail(`part "${name}": material ${o.material} is not known; there are ${Object.keys(P.MATERIALS).join(', ')}, or give density in g/cm3`);
-    return { name: String(name), shape: s, tone: o.tone || '', colour: o.colour, material: material || 'pla', density: o.density || P.MATERIALS[material] || P.MATERIALS.pla };
+    const made = { name: String(name), shape: s, tone: o.tone || '', colour: o.colour, material: material || 'pla', density: o.density || P.MATERIALS[material] || P.MATERIALS.pla };
+    Object.defineProperties(made, {
+      move: { value: (...v) => P.part(name, s.move(...v), o), enumerable: false },
+      turn: { value: (...v) => P.part(name, s.turn(...v), o), enumerable: false },
+      place: { value: (...v) => P.part(name, s.place(...v), o), enumerable: false }
+    });
+    return made;
   };
 
   // Drawing: exact convex pieces where the shape allows, a measured mesh for cut and hull.
