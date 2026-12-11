@@ -143,6 +143,8 @@ function ModelKit(wasm) {
  *   Parts    P.part(name, shape, {tone, colour})   an assembly is a plain list of parts
  *   Draw     P.draw(sc, node, parts)              adds them to a Solidline scene; convex pieces are exact, cut ones meshed
  *   Check    P.measure(part)  P.check(parts)       sizes, watertight, and which parts touch, cross or float
+ *   Joints   P.thread(d,len,{pitch,inside}) P.bolt(d,len) P.nut(d) P.pin(r,len) P.pinHole(r,len) P.bayonet(r,h,{turn}) -> {plug,socket}
+ *            P.snapHook(w,h) P.dovetail(w,h,len) -> {tail,slot}    P.CLEAR (0.25 mm) is the gap between parts that move
  *   Files    P.files(parts, 'stl'|'obj'|'glb'|'3mf')   P.sheet(parts, {title}) -> SVG of the front, top and side views
  */
 function PartKit(S, opt) {
@@ -221,6 +223,49 @@ function PartKit(S, opt) {
   P.circle = (r, n = 32) => ({ profile: S.circle(0, 0, pos(r, 'radius', 'circle'), n) });
   P.poly = (pts) => (Array.isArray(pts) && pts.length >= 3 ? { profile: pts.map(([x, y]) => [num(x, 'x', 'poly'), num(y, 'y', 'poly')]) } : fail('poly: give at least three [x, y] points'));
   P.extrude = (pr, h) => shape('extrude', { pts: (pr && pr.profile) || fail('extrude: give a profile from rect, circle or poly'), h: pos(h, 'height', 'extrude') });
+  // Joints: the pieces that hold parts together, sized for 3D printing. CLEAR is the gap left between parts that slide
+  // or turn in each other (0.25 mm); a hole cutter is made that much larger than what goes through it.
+  P.CLEAR = 0.25;
+  // A screw thread: d is the outside diameter, pitch the rise of one turn (ISO coarse when not given). Made by twisting a
+  // profile whose radius rises and falls once around, so it is a true helix. inside: the cutter for a threaded hole.
+  const COARSE = { 2: 0.4, 3: 0.5, 4: 0.7, 5: 0.8, 6: 1, 8: 1.25, 10: 1.5, 12: 1.75, 16: 2, 20: 2.5, 24: 3 };
+  P.thread = (d, length, o = {}) => {
+    pos(d, 'diameter', 'thread'); pos(length, 'length', 'thread');
+    const pitch = o.pitch || COARSE[Math.round(d)] || Math.max(0.4, d * 0.15), extra = o.inside ? P.CLEAR * 2 : 0;
+    const rMaj = d / 2 + extra / 2, depth = pitch * 0.54, n = 24, pts = [];
+    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2, f = i / n; pts.push([(rMaj - depth * (1 - 2 * Math.abs(f - 0.5))) * Math.cos(a), (rMaj - depth * (1 - 2 * Math.abs(f - 0.5))) * Math.sin(a)]); }
+    return shape('twist', { pts, h: length, n: Math.max(6, Math.ceil(length / pitch) * 6), deg: -(length / pitch) * 360 });
+  };
+  const hexagon = (across) => { const r = across / Math.sqrt(3); return Array.from({ length: 6 }, (_, i) => [r * Math.cos((i * Math.PI) / 3), r * Math.sin((i * Math.PI) / 3)]); };
+  // A hex-head bolt standing on its head: the head at z = 0, the threaded shank above it.
+  P.bolt = (d, length, o = {}) => { const head = o.head || d * 0.7, across = o.across || d * 1.6; return P.join(shape('extrude', { pts: hexagon(across), h: head }), P.thread(d, length, o).move(0, 0, head)); };
+  // A hex nut with its threaded hole, for the bolt of the same diameter.
+  P.nut = (d, o = {}) => { const h = o.height || d * 0.8, across = o.across || d * 1.6; return P.cut(shape('extrude', { pts: hexagon(across), h }), P.thread(d, h + 2, { ...o, inside: true }).move(0, 0, -1)); };
+  // A plain pin along z, and the cutter for the hole it turns or slides in (CLEAR larger, a little longer each end).
+  P.pin = (r, length) => P.cyl(r, length);
+  P.pinHole = (r, length, o = {}) => P.cyl(r + (o.clear ?? P.CLEAR), length + 2).move(0, 0, -1);
+  // A bayonet: a plug of radius r and height h with two pins at its foot, and the cutter for its socket, a bore with two
+  // L-shaped slots: push the plug in, turn it by turn degrees, and the pins hold it. Cut the socket into the receiving part.
+  P.bayonet = (r, h, o = {}) => {
+    const pr = o.pin || Math.max(1, r * 0.12), turn = o.turn || 30, c = P.CLEAR, at = pr * 2;
+    const pinAt = (deg, rr, len) => P.cyl(rr, len).turn(0, 90, 0).turn(0, 0, deg).move(Math.cos(deg * Math.PI / 180) * (r - 0.5), Math.sin(deg * Math.PI / 180) * (r - 0.5), at);
+    const plug = P.join(P.cyl(r, h), pinAt(0, pr, pr * 2.5), pinAt(180, pr, pr * 2.5));
+    const slots = [0, 180].flatMap((start) => {
+      const down = P.box(pr * 2 + c * 2, pr * 2.5 + c * 2, h - at + pr + c + 1).move(r + pr * 1.25 - 0.5, 0, at - pr - c).turn(0, 0, start);
+      const steps = Array.from({ length: Math.max(2, Math.ceil(turn / 6) + 1) }, (_, i) => pinAt(start + (turn * i) / Math.max(1, Math.ceil(turn / 6)), pr + c, pr * 2.5 + c * 2));
+      return [down, ...steps.slice(1).map((step, i) => P.hull(steps[i], step))];
+    });
+    return { plug, socket: P.join(P.cyl(r + c, h + 1).move(0, 0, 0), ...slots) };
+  };
+  // A snap-fit hook standing up from z = 0: a thin arm of width w and height h that bends, with a lip at its top that
+  // catches behind an edge. Lip sticks out toward +x.
+  P.snapHook = (w, h, o = {}) => { const t = o.thick || Math.max(1.2, h * 0.08), lip = o.lip || t * 0.9; return P.join(P.box(t, w, h).move(t / 2, 0, 0), P.extrude(P.poly([[0, 0], [lip + t, 0], [t, lip * 1.6]]), w).turn(90, 0, 0).move(0, w / 2, h - lip * 1.6)); };
+  // A dovetail: the tail (a wedge along y, length len) and the cutter for the slot it slides into, CLEAR larger.
+  P.dovetail = (w, h, len, o = {}) => {
+    const flare = o.flare || w * 0.25, c = o.clear ?? P.CLEAR;
+    const wedge = (g) => P.extrude(P.poly([[-w / 2 - g, -g], [w / 2 + g, -g], [w / 2 + flare + g, h + g], [-w / 2 - flare - g, h + g]]), len + (g ? 2 : 0)).turn(90, 0, 0).move(0, (len + (g ? 2 : 0)) / 2, 0);
+    return { tail: wedge(0), slot: wedge(c) };
+  };
   P.spin = (pts, deg = 360) => (Array.isArray(pts) && pts.length >= 2 ? shape('spin', { pts, deg }) : fail('spin: give [[radius, z], ...] from bottom to top'));
   const many = (fn, list) => { const k = list.flat().filter(Boolean); if (k.length < (fn === 'cut' ? 2 : 1)) fail(`${fn}: give at least ${fn === 'cut' ? 'a shape and one to take away' : 'one shape'}`); return shape(fn, {}, k); };
   P.join = (...s) => many('join', s);
@@ -281,7 +326,8 @@ function PartKit(S, opt) {
   const free = () => { for (const m of made) { try { m.delete(); } catch { /* freed */ } } made = []; };
   const mat4 = (R, t) => [R[0], R[3], R[6], 0, R[1], R[4], R[7], 0, R[2], R[5], R[8], 0, t[0], t[1], t[2], 1];
   const seg = (r) => Math.max(24, Math.min(96, Math.round(r * 4)));
-  function toSolid(s, R, t) {
+  // plain: a thread is made as a plain rod of its outside diameter, for drawings, where a helix is slow to project.
+  function toSolid(s, R, t, plain = false) {
     const { Manifold: Mf, CrossSection: CS } = K;
     const R2 = mul(R, s.R), t2 = (() => { const q = app(R, s.t); return [q[0] + t[0], q[1] + t[1], q[2] + t[2]]; })();
     const a = s.a, place = (m) => keep(keep(m).transform(mat4(R2, t2)));
@@ -292,10 +338,11 @@ function PartKit(S, opt) {
       case 'ball': return place(Mf.sphere(a.r, a.n || seg(a.r)).translate([0, 0, a.r]));
       case 'tube': { const n = a.n || seg(a.r); return place(Mf.cylinder(a.h, a.r, a.r, n).subtract(keep(Mf.cylinder(a.h + 2, a.ri, a.ri, n)).translate([0, 0, -1]))); }
       case 'extrude': return place(keep(new CS([ccw(a.pts)])).extrude(a.h));
+      case 'twist': return plain ? place(Mf.cylinder(a.h, Math.max(...a.pts.map(([x, y]) => Math.hypot(x, y))), Math.max(...a.pts.map(([x, y]) => Math.hypot(x, y))), 24)) : place(keep(new CS([ccw(a.pts)])).extrude(a.h, a.n, a.deg));
       case 'spin': return place(keep(new CS([ccw([[0, a.pts[0][1]], ...a.pts.map(([r, z]) => [Math.max(r, 0), z]), [0, a.pts[a.pts.length - 1][1]]])])).revolve(seg(Math.max(...a.pts.map((p) => p[0]))), a.deg));
-      case 'join': return keep(Mf.union(s.kids.map((k) => toSolid(k, R2, t2))));
-      case 'cut': return keep(Mf.difference(s.kids.map((k) => toSolid(k, R2, t2))));
-      case 'hull': return keep(Mf.hull(s.kids.map((k) => toSolid(k, R2, t2))));
+      case 'join': return keep(Mf.union(s.kids.map((k) => toSolid(k, R2, t2, plain))));
+      case 'cut': return keep(Mf.difference(s.kids.map((k) => toSolid(k, R2, t2, plain))));
+      case 'hull': return keep(Mf.hull(s.kids.map((k) => toSolid(k, R2, t2, plain))));
     }
     fail(`unknown shape ${s.kind}`);
   }
@@ -333,24 +380,25 @@ function PartKit(S, opt) {
       return { parts: each, pairs, floating, near, ok: each.every((e) => e.watertight) && !pairs.some((p) => p.is === 'CROSSING') && !floating.length };
     } finally { free(); }
   };
-  P.files = (parts, kind = 'stl') => {
+  // o.plain: threads as plain rods, for a drawing (as technical drawings show them); the files to print keep the helix.
+  P.files = (parts, kind = 'stl', o = {}) => {
     need('files');
     try {
-      const list = [].concat(parts).map((p) => ({ name: p.name, colour: p.colour, solid: toSolid(p.shape, I, [0, 0, 0]) }));
+      const list = [].concat(parts).map((p) => ({ name: p.name, colour: p.colour, solid: toSolid(p.shape, I, [0, 0, 0], !!o.plain) }));
       const w = { stl: K.stl, obj: K.obj, glb: K.glb, '3mf': K.threeMF }[String(kind).toLowerCase()];
       return w ? w(list) : fail(`files: kind must be stl, obj, glb or 3mf, got ${kind}`);
     } finally { free(); }
   };
   // A drawing sheet: the object's front, top and right side views (third angle: top above the front, side to its right),
   // each part's outline drawn on its own so the joins show, with the overall sizes in millimetres. Returns SVG text.
-  P.sheet = (parts, o = {}) => {
-    need('sheet');
+  // Each part's outline seen from the front, the top and the right side, as polygons (y down, millimetres).
+  const projections = (parts) => {
     const views = { front: [[-90, 0, 0]], top: [], side: [[0, 0, -90], [-90, 0, 0]] }, out = {};
     try {
       const list = [].concat(parts);
       for (const [view, turns] of Object.entries(views)) {
         out[view] = list.map((p) => {
-          let m = toSolid(p.shape, I, [0, 0, 0]);
+          let m = toSolid(p.shape, I, [0, 0, 0], true);
           for (const r of turns) m = keep(m.rotate(r));
           const cs = m.project(), polys = cs.toPolygons();
           cs.delete();
@@ -358,6 +406,36 @@ function PartKit(S, opt) {
         });
       }
     } finally { free(); }
+    return out;
+  };
+  // The object's outline from the front, the right side and the top as small text pictures (# is solid), each with its
+  // size, so a model that cannot see a picture can still tell whether the shape is the object it meant.
+  P.views = (parts, o = {}) => {
+    need('views');
+    const out = projections(parts), cols = o.cols || 40, result = {};
+    for (const [view, list] of Object.entries(out)) {
+      const polys = list.flat(1), pts = polys.flat(1);
+      if (!pts.length) continue;
+      const x0 = Math.min(...pts.map((q) => q[0])), x1 = Math.max(...pts.map((q) => q[0])), y0 = Math.min(...pts.map((q) => q[1])), y1 = Math.max(...pts.map((q) => q[1]));
+      const w = Math.max(1e-6, x1 - x0), h = Math.max(1e-6, y1 - y0), cw = w / cols, rows = Math.max(1, Math.min(o.rows || 22, Math.round(h / (cw * 2))));
+      const inside = (x, y, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c; } return c; };
+      const lines = [];
+      for (let r = 0; r < rows; r++) {
+        let line = '';
+        for (let c = 0; c < cols; c++) {
+          const x = x0 + (c + 0.5) * cw, y = y0 + ((r + 0.5) * h) / rows;
+          // A point is solid when it is inside an odd number of one part's polygons (holes are inner polygons).
+          line += list.some((part) => part.filter((poly) => inside(x, y, poly)).length % 2 === 1) ? '#' : '.';
+        }
+        lines.push(line.replace(/\.+$/, ''));
+      }
+      result[view] = { width: +w.toFixed(1), height: +h.toFixed(1), grid: lines.join('\n') };
+    }
+    return result;
+  };
+  P.sheet = (parts, o = {}) => {
+    need('sheet');
+    const out = projections(parts);
     const box = (v) => { const pts = out[v].flat(2); return pts.length ? [Math.min(...pts.map((q) => q[0])), Math.min(...pts.map((q) => q[1])), Math.max(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[1]))] : [0, 0, 1, 1]; };
     const b = { front: box('front'), top: box('top'), side: box('side') };
     const wd = (k) => b[k][2] - b[k][0], ht = (k) => b[k][3] - b[k][1];

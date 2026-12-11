@@ -5163,9 +5163,11 @@ const say = (o) => console.log('SOLID ' + JSON.stringify(o));
   fs.writeFileSync('output/' + NAME + '.3mf', Buffer.from(P.files(list, '3mf')));
   fs.writeFileSync('output/' + NAME + '.js', code);
   try { fs.writeFileSync('output/' + NAME + '-drawing.svg', P.sheet(list, { title: NAME })); } catch { /* the 3D files still stand */ }
-  fs.writeFileSync('solid-preview.obj', P.files(list, 'obj'));
+  fs.writeFileSync('solid-preview.obj', P.files(list, 'obj', { plain: true }));
   const lo = [0, 1, 2].map((k) => Math.min(...check.parts.map((p) => p.min[k]))), hi = [0, 1, 2].map((k) => Math.max(...check.parts.map((p) => p.min[k] + p.size[k])));
-  say({ parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)) });
+  let views = null;
+  try { views = P.views(list, { cols: 36, rows: 18 }); } catch { views = null; }
+  say({ views, parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)) });
 })().catch((e) => { say({ error: String(e && e.message || e) }); process.exit(1); });
 `;
 const solidFiles = () => [
@@ -5250,7 +5252,9 @@ const buildSolid = async (given, input, context) => {
     // page; the 3D files are offered beside it.
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="500px" palette="${SOLID_PALETTE}">`,
         `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, '</Frame>', '```'].join(String.fromCharCode(10)) : null;
-    const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes].join('\n');
+    // What the object looks like from three sides, so a model that cannot see a picture can tell a lamp from a pole.
+    const looks = facts.views ? ['How it looks (# is solid; compare it with the object asked for and its photograph, if one was looked up):', ...['front', 'side', 'top'].filter((one) => facts.views[one]).map((one) => `${one[0].toUpperCase()}${one.slice(1)}, ${n(facts.views[one].width)} × ${n(facts.views[one].height)} mm:\n${facts.views[one].grid}`)] : [];
+    const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes, ...looks].join('\n');
     if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults };
     if (block) show(block, `Object ${name}`);
     await saveOrOffer({ fn: 'solid_build', folder, made, context });
@@ -5907,6 +5911,51 @@ export const commonsPictures = async (words, most = 2) => {
         return { title: String(page.title || '').replace(/^File:/, ''), thumb: info.thumburl, page: info.descriptionurl, licence, author: clip(strip(meta.Artist?.value), 80) || 'unknown' };
     }).filter((one) => one.thumb && /^(cc0|cc by(-sa)?( \d\.\d)?|public domain|pd\b)/i.test(one.licence)).slice(0, most);
 };
+// The photograph's outline as a small text picture, for a model that cannot see it: the object is told apart from its
+// background by colour (the border's median), the rough shape kept on a grid of # with its height to width. Made in a
+// sandbox with Pillow, never on the server; a busy photograph where nothing stands apart gives no outline.
+const OUTLINE_JOB = String.raw`import json, numpy as np
+from PIL import Image
+im = Image.open('photo').convert('RGB'); im.thumbnail((240, 240))
+a = np.asarray(im).astype(float); h, w, _ = a.shape
+edge = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+bg = np.median(edge, axis=0)
+far = np.sqrt(((a - bg) ** 2).sum(axis=2))
+noise = np.percentile(np.sqrt(((edge - bg) ** 2).sum(axis=1)), 90)
+edgy = far > max(18.0, noise * 1.3)
+# The background is what can be reached from the photograph's border without crossing the object; all else is it.
+seen = np.zeros((h, w), bool); stack = [(y, x) for x in range(w) for y in (0, h - 1)] + [(y, x) for y in range(h) for x in (0, w - 1)]
+while stack:
+    y, x = stack.pop()
+    if y < 0 or x < 0 or y >= h or x >= w or seen[y, x] or edgy[y, x]: continue
+    seen[y, x] = True; stack.extend(((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)))
+mask = ~seen
+share = mask.mean()
+if share < 0.03 or share > 0.85:
+    print('OUTLINE ' + json.dumps({'none': True})); raise SystemExit
+ys, xs = np.nonzero(mask); y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+m = mask[y0:y1, x0:x1]; hh, ww = m.shape
+cols = 36; rows = max(1, min(18, round(hh / (ww / cols) / 2)))
+lines = []
+for r in range(rows):
+    row = ''
+    for c in range(cols):
+        cell = m[int(r * hh / rows):max(int((r + 1) * hh / rows), int(r * hh / rows) + 1), int(c * ww / cols):max(int((c + 1) * ww / cols), int(c * ww / cols) + 1)]
+        row += '#' if cell.mean() > 0.35 else '.'
+    lines.append(row.rstrip('.'))
+print('OUTLINE ' + json.dumps({'grid': '\n'.join(lines), 'ratio': round(hh / ww, 2)}))
+`;
+const photoOutline = async (picture) => {
+    if (!picture || !sandboxReady()) return null;
+    try {
+        const answer = await runInSandbox({ language: 'python', code: OUTLINE_JOB, files: [{ path: 'photo', buffer: Buffer.from(picture, 'base64') }], seconds: 60 });
+        const line = String(answer.stdout || '').split('\n').find((one) => one.startsWith('OUTLINE '));
+        const found = line ? JSON.parse(line.slice(8)) : null;
+        return found?.grid ? found : null;
+    } catch {
+        return null;
+    }
+};
 const LOOK_UP_OBJECT = {
     name: 'look_up_object',
     label: 'Object lookup',
@@ -5927,9 +5976,12 @@ const LOOK_UP_OBJECT = {
             const references = referenceText(await referencesFor(words).catch(() => []));
             const more = await commonsPictures(title).catch(() => []);
             const extra = (await Promise.all(more.map((one) => remoteImage(one.thumb).catch(() => null)))).map((image, at) => (image ? { image, ...more[at] } : null)).filter(Boolean);
+            const outline = await photoOutline(picture);
+            const traced = outline ? `The photograph's outline, roughly (# is the object, ${outline.ratio} times as tall as it is wide; the photograph may show it at an angle):
+${outline.grid}` : '';
             const credits = extra.length ? `More photographs from Wikimedia Commons are attached: ${extra.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Name a photograph's author and licence if you show it.` : '';
             return {
-                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
+                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', traced, credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
                 ...(picture || extra.length ? { images: [picture, ...extra.map((one) => one.image)].filter(Boolean) } : {})
             };
         } catch (error) {
@@ -11126,7 +11178,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 write({ type: 'replace', text: reply.content });
             }
             // Marked as made by a function, so the page shows it with the reply's files rather than among its words.
-            const marked = key ? block.replace(/^```component\n/, () => `\`\`\`component made="${String(key).replace(/["\n]/g, '')}"\n`) : block;
+            const marked = key ? `<!--made:${String(key).replace(/[<>\n-]/g, ' ').trim()}-->\n${block}` : block;
             if (key) shown.set(key, marked);
             const text = `${reply.content && !/\n\n$/.test(reply.content) ? '\n\n' : ''}${marked}\n\n`;
             reply.content += text;

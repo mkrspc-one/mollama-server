@@ -58,7 +58,15 @@ for (const p of parts) {
   for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.min[k]); hi[k] = Math.max(hi[k], p.max[k]); }
 }
 const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = Math.max(...[0, 1, 2].map((k) => hi[k] - lo[k])) || 1;
-parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2); const d = sub(p.centre, mid), l = Math.hypot(...d) || 1; p.out = d.map((v) => (v / l) * span * 0.35); p.colour = `--part-${(p.index % 6) + 1}`; });
+// Taking apart moves every part on its own: along the object's longest direction, in their order along it, so even a
+// stack of parts all comes apart, and a little outward from the middle, so parts side by side part too.
+const axis = [0, 1, 2].reduce((best, k) => (hi[k] - lo[k] > hi[best] - lo[best] ? k : best), 0);
+parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2); p.colour = `--part-${(p.index % 6) + 1}`; });
+[...parts].sort((a, b) => a.centre[axis] - b.centre[axis] || a.index - b.index).forEach((p, rank, all) => {
+  const d = sub(p.centre, mid); d[axis] = 0; const l = Math.hypot(...d);
+  const along = (rank - (all.length - 1) / 2) * (span * 0.9 / Math.max(1, all.length));
+  p.out = [0, 1, 2].map((k) => (k === axis ? along : 0) + (l > 1e-6 ? (d[k] / l) * span * 0.25 : 0));
+});
 // The camera: turned by az (about the vertical) and el (looking down), scaled and moved on screen. Z is up.
 const view = { az: 30, el: 28, zoom: 1, panX: 0, panY: 0 }, goal = { ...view };
 let spread = 0, spreadGoal = 0, picked = null, W = 1, H = 1, dpr = 1, scaleBase = 1;
@@ -118,6 +126,9 @@ function draw() {
     for (const e of p.E) {
       if (!e.sharp && facing[e.f[0]] === facing[e.f[1]]) continue;
       const A = V[e.a], B = V[e.b], len = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(1, Math.ceil(len / 2));
+      // Edges shorter than a few pixels (the facets of a screw thread, a fine curve) would draw as a solid smudge; only
+      // the outline keeps them.
+      if (e.sharp && facing[e.f[0]] === facing[e.f[1]] && len < 3.5 && e.f.length === 2) continue;
       let run = null, state = null;
       for (let k = 0; k <= n; k++) {
         const t = k / n, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, z = A[2] + (B[2] - A[2]) * t;

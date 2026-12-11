@@ -50,7 +50,22 @@ Anchors: `center top bottom left right front back`, and joined ones such as `top
 A hole goes through: make the cutter taller than the part and start it below it, `P.cyl(4, h + 10).move(x, y, -5)`.
 A pin, axle or bolt through a part: place the pin first, then cut its hole with the pin itself, `wheel = P.cut(wheel, axle)`, so they touch and do not cross. Do it for every part the pin passes through.
 
-Not here: fillets and chamfers on edges (use `r` on a box, `P.hull`, or `P.spin` with a rounded profile), threads, text.
+Not here: fillets and chamfers on edges (use `r` on a box, `P.hull`, or `P.spin` with a rounded profile), text.
+
+## How parts join
+
+Real parts are held together by something: say in the plan how each part joins the one it meets, then make that joint.
+Parts that turn or slide in each other need a gap, `P.CLEAR` (0.25 mm); the hole cutters below already leave it.
+
+| Joint | Call | Use it for |
+|---|---|---|
+| Pin or axle | `P.pin(r, len)`, and `P.cut(part, P.pinHole(r, len).turn(...).move(...))` in each part it passes through | hinges, wheels, levers |
+| Screw thread | `P.bolt(d, len)` (head at z = 0), `P.nut(d)`, `P.thread(d, len)`; a threaded hole: `P.cut(part, P.thread(d, len, { inside: true }))` | parts screwed together, lids, knobs |
+| Bayonet | `const b = P.bayonet(r, h, { turn: 30 })`: `b.plug` is the part with two pins, cut `b.socket` into the part it locks into | lids, lamp shades, caps that push in and twist |
+| Snap fit | `P.snapHook(w, h)`, a flexing arm with a lip that catches behind an edge | covers and battery doors |
+| Dovetail | `const d = P.dovetail(w, h, len)`: `d.tail` slides into the part cut with `d.slot` | sliding drawers, rails, shelves |
+
+Turn and move a joint into place like any shape, and cut every hole with the same `.turn(...).move(...)` as its pin or bolt.
 
 ## Examples
 
