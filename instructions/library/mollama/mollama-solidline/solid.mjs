@@ -145,6 +145,7 @@ export const formFaults = (relations, pairs) => {
   const faults = [];
   for (const r of relations || []) {
     const pair = near(r.a, r.b);
+    if (r.kind === 'on' && !(pair && pair.is !== 'NEAR_GAP') && !(r.lift > 0 && pair && pair.gap <= r.lift + 0.3) && pair && pair.gap <= 2.5) { faults.push(`Note: ${r.a} sits ${pair.gap} mm off ${r.b}'s face; right for a running gap, else set its on again so they touch.`); continue; }
     if (r.kind === 'on' && !(pair && pair.is !== 'NEAR_GAP') && !(r.lift > 0 && pair && pair.gap <= r.lift + 0.3)) faults.push(`${r.a} is on ${r.b} by the form, but they do not touch${pair ? ` (${pair.gap} mm apart)` : ''}. A step after it changed one of them: give ${r.a} its on again, or set its offset.`);
     if (r.kind === 'through' && !(pair && (pair.is !== 'NEAR_GAP' || pair.gap <= 0.35))) faults.push(`${r.a} goes through ${r.b} by the form, but it does not reach it. Give ${r.a} the same between, or place it on the line through ${r.b}.`);
     if (r.kind === 'route') {
@@ -544,7 +545,8 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   // Only a part mostly buried in the other counts, and never a fastener, which needs its hole cut instead.
   const FASTENS = /pin|bolt|screw|nut|washer|rivet|axle|shaft|dowel|key|stud|thread/i;
   const buried = (X, Y, p) => within(X, Y) && [0, 1, 2].every((k) => X.size[k] < Y.size[k] - 2) && !FASTENS.test(X.name) && X.volume > 0 && p.overlap >= 0.6 * X.volume;
-  const insideOf = (p) => (buried(byName(p.a), byName(p.b), p) ? [p.a, p.b] : buried(byName(p.b), byName(p.a), p) ? [p.b, p.a] : null);
+  const fixedTogether = (a, b) => (facts.motion?.joints || []).some((j) => j.kind === 'fix' && ((j.parent === a && j.child === b) || (j.parent === b && j.child === a)));
+  const insideOf = (p) => (fixedTogether(p.a, p.b) ? null : buried(byName(p.a), byName(p.b), p) ? [p.a, p.b] : buried(byName(p.b), byName(p.a), p) ? [p.b, p.a] : null);
   const motion = motionReport(facts.motion);
   const planned = planFaults({ parts, size, form }, facts);
   const shell = [...engineeringFaults(plan, facts, facts.motion).filter((fault) => /^Note: /.test(fault)), ...planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`), ...planned.filter((fault) => /^Note: /.test(fault)), ...(assumed || []).map((one) => `Assumed: ${one}.`)];
