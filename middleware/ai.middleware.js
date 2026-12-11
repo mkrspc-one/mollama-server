@@ -17,8 +17,8 @@ import { Client, StreamableHTTPClientTransport, SSEClientTransport, Unauthorized
 const ERROR_TABLE = {
     OLLAMA_DOWN: {
         status: 503,
-        message: 'Ollama is not running on the computer chosen for models.',
-        action: 'Start Ollama there, or pick another computer.'
+        message: 'The computer chosen for this chat is not available right now.',
+        action: 'Check that it is on and its Mollama app is open, or pick another computer.'
     },
     MODEL_MISSING: {
         status: 404,

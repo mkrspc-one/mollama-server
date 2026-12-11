@@ -5177,6 +5177,9 @@ const solidFiles = () => [
 // The plan's joins against what the solids really touch: each plan line names a part and the parts it joins; a part
 // joined to none of them, directly or through one piece between (a pin, a bolt), is placed wrong even if it touches
 // something else (an arm laid on the base instead of standing on the lower arm). Names are matched loosely.
+// Words that name a part and also say where or what shape something is ("the cone's base", "the top"): a plan line
+// using them does not say it joins that part.
+const PLAN_COMMON = new Set(['base', 'body', 'side', 'sides', 'front', 'back', 'face', 'edge', 'head', 'ring', 'plate', 'frame', 'shell', 'main', 'center', 'centre', 'bottom', 'cover', 'stand', 'core', 'case']);
 export const planJoinFaults = (plan, parts, pairs) => {
     const squash = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const names = parts.map((p) => p.name);
@@ -5189,7 +5192,7 @@ export const planJoinFaults = (plan, parts, pairs) => {
         const own = names.filter((name) => keyOf.get(name).length >= 3 && squash(head) === keyOf.get(name));
         if (own.length !== 1) continue;
         const self = own[0], text = squash(rest.join(' '));
-        const named = names.filter((name) => name !== self && keyOf.get(name).length >= 4 && text.includes(keyOf.get(name)));
+        const named = names.filter((name) => name !== self && keyOf.get(name).length >= 4 && !PLAN_COMMON.has(keyOf.get(name)) && text.includes(keyOf.get(name)));
         if (!named.length) continue;
         const near = touching.get(self) || new Set();
         const between = (mid) => /pin|bolt|screw|axle|hinge|shaft|nut|washer|rivet|dowel|fork|clevis|bracket|joint|bearing|spacer|collar|clip/i.test(mid);
@@ -5198,7 +5201,7 @@ export const planJoinFaults = (plan, parts, pairs) => {
     }
     return faults;
 };
-const SOLID_PALETTE = 'background-color:background, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error, part-1:primary, part-2:secondary, part-3:tertiary, part-4:success, part-5:warning, part-6:error';
+const SOLID_PALETTE = 'background-color:background, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error';
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5227,12 +5230,19 @@ const buildSolid = async (given, input, context) => {
     const n = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
     const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}`);
     const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
+    // A join the plan names is sent back once; said again, the object is shown with it as a note, so a model that cannot
+    // mend it does not try forever.
+    const joins = planJoinFaults(input?.parts, facts.parts, facts.pairs);
+    const joinsSaid = kept?.get('solidJoins') || new Set();
+    const joinsNew = joins.filter((fault) => !joinsSaid.has(fault));
+    joins.forEach((fault) => joinsSaid.add(fault));
+    kept?.set('solidJoins', joinsSaid);
     const faults = [
         ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
-        ...planJoinFaults(input?.parts, facts.parts, facts.pairs),
+        ...joinsNew,
         ...facts.floating.map((name_) => { const near = facts.near?.[name_]; return near && near.gap > 0 ? `${name_} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
     ];
-    const notes = [...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
+    const notes = [...joins.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
     const preview = (answer.files || []).find((file) => file.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
     const text = preview ? preview.buffer.toString('utf8') : '';

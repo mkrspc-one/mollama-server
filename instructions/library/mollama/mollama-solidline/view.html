@@ -2,7 +2,10 @@
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Solidline</title>
 <style>
-:root{--part-1:#4f46e5;--part-2:#0e7490;--part-3:#b45309;--part-4:#15803d;--part-5:#be185d;--part-6:#6d28d9;--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
+:root{--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
+/* Each part's colour comes from the app theme (the frame hands its colours in), always mixed toward the text colour so
+   it reads on the theme's own background. */
+:root{--part-1:var(--text-color);--part-2:color-mix(in srgb,var(--primary-color) 70%,var(--text-color));--part-3:color-mix(in srgb,var(--success-color) 70%,var(--text-color));--part-4:color-mix(in srgb,var(--warning-color) 70%,var(--text-color));--part-5:color-mix(in srgb,var(--error-color) 70%,var(--text-color));--part-6:color-mix(in srgb,var(--primary-color) 40%,var(--text-color))}
 html,body{margin:0;background:var(--background-color);color:var(--text-color);font:12px system-ui,sans-serif}
 .bar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:6px 8px}
 .bar .label{color:var(--text-muted);margin-right:2px}
@@ -15,7 +18,7 @@ button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
 #hint{color:var(--text-muted);padding:2px 8px 6px}
 /* A piece inside another (a pin in its fork, an axle in its wheel) is drawn in muted dashed lines with no face, so it
    never hides the part around it; each other part keeps its own colour. */
-[data-solid] g.inner path{stroke:var(--text-muted)!important;stroke-dasharray:3 2.5}
+[data-solid] g.inner path{stroke:color-mix(in srgb,var(--text-color) 60%,var(--background-color))!important;stroke-dasharray:3 2.5}
 [data-solid] g.inner path.fo{fill:none!important}
 button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:0}
 </style></head>
@@ -96,8 +99,8 @@ const inside = (a, b) => {
 };
 parts.forEach((p, i) => {
   p.inner = parts.some((q) => q !== p && inside(p, q));
-  p.colour = p.inner ? 'var(--text-muted)' : `var(--part-${(i % 6) + 1})`;
-  const paint = () => { if (!p.part.g) return requestAnimationFrame(paint); p.part.g.classList.toggle('inner', p.inner); if (!p.inner) { p.part.g.style.setProperty('--hl-hi', p.colour); p.part.g.style.setProperty('--hl-edge', `color-mix(in srgb, ${p.colour} 55%, var(--background-color))`); p.part.g.style.setProperty('--hl-mid', p.colour); } };
+  p.colour = p.inner ? 'color-mix(in srgb, var(--text-color) 60%, var(--background-color))' : `var(--part-${(i % 6) + 1})`;
+  const paint = () => { if (!p.part.g) return requestAnimationFrame(paint); p.part.g.classList.toggle('inner', p.inner); if (!p.inner) { p.part.g.style.setProperty('--hl-hi', p.colour); p.part.g.style.setProperty('--hl-edge', p.colour); p.part.g.style.setProperty('--hl-lo', p.colour); p.part.g.style.setProperty('--hl-mid', p.colour); } };
   paint();
 });
 for (const p of parts) { const b = document.createElement('button'); const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = p.colour; b.appendChild(dot); b.appendChild(document.createTextNode(p.name + (p.inner ? ' (inside)' : ''))); b.setAttribute('aria-pressed', 'false'); b.onclick = () => pick(p); p.button = b; list.appendChild(b); }
