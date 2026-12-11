@@ -182,6 +182,16 @@ export const engineeringFaults = (plan, facts, motion) => {
   if (unknownRoles.length) faults.push(`The plan's parts are grouped by role: ${ROLES.join(', ')}; ${unknownRoles.join(', ')} ${unknownRoles.length === 1 ? 'is' : 'are'} not one.`);
   const absent = listed.filter(([, n]) => !has.has(n)).map(([, n]) => n);
   if (absent.length) faults.push(`Note: the plan lists ${absent.join(', ')}, but no part is called that${names.length ? ` (the parts are ${names.join(', ')})` : ''}.`);
+  // How it works: each job the product does, the parts that do it and how. A slab with a stick is not a laptop stand.
+  const works = [].concat(plan.works || []).filter((w) => w && typeof w === 'object');
+  if (!works.length) faults.push(`Say how it works in the plan's works: [{"job": "what it does for the person", "parts": ["the parts that do it"], "how": "the physics: what holds, stops, guides or carries"}], one job a line. A laptop stand: holds the laptop (top plate, lip so it cannot slide off), sets the angle (leg on a hinge, notches or a stop for each angle), stays put and quiet (rubber feet), lets air under (open back). Build a part for every job.`);
+  for (const w of works) {
+    const list = [].concat(w.parts || []).map(String);
+    if (!list.length) faults.push(`The job "${w.job || '?'}" names no parts: say which parts do it.`);
+    const lacking = list.filter((n) => !has.has(n));
+    if (lacking.length) faults.push(`The job "${w.job || '?'}" needs ${lacking.join(', ')}, but no part is called that: build ${lacking.length > 1 ? 'them' : 'it'}${names.length ? ` (the parts are ${names.join(', ')})` : ''}.`);
+    if (!String(w.how || '').trim()) faults.push(`The job "${w.job || '?'}" does not say how: what holds, stops, guides or carries, so the parts can be checked against it.`);
+  }
   for (const m of [].concat(plan.moves || [])) {
     const what = String(m?.joint || m?.part || m?.what || '');
     if (what && !joints.some((j) => j.kind !== 'fix' && (j.name === what || j.child === what))) faults.push(`The plan says ${what} moves${m.range ? ` (${JSON.stringify(m.range)})` : ''}, but no joint moves it: give it a hinge or a slide.`);
@@ -213,7 +223,9 @@ export const engineeringFaults = (plan, facts, motion) => {
     if (!t || typeof t.value !== 'number') continue;
     if (!part) { if (t.part) faults.push(`The plan's truth is about ${t.part}, but there is no part ${t.part}.`); continue; }
     const s = part.size, sorted = [...s].sort((a, b) => b - a), measure = String(t.measure || 'size').toLowerCase();
-    const got = { width: s[0], depth: s[1], height: s[2], diameter: sorted[0], length: sorted[0], size: sorted[0], thickness: sorted[2] }[measure];
+    // A round part's diameter is the two sides that match (a bulb 48 × 48 × 59 is 48 across), not its longest side.
+    const round2 = [[0, 1], [0, 2], [1, 2]].map(([i, j]) => [Math.abs(s[i] - s[j]), (s[i] + s[j]) / 2]).sort((a, b) => a[0] - b[0])[0][1];
+    const got = { width: s[0], depth: s[1], height: s[2], diameter: round2, length: sorted[0], size: sorted[0], thickness: sorted[2] }[measure];
     if (got === undefined) { faults.push(`The plan's truth measures ${t.part} by ${measure}; use width, depth, height, diameter, length or thickness.`); continue; }
     if (Math.abs(got - t.value) > Math.max(0.15 * t.value, 0.5)) faults.push(`${t.part} is ${round(got)} mm in ${measure}, but the plan's truth says ${round(t.value)} mm${t.source ? ` (${t.source})` : ''}.`);
   }
@@ -263,7 +275,10 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
     }
   } catch (e) { return { error: String(e && e.message || e) }; }
   const relations = Array.isArray(given) && Array.isArray(given.relations) ? given.relations : null;
-  const list = (Array.isArray(given) ? given.flat(3) : []).filter(Boolean);
+  // Motion written into the list (P.hinge, P.fix, P.study) has already been recorded: only the parts are kept.
+  const list = (Array.isArray(given) ? given.flat(3) : []).filter((p) => p && typeof p === 'object' && (p.shape || p.kind));
+  const bare = list.filter((p) => !p.shape);
+  if (bare.length && list.length > bare.length) return { error: `the list holds ${bare.length} shape${bare.length > 1 ? 's' : ''} not given a name: wrap each in P.part(name, shape)` };
   if (!list.length || list.some((p) => !p || !p.shape)) return { error: 'the script gave no parts: end it with return [P.part(name, shape), ...], one part for each piece' };
   const seen = new Set();
   for (const p of list) { if (seen.has(p.name)) return { error: `two parts are both called "${p.name}": give every part its own name` }; seen.add(p.name); }
@@ -326,7 +341,10 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   // A part wholly within another's outline (a bulb in a shade, a motor in a housing) needs that one hollow round it.
   const byName = (name) => (facts.parts || []).find((q) => q.name === name);
   const within = (X, Y) => X && Y && [0, 1, 2].every((k) => X.min[k] >= Y.min[k] - 0.5 && X.min[k] + X.size[k] <= Y.min[k] + Y.size[k] + 0.5);
-  const insideOf = (p) => (within(byName(p.a), byName(p.b)) ? [p.a, p.b] : within(byName(p.b), byName(p.a)) ? [p.b, p.a] : null);
+  // Only a part mostly buried in the other counts, and never a fastener, which needs its hole cut instead.
+  const FASTENS = /pin|bolt|screw|nut|washer|rivet|axle|shaft|dowel|key|stud|thread/i;
+  const buried = (X, Y, p) => within(X, Y) && [0, 1, 2].every((k) => X.size[k] < Y.size[k] - 2) && !FASTENS.test(X.name) && X.volume > 0 && p.overlap >= 0.6 * X.volume;
+  const insideOf = (p) => (buried(byName(p.a), byName(p.b), p) ? [p.a, p.b] : buried(byName(p.b), byName(p.a), p) ? [p.b, p.a] : null);
   const motion = motionReport(facts.motion);
   const planned = planFaults({ parts, size, form }, facts);
   const shell = [...engineeringFaults(plan, facts, facts.motion).filter((fault) => /^Note: /.test(fault)), ...planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`), ...planned.filter((fault) => /^Note: /.test(fault)), ...(assumed || []).map((one) => `Assumed: ${one}.`)];

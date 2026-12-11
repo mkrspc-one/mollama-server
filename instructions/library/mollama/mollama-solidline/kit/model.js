@@ -180,8 +180,10 @@ function PartKit(S, opt) {
   const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], scale3 = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
   const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit3 = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
   const fail = (msg) => { throw new Error(msg); };
-  const num = (v, name, fn) => (typeof v === 'number' && isFinite(v) ? v : fail(`${fn}: ${name} must be a number of millimetres, got ${JSON.stringify(v)}`));
-  const pos = (v, name, fn) => (num(v, name, fn) > 0 ? v : fail(`${fn}: ${name} must be above 0, got ${v}`));
+  // A size written as text ("M6", "12", "12 mm") is read as its number.
+  const asNum = (v) => (typeof v === 'string' && /^\s*M?\s*-?\d+(?:\.\d+)?\s*(?:mm)?\s*$/i.test(v) ? Number(v.replace(/[^\d.-]/g, '')) : v);
+  const num = (v0, name, fn) => { const v = asNum(v0); return typeof v === 'number' && isFinite(v) ? v : fail(`${fn}: ${name} must be a number of millimetres, got ${JSON.stringify(v0)}`); };
+  const pos = (v, name, fn) => (num(v, name, fn) > 0 ? asNum(v) : fail(`${fn}: ${name} must be above 0, got ${v}`));
 
   // A shape: kind, its own numbers, its children, and where it sits (R then t).
   const shape = (kind, a, kids = []) => {
@@ -249,6 +251,15 @@ function PartKit(S, opt) {
   P.cone = (r1, r2, h, o = {}) => shape('cone', { r1: num(r1, 'bottom radius', 'cone'), r2: num(r2, 'top radius', 'cone'), h: pos(h, 'height', 'cone'), n: o.n });
   P.tube = (ro, ri, h, o = {}) => (ri >= ro ? fail(`tube: the inner radius ${ri} must be smaller than the outer ${ro}`) : shape('tube', { r: pos(ro, 'outer radius', 'tube'), ri: pos(ri, 'inner radius', 'tube'), h: pos(h, 'height', 'tube'), n: o.n }));
   P.ball = (r, o = {}) => shape('ball', { r: pos(r, 'radius', 'ball'), n: o.n });
+  // Names models reach for from other CAD kits, taken as the kit's own.
+  P.cylinder = (r, h, o) => P.cyl(r, h, o); P.sphere = (r, o) => P.ball(r, o); P.cube = (w, d = w, h = w, o) => P.box(w, d, h, o);
+  P.holes = (s, face, d, depth, at) => {
+    const f = String(face || 'top').toLowerCase(), b = boundsOf(s), cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2, deep = asNum(depth) > 0 ? asNum(depth) : b.max[2] - b.min[2];
+    if (!['top', 'bottom'].includes(f)) fail('P.holes(part, face, diameter, depth, [[x, y], ...]) drills from the top or the bottom face; for a side, cut P.cyl(r, len).turn(...) placed there');
+    const r = pos(d, 'diameter', 'holes') / 2, z0 = f === 'top' ? b.max[2] - deep : b.min[2] - 1;
+    return P.cut(s, ...[].concat(at || [[0, 0]]).map(([x, y]) => P.cyl(r, deep + 1).move(cx + num(x, 'x', 'holes'), cy + num(y, 'y', 'holes'), z0)));
+  };
+  P.union = (...a) => P.join(...a); P.difference = (...a) => P.cut(...a); P.subtract = (...a) => P.cut(...a);
   P.rect = (w, h, r = 0) => ({ profile: S.rr(-pos(w, 'width', 'rect') / 2, -pos(h, 'height', 'rect') / 2, w / 2, h / 2, r, 4) });
   P.circle = (r, n = 32) => ({ profile: S.circle(0, 0, pos(r, 'radius', 'circle'), n) });
   P.poly = (pts) => (Array.isArray(pts) && pts.length >= 3 ? { profile: Array.from(pts, ([x, y]) => [num(x, 'x', 'poly'), num(y, 'y', 'poly')]) } : fail('poly: give at least three [x, y] points'));
@@ -259,7 +270,7 @@ function PartKit(S, opt) {
   // A screw thread: d is the outside diameter, pitch the rise of one turn (ISO coarse when not given). Made by twisting a
   // profile whose radius rises and falls once around, so it is a true helix. inside: the cutter for a threaded hole.
   const COARSE = { 2: 0.4, 3: 0.5, 4: 0.7, 5: 0.8, 6: 1, 8: 1.25, 10: 1.5, 12: 1.75, 16: 2, 20: 2.5, 24: 3 };
-  P.thread = (d, length, o = {}) => {
+  P.thread = (d, length, o = {}) => { d = asNum(d); length = asNum(length);
     pos(d, 'diameter', 'thread'); pos(length, 'length', 'thread');
     const pitch = o.pitch || COARSE[Math.round(d)] || Math.max(0.4, d * 0.15), extra = o.inside ? P.CLEAR * 2 : 0;
     const rMaj = d / 2 + extra / 2, depth = pitch * 0.54, n = 24, pts = [];
@@ -268,9 +279,9 @@ function PartKit(S, opt) {
   };
   const hexagon = (across) => { const r = across / Math.sqrt(3); return Array.from({ length: 6 }, (_, i) => [r * Math.cos((i * Math.PI) / 3), r * Math.sin((i * Math.PI) / 3)]); };
   // A hex-head bolt standing on its head: the head at z = 0, the threaded shank above it.
-  P.bolt = (d, length, o = {}) => { const head = o.head || d * 0.7, across = o.across || d * 1.6; return P.join(shape('extrude', { pts: hexagon(across), h: head }), P.thread(d, length, o).move(0, 0, head)); };
+  P.bolt = (d, length, o = {}) => { d = asNum(d); length = asNum(length); const head = o.head || d * 0.7, across = o.across || d * 1.6; return P.join(shape('extrude', { pts: hexagon(across), h: head }), P.thread(d, length, o).move(0, 0, head)); };
   // A hex nut with its threaded hole, for the bolt of the same diameter.
-  P.nut = (d, o = {}) => { const h = o.height || d * 0.8, across = o.across || d * 1.6; return P.cut(shape('extrude', { pts: hexagon(across), h }), P.thread(d, h + 2, { ...o, inside: true }).move(0, 0, -1)); };
+  P.nut = (d, o = {}) => { d = asNum(d); const h = o.height || d * 0.8, across = o.across || d * 1.6; return P.cut(shape('extrude', { pts: hexagon(across), h }), P.thread(d, h + 2, { ...o, inside: true }).move(0, 0, -1)); };
   // A plain pin along z, and the cutter for the hole it turns or slides in (CLEAR larger, a little longer each end).
   P.pin = (r, length) => P.cyl(r, length);
   P.pinHole = (r, length, o = {}) => P.cyl(r + (o.clear ?? P.CLEAR), length + 2).move(0, 0, -1);
@@ -435,7 +446,7 @@ function PartKit(S, opt) {
     return P.join(P.box(L, W, H).move(cx, 0, s.top - H), P.box(s.ears[0], W, s.ears[1]).move(cx, 0, 0), P.cyl(W * 0.42, s.horn - s.top - 2).move(0, 0, s.top), P.cyl(2.4, 2).move(0, 0, s.horn - 2));
   };
   // Materials and their density (g/cm3), named in P.part(name, shape, { material }); the measurements give each part's mass.
-  P.MATERIALS = { pla: 1.24, petg: 1.27, abs: 1.04, asa: 1.07, tpu: 1.21, nylon: 1.01, pa12: 1.01, resin: 1.15, pom: 1.41, acrylic: 1.18, aluminum: 2.7, aluminium: 2.7, aluminum_6061: 2.7, steel: 7.85, stainless: 8, stainless_304: 8, brass: 8.5, copper: 8.96, plywood: 0.68, mdf: 0.75, wood: 0.6, carbon_fiber: 1.6, rubber: 1.1, glass: 2.5 };
+  P.MATERIALS = { pla: 1.24, petg: 1.27, abs: 1.04, asa: 1.07, tpu: 1.21, nylon: 1.01, pa12: 1.01, resin: 1.15, pom: 1.41, acrylic: 1.18, aluminum: 2.7, aluminium: 2.7, aluminum_6061: 2.7, steel: 7.85, stainless: 8, stainless_304: 8, brass: 8.5, copper: 8.96, plywood: 0.68, mdf: 0.75, wood: 0.6, carbon_fiber: 1.6, rubber: 1.1, glass: 2.5, plastic: 1.04, oak: 0.75, pine: 0.5, beech: 0.7, walnut: 0.65, iron: 7.2, cast_iron: 7.2, titanium: 4.5, zinc: 7.1, ceramic: 2.4, felt: 0.3, cork: 0.24, leather: 0.86, silicone: 1.1, polycarbonate: 1.2, pvc: 1.4 };
   // Shape tools. fillet rounds every outside edge by r, chamfer bevels them (both are the solid shrunk and grown again,
   // by a ball or a diamond; inside corners stay sharp). shell hollows a solid to a wall, open at 'top' or 'bottom' if
   // asked. mirror gives the mirror image across the plane through the origin square to x, y or z.
@@ -599,7 +610,7 @@ function PartKit(S, opt) {
       }
       const outer = toSolid(s.kids[0], I, [0, 0, 0], plain), ball = hold(Mf.sphere(a.wall, 12));
       let inner = hold(outer.minkowskiDifference(ball));
-      if (inner.isEmpty()) fail(`shell: a wall of ${a.wall} mm leaves nothing inside`);
+      if (inner.isEmpty()) { const bb = outer.boundingBox(), sz = [0, 1, 2].map((k) => +(bb.max[k] - bb.min[k]).toFixed(1)); fail(`shell: a wall of ${a.wall} mm leaves nothing inside a part ${sz.join(' × ')} mm; its thinnest side, ${Math.min(...sz)} mm, must be more than twice the wall: hollow a larger part, or give a wall under ${+(Math.min(...sz) / 2 - 0.1).toFixed(1)} mm`); }
       const open = String(a.open).toLowerCase(), dz = open === 'top' ? 1 : open === 'bottom' ? -1 : 0;
       if (dz) { const b = outer.boundingBox(), reach = b.max[2] - b.min[2]; inner = hold(Mf.union([inner, hold(Mf.hull([inner, hold(inner.translate([0, 0, dz * reach]))]))])); }
       return outer.subtract(inner);
@@ -1331,7 +1342,7 @@ function PartKit(S, opt) {
   };
   P.build = (spec) => {
     if (!spec || typeof spec !== 'object' || !Array.isArray(spec.steps) || !spec.steps.length) fail('the form needs steps: [{make, shape, ...}, ...]');
-    const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {}, assumed = [], placedBy = new Map();
+    const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {}, assumed = [], placedBy = new Map(), betweenOf = new Map();
     const at = (k) => `step ${k + 1}`;
     const names = (v) => (v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]).flatMap((x) => (typeof x === 'string' && !parts.has(x.trim()) ? x.split(/\s*(?:,|;|&|\band\b)\s*/) : [x])).map((x) => String(x).trim()).filter(Boolean));
     spec.steps.forEach((given, k) => {
@@ -1417,6 +1428,8 @@ function PartKit(S, opt) {
           }
           if (st.turn !== undefined) { const [rx, ry, rz] = n3(st.turn, 'turn'); s = s.turn(rx, ry, rz); }
           if (typeof st.on === 'string' && !parts.has(st.on) && names(st.on).length > 1) { assumed.push(`${at(k)} (make ${name}): on "${st.on}" read as on ${names(st.on)[0]}`); st.on = names(st.on)[0]; }
+          // On a ground that was never made (base, floor, table): it stands on z = 0.
+          { const ground = st.on === undefined ? null : String(typeof st.on === 'string' ? st.on : st.on.part); if (ground && !parts.has(ground) && /^(?:base|ground|floor|table|desk|world|origin)$/i.test(ground)) { assumed.push(`${at(k)} (make ${name}): there is no part ${ground}, so it stands on the ground`); delete st.on; } }
           if (st.on !== undefined) {
             const on = typeof st.on === 'string' ? { part: st.on } : st.on, face = String(on.face || 'top').toLowerCase();
             if (!FACES[face]) here(`face must be top, bottom, left, right, front or back, got ${on.face}`);
@@ -1431,6 +1444,7 @@ function PartKit(S, opt) {
           if (st.between !== undefined) {
             const list = names(st.between), mid = anchor(s, 'center');
             for (const n of list) need(n, 'make the parts it goes between first');
+            betweenOf.set(name, list);
             const fi = list.length === 1 ? info.get(list[0]) : null;
             if (fi && fi.axle) {
               const fork = parts.get(list[0]), goal = onShape(fork.shape, fi.axle);
@@ -1543,11 +1557,20 @@ function PartKit(S, opt) {
         else if (['gear', 'belt', 'screw', 'rack'].includes(kind)) {
           // A gear made on a shaft turns with the shaft: it takes the joint of the part it rides on.
           const ridden = (n) => {
-            const up = (m) => motion.joints.find((j) => j.kind === 'fix' && j.child === m)?.parent ?? placedBy.get(m)?.on;
+            const up = (m) => motion.joints.find((j) => j.kind === 'fix' && j.child === m)?.parent ?? placedBy.get(m)?.on ?? (betweenOf.get(m)?.length === 1 ? betweenOf.get(m)[0] : undefined);
             for (let m = n, hop = 0; m && hop < 8; m = up(m), hop += 1) if (jointOf.has(m)) { if (m !== n) assumed.push(`${at(k)} (${kind}): ${n} turns with ${m}, the part it is on`); return jointOf.get(m); }
             // Else it turns with the hinged part it sits round: the same axis, through the same point.
             const sh = parts.get(n)?.shape; if (!sh) return null;
             const lo = onShape(sh, [0, 0, 0]), ax = unit3(sub3(onShape(sh, [0, 0, 1]), lo));
+            // A gear on a shaft that sits between two parts, neither with a hinge: the shaft turns in them about its axis.
+            const shaft = betweenOf.get(n)?.length === 1 ? betweenOf.get(n)[0] : null, holders = shaft ? betweenOf.get(shaft) || [placedBy.get(shaft)?.on].filter(Boolean) : [];
+            if (shaft && holders.length && !jointOf.has(shaft) && !motion.joints.some((j) => j.child === shaft)) {
+              const ss = parts.get(shaft).shape, b0 = boundsOf(ss), mid0 = b0.min.map((v, m) => (v + b0.max[m]) / 2), sax = unit3(sub3(onShape(ss, [0, 0, 1]), onShape(ss, [0, 0, 0])));
+              joint('hinge', shaft, String(holders[0]), shaft, { at: mid0, axis: sax });
+              jointOf.set(shaft, shaft);
+              assumed.push(`${at(k)} (${kind}): ${shaft} turns in ${holders.join(' and ')} about its own axis, and ${n} with it; give ${shaft} a hinge to change it`);
+              return shaft;
+            }
             for (const [child, name] of jointOf) { const j = motion.joints.find((x) => x.name === name); if (!j?.at || !j.axis || j.kind !== 'hinge') continue; const a = unit3(j.axis), d = sub3(lo, j.at), off = Math.hypot(...sub3(d, a.map((v) => v * dot3(d, a)))); if (Math.abs(dot3(a, ax)) > 0.99 && off < 1) { assumed.push(`${at(k)} (${kind}): ${n} turns with ${child}, on the same axis`); return name; } }
             return null;
           };

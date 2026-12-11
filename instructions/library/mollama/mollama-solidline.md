@@ -32,6 +32,7 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | Plan field | Says |
 |---|---|
 | `does` | what it is for and how it works, in a line or two |
+| `works` | each job it does for the person, the parts that do it and how: `[{"job": "sets the angle", "parts": ["leg", "notches"], "how": "the leg's foot drops into one of three notches; the top's weight holds it there"}]` |
 | `truth` | the real numbers it rests on: `[{"part": "wheel", "measure": "diameter", "value": 60, "source": "608 bearing catalogue"}]` (width, depth, height, diameter, length, thickness; within 15%) |
 | `load` | what carries what down to the base |
 | `moves` | each motion and its range: `[{"part": "lid", "range": [0, 110]}]`; each needs a joint |
@@ -40,6 +41,16 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 
 In Mollama: build a form with solid_parts (its `plan`), a script with solid_build, and change either with solid_change
 (a form by part name: `set` {"arm.turn": [0, -30, 0]}, `steps`, `remove`).
+
+## Make it work like the real product
+
+You are designing a product, not a shape. Before any part, list every job the object does for the person and how the
+real one does it: what holds, stops, guides, carries, grips, seals or lets air, light or cable through. Each job needs
+the parts that do it, at the sizes that make the physics work. A laptop stand is not a slab and a stick: a top plate
+with a lip so the laptop cannot slide off, a back hinge with its pin, a leg on its own hinge whose foot drops into
+notches for each angle, rubber feet so it grips, an open back for air. A lamp needs its bulb and socket inside a
+hollow shade, a cable path, and a pivot that holds its angle. Parts that move against each other get a running gap
+(P.CLEAR); parts that are fixed say what fixes them. Say each job in the plan's `works`; a job with no part is a fault.
 
 ## The parts form
 

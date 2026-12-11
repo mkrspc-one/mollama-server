@@ -4245,8 +4245,12 @@ export const skillFileText = (skill, wanted, opened = null) => {
     const asked = String(wanted ?? '').trim().replace(/\\/g, '/').replace(/^\.?\//, '');
     const list = [...(skill?.files || []), ...(skill?.held || []).filter((one) => opened?.has(`${skill.id}/${one.path}`))];
     const file = list.find((one) => one.path === asked) || list.find((one) => one.path.toLowerCase() === asked.toLowerCase());
-    return file ? fs.readFileSync(path.join(skill.folder, file.path), 'utf8').replace(/\r\n/g, '\n').slice(0, MAX_SKILL_FILE_CHARS) : null;
+    if (!file) return null;
+    const text = fs.readFileSync(path.join(skill.folder, file.path), 'utf8').replace(/\r\n/g, '\n').slice(0, MAX_SKILL_FILE_CHARS);
+    // A worked example is a reference, never the answer: it always comes with that said first.
+    return /(?:^|\/)examples?\//i.test(file.path) && /\.(?:js|mjs|py|json)$/i.test(file.path) ? `${EXAMPLE_NOTE}\n\n${text}` : text;
 };
+export const EXAMPLE_NOTE = 'A REFERENCE, NOT THE ANSWER. Do not copy this script or hand it in renamed. Write your own script for the object you were asked for, from your own plan and its real parts and sizes, taking from this only the calls and ways of joining you need. Here is the script:';
 // What a skill asks for that a chat may not have: commands to run, and files of its own to open. A line that only
 // installs the skill itself is not a command the model has to run, and a program's name in a sentence is not one
 // either: a command counts when it is written as code.
@@ -4336,7 +4340,7 @@ export const offerHeld = (fn, given, userId, chat) => {
         lines.push(...found.map((one) => `- ${one.path} (skill ${id}): ${one.about}`));
     }
     heldOffered.set(key, opened);
-    return lines.length ? `\n\nFROM THE LIBRARY, now that you have planned: worked examples with parts your plan names. Read one with open_skill_file when you build that part, and take its calls and sizes for that part, not its whole object:\n${lines.join('\n')}` : '';
+    return lines.length ? `\n\nFROM THE LIBRARY, now that you have planned: worked examples with parts your plan names. Read one with open_skill_file when you build that part, and take its calls and sizes for that part, not its whole object. An example is never the answer: if a build fails, go back to your own plan and write your own object, borrowing only the calls you need from the closest example (an example handed in whole is sent back):\n${lines.join('\n')}` : '';
 };
 export const heldFor = (skill, plan) => {
     const asked = heldWords(plan);
@@ -5303,12 +5307,17 @@ const solidFormOf = (input) => {
 };
 // The parts a request names ("a hinge pin, and a cone shade with a bulb inside"), each by its last word: a build must have
 // a part for each, so a model cannot leave out the bulb it was asked for. The first phrase is the object itself.
+const LOOSE = new Set(['open', 'closed', 'down', 'up', 'out', 'off', 'away', 'together', 'apart', 'upright', 'inside', 'outside', 'round', 'square', 'flat', 'hollow', 'solid', 'held']);
 const ASKED_SKIP = new Set(['assembly', 'size', 'object', 'model', 'script', 'way', 'part', 'parts', 'thing', 'top', 'bottom', 'side', 'sides', 'end', 'ends', 'centre', 'center', 'middle', 'front', 'back', 'inside', 'outside', 'drawing', 'figure', 'form', 'plan', 'mm', 'cm', 'wide', 'tall', 'high', 'deep', 'long', 'lot', 'bit', 'little', 'pair', 'set', 'kind', 'shape', 'look', 'motion', 'joint', 'diameter', 'height', 'width', 'depth', 'length', 'thickness', 'radius', 'hole', 'slot', 'groove', 'chamfer', 'fillet', 'knurl', 'tooth', 'teeth', 'thread', 'edge', 'corner', 'face', 'surface', 'gap', 'angle', 'turn', 'way', 'room', 'clearance', 'finish', 'colour', 'color', 'material']);
 export const askedParts = (request, names) => {
     const one = (w) => w.toLowerCase().replace(/(?:ies)$/, 'y').replace(/(?<=[^s])s$/, '');
-    const heads = [...String(request || '').matchAll(/\b(?:a|an|the|two|three|four|its|one|each)\s+((?:[a-z-]+\s+){0,3}?[a-z-]+?)(?=\s*(?:[,.;:!?()]|\b(?:and|with|joined|inside|on|that|which|to|by|in|for|of|at|from|through|under|over|above|below|between)\b|$))/gi)].map((m) => one(m[1].trim().split(/\s+/).pop()));
-    const have = names.map((n) => String(n).toLowerCase().replace(/[_-]+/g, ' ').split(/\s+/).map(one).join(' '));
-    return [...new Set(heads.slice(1))].filter((w) => w.length > 2 && !ASKED_SKIP.has(w) && !have.some((n) => n.split(' ').includes(w)));
+    // Words that say what a part does ("each held on its shaft", "joined", "turning") are not parts.
+    const doing = (w) => /(?:ed|ing|ly)$/.test(w) || LOOSE.has(w) || ['held', 'made', 'built', 'set', 'put', 'sent', 'shown', 'kept', 'cut', 'spun', 'hung', 'stood', 'fit', 'run', 'own', 'other', 'same', 'small', 'large', 'big', 'little', 'heavy', 'light'].includes(w);
+    // Each phrase gives its last two words that name things ("crank handle" is met by a part called crank or handle).
+    const phrases = [...String(request || '').matchAll(/\b(?:a|an|the|two|three|four|its|one|each)\s+((?:[a-z-]+\s+){0,3}?[a-z-]+?)(?=\s*(?:[,.;:!?()]|\b(?:and|with|joined|inside|on|that|which|to|by|in|for|of|at|from|through|under|over|above|below|between)\b|$))/gi)]
+        .map((m) => { const all = m[1].trim().split(/\s+/).map(one); const head = all.filter((w) => !doing(w)).at(-1); return { all, ws: ASKED_SKIP.has(head) ? [] : all.filter((w) => w.length > 2 && !doing(w) && !ASKED_SKIP.has(w)).slice(-2) }; }).filter((p) => p.ws.length);
+    const have = names.map((n) => String(n).toLowerCase().replace(/[_-]+/g, ' ').split(/\s+/).map(one));
+    return [...new Set(phrases.slice(1).filter((p) => !p.all.slice(-3).some((w) => have.some((n) => n.includes(w)))).map((p) => p.ws.at(-1)))];
 };
 
 const buildSolid = async (given, input, context) => {
