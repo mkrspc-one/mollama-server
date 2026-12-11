@@ -458,7 +458,9 @@ export const strengthOf = (load, part) => {
 export const stabilityOf = (facts) => {
   const parts = (facts.parts || []).filter((p) => p.mass > 0 && p.size && p.min);
   if (parts.length < 2) return null;
-  const low = Math.min(...parts.map((p) => p.min[2])), feet = parts.filter((p) => p.min[2] <= low + 1);
+  // It stands on its lowest parts that are not fasteners poking through (a pin or bolt end is not a foot).
+  const standing = parts.filter((p) => !/pin|bolt|screw|nut|rivet|washer|axle|dowel/i.test(p.name));
+  const ground = standing.length ? standing : parts, low = Math.min(...ground.map((p) => p.min[2])), feet = ground.filter((p) => p.min[2] <= low + 2);
   const m = parts.reduce((t, p) => t + p.mass, 0), com = [0, 1, 2].map((k) => parts.reduce((t, p) => t + p.mass * (p.min[k] + p.size[k] / 2), 0) / m);
   const lo = [0, 1].map((k) => Math.min(...feet.map((p) => p.min[k]))), hi = [0, 1].map((k) => Math.max(...feet.map((p) => p.min[k] + p.size[k])));
   const margin = Math.min(com[0] - lo[0], hi[0] - com[0], com[1] - lo[1], hi[1] - com[1]), height = com[2] - low;

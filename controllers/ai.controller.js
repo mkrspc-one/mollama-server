@@ -4241,14 +4241,14 @@ export const SKILL_SOURCES = {
 };
 // The text of one of a skill's files, or null when the skill has no such file. Only a path from the skill's own list
 // is ever read, so nothing outside its folder can be reached.
-export const skillFileText = (skill, wanted, opened = null) => {
+export const skillFileText = (skill, wanted, opened = null, forModel = false) => {
     const asked = String(wanted ?? '').trim().replace(/\\/g, '/').replace(/^\.?\//, '');
     const list = [...(skill?.files || []), ...(skill?.held || []).filter((one) => opened?.has(`${skill.id}/${one.path}`))];
     const file = list.find((one) => one.path === asked) || list.find((one) => one.path.toLowerCase() === asked.toLowerCase());
     if (!file) return null;
     const text = fs.readFileSync(path.join(skill.folder, file.path), 'utf8').replace(/\r\n/g, '\n').slice(0, MAX_SKILL_FILE_CHARS);
     // A worked example is a reference, never the answer: it always comes with that said first.
-    return /(?:^|\/)examples?\//i.test(file.path) && /\.(?:js|mjs|py|json)$/i.test(file.path) ? `${EXAMPLE_NOTE}\n\n${text}` : text;
+    return forModel && /(?:^|\/)examples?\//i.test(file.path) && /\.(?:js|mjs|py|json)$/i.test(file.path) ? `${EXAMPLE_NOTE}\n\n${text}` : text;
 };
 export const EXAMPLE_NOTE = 'A REFERENCE, NOT THE ANSWER. Do not copy this script or hand it in renamed. Write your own script for the object you were asked for, from your own plan and its real parts and sizes, taking from this only the calls and ways of joining you need. Here is the script:';
 // What a skill asks for that a chat may not have: commands to run, and files of its own to open. A line that only
@@ -4487,7 +4487,7 @@ const firstPages = (skill, capacity, kept) => {
     for (const page of FIRST_PAGES[skill.id] || []) {
         const { file, until } = page;
         const key = `file:${skill.id}/${file}`;
-        const whole = skillFileText(skill, file);
+        const whole = skillFileText(skill, file, null, true);
         if (!whole || kept?.has(key)) continue;
         const end = until ? whole.indexOf(until) : -1;
         const text = (end > 0 ? whole.slice(0, end) : whole).trim();
@@ -4901,7 +4901,7 @@ const skillFileTool = (withFiles) => {
         },
         run: async (input, { kept, chat, userId } = {}) => {
             const skill = find(input);
-            const whole = skill ? skillFileText(skill, input?.file, chat ? heldOffered.get(programKey(userId, chat)) : null) : null;
+            const whole = skill ? skillFileText(skill, input?.file, chat ? heldOffered.get(programKey(userId, chat)) : null, true) : null;
             const stop = typeof input?.until === 'string' && input.until.trim() ? input.until.trim() : null;
             const lines = whole === null ? [] : whole.split('\n');
             const end = stop ? lines.findIndex((line) => line.includes(stop)) : -1;
@@ -13473,7 +13473,7 @@ export const specialistSkills = (chat, named, always = []) => {
         if (left < 2000) break;
         // The reference pages the skill says to read before building go with it, since a specialist cannot open files.
         const pages = (FIRST_PAGES[skill.id] || []).map(({ file, until }) => {
-            const whole = skillFileText(skill, file);
+            const whole = skillFileText(skill, file, null, true);
             if (!whole) return null;
             const end = until ? whole.indexOf(until) : -1;
             return `FILE ${file}:\n${(end > 0 ? whole.slice(0, end) : whole).trim()}`;
