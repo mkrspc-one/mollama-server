@@ -8743,7 +8743,10 @@ export const guideReminder = (messages, asked) => {
 // The calls a reply ends with, what was said before them, and a call cut off before its end. What a model writes after
 // a call is its own guess at what came back, and goes.
 export const readWordCalls = (text, tools, ranOut = false) => {
-    const source = String(text ?? '');
+    // A call whose opening lost its "<call name=" (round 6: mistral-small3.2 wrote "solid_parts>" and then its <arg>s) is
+    // read as that call, when the name is one of the offered functions and its inputs follow.
+    const offered = tools.map((tool) => tool.function?.name).filter(Boolean).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const source = offered.length ? String(text ?? '').replace(new RegExp(`(^|\\n|\`\`\`\\w*\\n)[ \\t]*<?[ \\t]*(?:call[ \\t]+)?(${offered.join('|')})[ \\t]*>(?=\\s*<arg\\b)`, 'g'), (all, lead, name) => (/<call\s+name=/i.test(all) ? all : `${lead}<call name="${name}">`)) : String(text ?? '');
     const first = source.search(/<call\s+name=/i);
     if (first < 0) return { calls: [], text: source, cut: null };
     const calls = [];
