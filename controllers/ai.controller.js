@@ -4240,9 +4240,10 @@ export const SKILL_SOURCES = {
 };
 // The text of one of a skill's files, or null when the skill has no such file. Only a path from the skill's own list
 // is ever read, so nothing outside its folder can be reached.
-export const skillFileText = (skill, wanted) => {
+export const skillFileText = (skill, wanted, opened = null) => {
     const asked = String(wanted ?? '').trim().replace(/\\/g, '/').replace(/^\.?\//, '');
-    const file = (skill?.files || []).find((one) => one.path === asked) || (skill?.files || []).find((one) => one.path.toLowerCase() === asked.toLowerCase());
+    const list = [...(skill?.files || []), ...(skill?.held || []).filter((one) => opened?.has(`${skill.id}/${one.path}`))];
+    const file = list.find((one) => one.path === asked) || list.find((one) => one.path.toLowerCase() === asked.toLowerCase());
     return file ? fs.readFileSync(path.join(skill.folder, file.path), 'utf8').replace(/\r\n/g, '\n').slice(0, MAX_SKILL_FILE_CHARS) : null;
 };
 // What a skill asks for that a chat may not have: commands to run, and files of its own to open. A line that only
@@ -4298,9 +4299,48 @@ const skillSetup = (skill) => {
 // Whole figures and objects among a skill's examples are kept out of a model's reach (2026-12-07, on the owner's word):
 // small models handed them back renamed (a seesaw that was the spring button). What a model reads is how a script is
 // written (the script shape, the techniques), never a finished thing. The files stay in the library for the checks.
+// Worked examples of whole objects are held back from a model until it has planned (2026-12-11, on the owner's word):
+// left out of every list and page it is given, they are offered after its first build that carries its plan, only the
+// ones that hold parts the plan names (heldFor, offerHeld), and can then be opened with open_skill_file.
 const HIDDEN_EXAMPLES = {
     'hairline-hairline-create': /^examples\/(?!README\.md$|RECIPES\.md$|script-shape\.js$)/,
-    'cadsmith-make-model': /^examples\/(?!techniques\/|SIZES\.md$)/
+    'cadsmith-make-model': /^examples\/(?!techniques\/|SIZES\.md$)/,
+    'mollama-solidline': /^examples\//
+};
+const heldOffered = new Map();
+const HELD_MOST = 4;
+const HELD_SMALL = new Set(['the', 'and', 'with', 'for', 'from', 'into', 'onto', 'its', 'one', 'two', 'each', 'part', 'parts', 'size', 'sits', 'joins', 'top', 'bottom', 'side', 'left', 'right', 'front', 'back', 'round', 'square', 'small', 'large', 'thick', 'thin', 'wide', 'deep', 'tall', 'long', 'mm', 'example', 'examples', 'readme']);
+const heldWords = (text) => new Set((String(text).toLowerCase().match(/[a-z]{3,}/g) || []).map((word) => word.replace(/(?:es|s)$/, '')).filter((word) => word.length >= 3 && !HELD_SMALL.has(word)));
+// The held examples whose name (or the first words of their line in the index) hold a word of the plan, best first.
+// Said after the first build of a chat that carries a plan, once for each skill: the held examples that hold parts the
+// plan names, which open_skill_file then reads for the rest of the chat.
+export const offerHeld = (fn, given, userId, chat) => {
+    const plan = [given?.parts, given?.plan, given?.pieces].filter((one) => typeof one === 'string' && one.trim()).join('\n');
+    if (!plan || !chat) return '';
+    const key = programKey(userId, chat);
+    const opened = heldOffered.get(key) || new Set();
+    const lines = [];
+    for (const [id, fns] of Object.entries(SKILL_FUNCTIONS)) {
+        if (!fns.some((one) => one.name === fn) || opened.has(`${id}/`)) continue;
+        const skill = LIBRARY_SKILLS.find((one) => one.id === id);
+        const found = heldFor(skill, plan);
+        opened.add(`${id}/`);
+        if (!found.length) continue;
+        found.forEach((one) => opened.add(`${id}/${one.path}`));
+        lines.push(...found.map((one) => `- ${one.path} (skill ${id}): ${one.about}`));
+    }
+    heldOffered.set(key, opened);
+    return lines.length ? `\n\nFROM THE LIBRARY, now that you have planned: worked examples with parts your plan names. Read one with open_skill_file when you build that part, and take its calls and sizes for that part, not its whole object:\n${lines.join('\n')}` : '';
+};
+export const heldFor = (skill, plan) => {
+    const asked = heldWords(plan);
+    if (!asked.size || !skill?.held?.length) return [];
+    return skill.held.map((one) => {
+        const named = heldWords(one.path.split('/').pop().replace(/\.\w+$/, ''));
+        const about = heldWords(String(one.about || '').split(/[;:]/)[0]);
+        const score = [...named].filter((word) => asked.has(word)).length * 2 + [...about].filter((word) => asked.has(word)).length;
+        return { ...one, score };
+    }).filter((one) => one.score >= 2).sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, HELD_MOST);
 };
 export const DEFAULT_LIBRARY_SKILLS = { 'richmd-rich-md-first': 'tools', 'explainer-visual-explainer': 'tools' };
 const LIBRARY_SKILLS = Object.keys(SKILL_SOURCES).filter((source) => fs.existsSync(path.join(LIBRARY, source))).flatMap((source) => fs.readdirSync(path.join(LIBRARY, source)).filter((file) => file.endsWith('.md')).sort().map((file) => {
@@ -4309,6 +4349,13 @@ const LIBRARY_SKILLS = Object.keys(SKILL_SOURCES).filter((source) => fs.existsSy
     const facts = Object.fromEntries((head?.[1] || '').split('\n').map((line) => line.match(/^(\w+):\s*(.*)$/)).filter(Boolean).map((match) => [match[1], match[2].trim()]));
     const onDisk = skillFilesIn(path.join(LIBRARY, source, file.slice(0, -3)));
     const files = onDisk.filter((one) => !HIDDEN_EXAMPLES[file.slice(0, -3)]?.test(one.path));
+    // What each held file is: its line in the folder's index, else its own first comment line.
+    const index = (() => { try { return fs.readFileSync(path.join(LIBRARY, source, file.slice(0, -3), 'examples', 'README.md'), 'utf8'); } catch { return ''; } })();
+    const held = onDisk.filter((one) => HIDDEN_EXAMPLES[file.slice(0, -3)]?.test(one.path) && /\.(?:py|js|mjs)$/.test(one.path)).map((one) => {
+        const inIndex = index.match(new RegExp(`^- ${one.path.replace(/^examples\//, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: (.+)$`, 'm'))?.[1];
+        const own = inIndex ? null : (() => { try { return (fs.readFileSync(path.join(LIBRARY, source, file.slice(0, -3), one.path), 'utf8').match(/^\s*(?:\/\/|#)\s*(.+)$/m) || [])[1]; } catch { return null; } })();
+        return { path: one.path, about: clip(inIndex || own || '', 200) };
+    });
     // The mark a skill was given when it was taken in is kept only where it still holds: its files may be here now.
     const asks = skillNeeds(text.slice(head?.[0].length || 0));
     // A named file counts as missing only where the skill ships that folder: a path in another folder is usually the
@@ -4328,6 +4375,7 @@ const LIBRARY_SKILLS = Object.keys(SKILL_SOURCES).filter((source) => fs.existsSy
         needs,
         folder: path.join(LIBRARY, source, file.slice(0, -3)),
         files,
+        held,
         text: `SKILL: ${name}\n\n${text.slice(head?.[0].length || 0).trim()}`,
         remember: ''
     };
@@ -4841,9 +4889,9 @@ const skillFileTool = (withFiles) => {
                 parameters: { type: 'object', properties: { skill: { type: 'string', enum: withFiles.map((skill) => skill.id), description: 'The skill the file belongs to' }, file: { type: 'string', description: 'The path of the file, as listed' }, until: { type: 'string', description: 'Optional. Read only the start of the file, up to the first line that contains this text. Use it when the instructions say to read only the top of a file.' } }, required: ['skill', 'file'] }
             }
         },
-        run: async (input, { kept } = {}) => {
+        run: async (input, { kept, chat, userId } = {}) => {
             const skill = find(input);
-            const whole = skill ? skillFileText(skill, input?.file) : null;
+            const whole = skill ? skillFileText(skill, input?.file, chat ? heldOffered.get(programKey(userId, chat)) : null) : null;
             const stop = typeof input?.until === 'string' && input.until.trim() ? input.until.trim() : null;
             const lines = whole === null ? [] : whole.split('\n');
             const end = stop ? lines.findIndex((line) => line.includes(stop)) : -1;
@@ -5224,7 +5272,9 @@ const say = (o) => console.log('SOLID ' + JSON.stringify(o));
   const lo = [0, 1, 2].map((k) => Math.min(...check.parts.map((p) => p.min[k]))), hi = [0, 1, 2].map((k) => Math.max(...check.parts.map((p) => p.min[k] + p.size[k])));
   let views = null;
   try { views = P.views(list, { cols: 36, rows: 18 }); } catch { views = null; }
-  say({ views, parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)) });
+  let motion = null;
+  if (P.motionGiven()) { try { motion = P.moveThrough(list); } catch (e) { motion = { ok: false, problems: [String(e && e.message || e)] }; } }
+  say({ views, parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)), motion });
 })().catch((e) => { say({ error: String(e && e.message || e) }); process.exit(1); });
 `;
 const solidFiles = () => [
@@ -5336,6 +5386,25 @@ export const solidWritingFault = (code) => {
         return `The script cannot be read: ${error.message}${at > 0 ? ` (line ${at}; the mistake may be on a line just above it)` : ''}.${open}${near}`;
     }
 };
+// What the motion study found, in words for the model, and what the viewer needs to play it (base64 JSON, with part
+// names as the OBJ writes them). A motion that cannot run, a collision, a loop that cannot close, a joint off its parts
+// and a missed target are faults; a tight gap, a joint past its limits and joints no study moves are notes.
+export const solidMotion = (m) => {
+    const empty = { faults: [], notes: [], lines: [], play: null };
+    if (!m) return empty;
+    if (m.problems?.length) return { ...empty, faults: [`The parts cannot move: ${m.problems.join('; ')}.`] };
+    const unit = (j) => (m.joints.find((x) => x.name === j)?.kind === 'slide' ? ' mm' : '°');
+    const round = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
+    const lines = [`Motion: ${m.joints.map((j) => (j.kind === 'fix' ? `${j.child} fixed to ${j.parent}` : `${j.name} (${j.kind}, ${j.child} on ${j.parent}${j.limits ? `, ${j.limits.map(round).join(' to ')}${unit(j.name)}` : ''})`)).join('; ')}${m.couplings.length ? `; ${m.couplings.map((c) => `${c.driven} driven by ${c.driver} (${c.kind}, ${Number(c.ratio).toLocaleString('en-GB', { maximumSignificantDigits: 3 })})`).join('; ')}` : ''}.`];
+    for (const st of m.studies) lines.push(`Study "${st.name}", ${st.frames.length} positions: ${Object.entries(st.ranges).filter(([, [a, b]]) => b - a > 1e-6).map(([j, [a, b]]) => `${j} ${round(a)} to ${round(b)}${unit(j)}`).join(', ') || 'nothing moved'}; ${st.hits.length ? `${st.hits.length} ${st.hits.length === 1 ? 'collision' : 'collisions'}` : 'no part passes into another'}.`);
+    for (const t of m.targets || []) if (t.value !== undefined) lines.push(`Target "${t.label}": ${t.metric} = ${round(t.value)}, ${t.met ? 'met' : 'missed'}.`);
+    const name = (n) => String(n).replace(/\s+/g, '_');
+    const play = m.studies.length ? Buffer.from(JSON.stringify({
+        joints: m.joints.map((j) => ({ ...j, parent: name(j.parent), child: name(j.child) })), couplings: m.couplings,
+        studies: m.studies.map((st) => ({ name: st.name, drive: Object.keys(st.drive), frames: st.frames }))
+    })).toString('base64') : null;
+    return { faults: m.issues.filter((i) => i.fault).map((i) => i.text), notes: m.issues.filter((i) => !i.fault).map((i) => `Note: ${i.text}`), lines, play };
+};
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5365,14 +5434,15 @@ const buildSolid = async (given, input, context) => {
         return { content: [`Nothing was built: ${why}.${where}`, !facts && answer.stderr && `Errors:\n${bothEnds(answer.stderr, 2500)}`, mend].filter(Boolean).join('\n'), failed: 'failed', faults: [`Nothing was built: ${why}.`] };
     }
     const n = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
-    const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}`);
+    const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³${p.mass ? `, ${n(p.mass)} g of ${p.material}` : ''}` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}`);
     const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
     // A join the plan names is sent back once; said again, the object is shown with it as a note, so a model that cannot
     // mend it does not try forever.
     // A part named as a shell that is solid is only noted: a solid one is right when the object is solid.
     const planned = solidPlanFaults(input, facts);
     const shellNotes = planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`);
-    const joins = [...planJoinFaults(input?.parts, facts.parts, facts.pairs), ...planned.filter((fault) => !/thin shell/.test(fault))];
+    const motion = solidMotion(facts.motion);
+    const joins = [...planJoinFaults(input?.parts, facts.parts, facts.pairs), ...planned.filter((fault) => !/thin shell/.test(fault)), ...motion.faults];
     const joinsSaid = kept?.get('solidJoins') || new Set();
     const joinsNew = joins.filter((fault) => !joinsSaid.has(fault));
     joins.forEach((fault) => joinsSaid.add(fault));
@@ -5382,17 +5452,17 @@ const buildSolid = async (given, input, context) => {
         ...joinsNew,
         ...facts.floating.map((name_) => { const near = facts.near?.[name_]; return near && near.gap > 0 ? `${name_} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
     ];
-    const notes = [...shellNotes, ...joins.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
+    const notes = [...motion.notes, ...shellNotes, ...joins.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
     const preview = (answer.files || []).find((file) => file.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
     const text = preview ? preview.buffer.toString('utf8') : '';
     // Shown as Solidline line art (the kit's own page, filled with the parts), turned with the pointer and saved as a
     // page; the 3D files are offered beside it.
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="500px" palette="${SOLID_PALETTE}">`,
-        `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, '</Frame>', '```'].join(String.fromCharCode(10)) : null;
+        `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, ...(motion.play ? [`<Part name="JOINTS">${motion.play}</Part>`] : []), '</Frame>', '```'].join(String.fromCharCode(10)) : null;
     // What the object looks like from three sides, so a model that cannot see a picture can tell a lamp from a pole.
     const looks = facts.views ? ['How it looks (# is solid; compare it with the object asked for and its photograph, if one was looked up):', ...['front', 'side', 'top'].filter((one) => facts.views[one]).map((one) => `${one[0].toUpperCase()}${one.slice(1)}, ${n(facts.views[one].width)} × ${n(facts.views[one].height)} mm:\n${facts.views[one].grid}`)] : [];
-    const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes, ...looks].join('\n');
+    const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...motion.lines, ...notes, ...looks].join('\n');
     if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults };
     // One object a reply: a later build takes the earlier one's place, whatever it is called (Gemma 3, 2026-12-11, built
     // the same lamp as "desk_lamp_using_solidline" and as "object"), and the earlier build's files are no longer offered
@@ -5410,14 +5480,14 @@ const buildSolid = async (given, input, context) => {
     }
     kept?.set('solidOffers', offered);
     kept?.set('solid_build', (kept.get('solid_build') || 0) + 1);
-    return { content: [`Built ${name} and ${block ? 'it is now drawn in the chat, part by part, for the user to turn and save as a page' : 'could not draw it in the chat'}; its STL, GLB and 3MF files are offered to the user to save.`, facts_, 'Say what was built from these measurements, and only what they show.'].join('\n') };
+    return { content: [`Built ${name} and ${block ? `it is now drawn in the chat, part by part, for the user to turn and save as a page${motion.play ? ', with Play and a slider for each joint so it moves as its joints say' : ''}` : 'could not draw it in the chat'}; its STL, GLB and 3MF files are offered to the user to save.`, facts_, 'Say what was built from these measurements, and only what they show.'].join('\n') };
 };
 const SOLID_BUILD = {
     name: 'solid_build',
     label: 'Solidline build',
     doing: 'Building the object…',
     ready: () => sandboxReady(),
-    description: 'Builds an object from parts with the Solidline functions (P.box, P.cyl, P.cut, P.place, P.part...) and shows it in the chat.\nGive: name, the parts plan and the overall size, then the script, ending with return [P.part(name, shape), ...].\nBack: every part\'s size and whether it is a closed solid, which parts touch, cross or float, and how it looks from three sides. Mend it with solid_change.',
+    description: 'Builds an object from parts with the Solidline functions (P.box, P.cyl, P.cut, P.place, P.part...) and shows it in the chat; joints (P.hinge, P.slide, P.gears...) make it move.\nGive: name, the parts plan and the overall size, then the script, ending with return [P.part(name, shape), ...].\nBack: every part\'s size and whether it is a closed solid, which parts touch, cross or float, how it looks from three sides, and for a mechanism whether its parts collide anywhere along its motion. Mend it with solid_change.',
     parameters: { type: 'object', properties: { name: CAD_NAME, parts: PLAN_PARTS, size: PLAN_SIZE, code: { type: 'string', description: 'The whole script: JavaScript using P, ending with return [P.part(...), ...]' }, unfinished: PART_UNFINISHED, save_to: { type: 'string', description: 'The FilesystemOne folder for its files. Left out, a Solidline folder in the user\'s own folder.' } }, required: ['name', 'code'] },
     run: async (input, context) => (input?.unfinished === true ? keepPart('solid', input.code, { name: cadName(input?.name, 'object'), folder: inHome(String(input?.save_to ?? '').trim() || 'Solidline') }, context, 'solid_change') : buildSolid(input?.code, input, context))
 };
@@ -12139,6 +12209,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // failure comes back as FAILED, WHERE and NEXT, and ends with the request and the plan (guideReminder).
                     if (ranFigure) {
                         outcome.content = mendStep(mine.fn, outcome, mend, { ...mendFacts, after: keptFigure(userId, chat, figure) });
+                        outcome.content = `${outcome.content}${offerHeld(mine.fn, given, userId, chat)}`;
                         if (figure === 'cad' && outcome.failed) outcome.content = `${outcome.content}${cadCallHelp(outcome.content)}`;
                         // A third clean build in one reply closes it: one more is a real change, twenty-five is a loop.
                         // Reading the script (show) or sending a part of it (unfinished) builds nothing, so it is not counted.

@@ -71,7 +71,47 @@ A mechanism works only if its moving parts have room. Parts that turn or slide n
 
 Name the parts as the mechanism has them (fork, axle, wheel, gear), so the checks can tell what should touch what.
 
-Not here: fillets and chamfers on edges (use `r` on a box, `P.hull`, or `P.spin` with a rounded profile), text.
+## How it moves
+
+Build every part where it stands at home, then say how it moves: a joint moves its child part, and everything fixed or
+jointed beyond it, from there. solid_build then runs each study and says where two parts first pass into each other,
+at which joint values and how deep; the viewer gets Play and a slider for each joint.
+
+| Call | Does |
+|---|---|
+| `P.hinge('elbow', 'upper arm', 'forearm', {at: [x, y, z], axis: [0, 0, 1], limits: [0, 120]})` | the child turns about the line through at along axis (degrees, right hand) |
+| `P.slide('carriage', 'rail', 'carriage', {axis: [1, 0, 0], limits: [0, 200], home})` | the child slides along axis (mm); home is its value as drawn |
+| `P.fix('pin', 'lid')` | moves with its parent |
+| `P.gears(j1, j2, teeth1, teeth2, {inside})` `P.belt(j1, j2, t1, t2)` `P.screwDrive(turn, slide, lead)` `P.rackDrive(turn, slide, pitchRadius)` `P.couple(j1, j2, ratio)` | j2 is driven by j1 |
+| `P.loop('pin B', 'coupler', 'rocker', {at, axis})` | closes a linkage: a part hangs from one joint only, so the last pin of a loop is a loop |
+| `P.study('open', {lid: [0, 110]}, {frames: 36})` | a motion to check; none given, each joint moves through its limits (a hinge without limits a whole turn) |
+| `P.touch(a, b, {depth})` `P.probe(name, part, point)` `P.target(label, 'span:lid', {min: 100})` `P.clearance = 0.3` | parts meant to press together, a point to follow, a requirement (span: min: max: joint, clearance, rot:part, delta:probe.x, path:probe), the gap moving parts keep |
+
+Links that cross each other go in layers (`z = 0`, `t + 0.5`, `2 * t + 1`). Close a linkage in the drawing with
+`P.circleCross(c0, r0, c1, r1, side)`, and draw bars between points with `P.link(a, b, width, thick, {z, hole})`.
+
+## Ready-made parts and sizes
+
+| Call | Makes |
+|---|---|
+| `P.bearing('608')` (623 to 6202, LM8UU, LM10UU) | `{outer, inner, bore, od, width}`, the inner ring turns |
+| `P.ringGear(teeth, module, thick)` `P.pulley(teeth, width, bore)` (GT2) | a ring gear with teeth inside; a belt pulley |
+| `P.leadScrew(len)` `P.leadNut()` `P.LEAD` (T8, 8 mm a turn) `P.extrusion(len, '2020' \| '2040')` | a lead screw and its nut; aluminium extrusion along z |
+| `P.socketScrew('M3', len)` `P.buttonScrew('M3', len)` `P.hexNut('M3')` `P.washer('M3')` (M2 to M8) | screws with the head's underside at z = 0, shank down |
+| `P.nema(17 \| 23)` `P.servo('sg90' \| 'mg996r')` | motor face at z = 0, shaft up; servo shaft at the origin, body toward -x |
+| `P.fit(8, 'H7/g6')` `P.clearanceHole('M3')` `P.tapDrill('M3')` `P.insertHole('M3')` `P.fdmHole(d)` | ISO 286 limits and hole sizes in mm |
+| `P.part(name, shape, {material: 'PLA'})` | PLA, PETG, ABS, steel, aluminium, brass, wood... gives each part's mass |
+
+## Shape tools
+
+| Call | Makes |
+|---|---|
+| `P.fillet(s, r)` `P.chamfer(s, c)` | every outside edge rounded or bevelled |
+| `P.shell(s, wall, {open: 'top'})` | hollowed to a wall, open at the top or bottom if asked |
+| `P.loft([[P.circle(20), 0], [P.rect(30, 30), 40]])` | outlines at heights joined into one skin |
+| `P.sweep(P.circle(3), path)` with `P.arc(r, from, to, {rise})` or `[[x, y, z], ...]` | an outline carried along a path |
+| `P.text('ABC', h, depth)` | raised letters along +x; join them, or cut them in |
+| `P.mirror(s, 'x')` | the mirror image across x = 0 |
 
 ## How parts join
 
@@ -90,6 +130,6 @@ Turn and move a joint into place like any shape, and cut every hole with the sam
 
 ## Examples
 
-`examples/desk-lamp.js` (base with holes, stem, arm, shade, all placed by anchors) and `examples/stool.js` (a seat, three
-legs in a ring, a brace) show whole scripts; open one with open_skill_file to see how a script is written, then write
-your own object from your plan. The functions are listed in full at the top of `kit/model.js`.
+Plan first: list the parts with their sizes and joins, and give them as parts with your first build. Worked examples
+that hold parts your plan names are offered with that build's answer. The functions are listed in full at the top of
+`kit/model.js`.

@@ -18,6 +18,11 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
 #section{display:none}
 #section.on{display:flex}
 #section input[type=range]{flex:1;min-width:120px;accent-color:var(--primary-color)}
+#motion{display:none}
+#motion.on{display:flex}
+#motion label{display:flex;align-items:center;gap:4px;color:var(--text-muted)}
+#motion input[type=range]{width:110px;accent-color:var(--primary-color)}
+#motion output{color:var(--text-color);min-width:44px;font-variant-numeric:tabular-nums}
 </style></head>
 <body>
 <div class="bar"><span class="label">View</span>
@@ -25,6 +30,7 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
   <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button><button id="sectionOn" aria-pressed="false">Section</button>
 </div>
 <div class="bar" id="section"><span class="label">Cut across</span><button data-axis="0">X</button><button data-axis="1">Y</button><button data-axis="2">Z</button><button id="flip" title="Remove the other side">Flip</button><input id="at" type="range" min="0" max="1000" value="500" aria-label="Where the section plane cuts"></div>
+<div class="bar" id="motion"><span class="label">Motion</span><button id="play" aria-pressed="false">Play</button><span id="studies"></span><span id="joints"></span></div>
 <div id="h"><canvas id="c" role="img" aria-label="The object, part by part"></canvas></div>
 <div class="bar" id="parts"><span class="label">Parts</span></div>
 <div id="hint">Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
@@ -36,6 +42,8 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
 // break. The lines hidden behind or inside are the parts' own edges, tested against the same picture and drawn dashed
 // and muted.
 const OBJ = `/*PARTS*/`;
+// The joints and the positions of each motion study, when the object moves (base64 JSON).
+const JOINTS = `/*JOINTS*/`.trim();
 const host = document.getElementById('h'), canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
 // A theme colour as the canvas can use it: a probe element works out what the variable comes to.
 const probe = document.createElement('i'); probe.style.display = 'none'; document.body.appendChild(probe);
@@ -63,6 +71,37 @@ for (const p of parts) {
   p.min = [0, 1, 2].map((k) => Math.min(...p.P.map((v) => v[k]))); p.max = [0, 1, 2].map((k) => Math.max(...p.P.map((v) => v[k])));
   for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.min[k]); hi[k] = Math.max(hi[k], p.max[k]); }
 }
+// Motion: each part's place is worked out from the joint values, parent before child, from where it stands at home.
+// A hinge turns about its line by its change from home, a slide moves along its axis; coupled joints follow their driver.
+const play = (() => { if (!JOINTS || JOINTS.startsWith('/*')) return null; try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(JOINTS), (c) => c.charCodeAt(0)))); } catch { return null; } })();
+const ID = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+const then = (A, B) => { const o = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]); for (let r = 0; r < 3; r++) o.push(A[r * 3] * B[9] + A[r * 3 + 1] * B[10] + A[r * 3 + 2] * B[11] + A[9 + r]); return o; };
+const onPoint = (M, v) => [M[0] * v[0] + M[1] * v[1] + M[2] * v[2] + M[9], M[3] * v[0] + M[4] * v[1] + M[5] * v[2] + M[10], M[6] * v[0] + M[7] * v[1] + M[8] * v[2] + M[11]];
+const moveOf = (j, q) => {
+  const d = q - j.home;
+  if (j.kind === 'slide') return [1, 0, 0, 0, 1, 0, 0, 0, 1, j.axis[0] * d, j.axis[1] * d, j.axis[2] * d];
+  if (j.kind !== 'hinge') return ID;
+  const th = d * Math.PI / 180, c = Math.cos(th), s = Math.sin(th), C = 1 - c, [x, y, z] = j.axis;
+  const R = [c + x * x * C, x * y * C - z * s, x * z * C + y * s, y * x * C + z * s, c + y * y * C, y * z * C - x * s, z * x * C - y * s, z * y * C + x * s, c + z * z * C];
+  const a = j.at, ra = [R[0] * a[0] + R[1] * a[1] + R[2] * a[2], R[3] * a[0] + R[4] * a[1] + R[5] * a[2], R[6] * a[0] + R[7] * a[1] + R[8] * a[2]];
+  return [...R, a[0] - ra[0], a[1] - ra[1], a[2] - ra[2]];
+};
+const childJoint = new Map((play ? play.joints : []).map((j) => [j.child, j]));
+const values = {};
+if (play) for (const j of play.joints) if (j.kind !== 'fix') values[j.name] = j.home;
+const follow = () => { if (!play) return; for (let k = 0; k <= play.couplings.length; k++) for (const c of play.couplings) { const a = play.joints.find((j) => j.name === c.driver), b = play.joints.find((j) => j.name === c.driven); if (a && b) values[c.driven] = b.home + c.ratio * ((values[c.driver] ?? a.home) - a.home) + c.offset; } };
+const placeAll = () => {
+  const done = new Map();
+  const T = (name) => { if (done.has(name)) return done.get(name); const j = childJoint.get(name); const m = j ? then(T(j.parent), moveOf(j, values[j.name] ?? j.home)) : ID; done.set(name, m); return m; };
+  for (const p of parts) p.M = T(p.name);
+};
+for (const p of parts) p.M = ID;
+// The view is sized to hold every part wherever the studies take it.
+if (play) for (const st of play.studies) for (const f of st.frames) {
+  Object.assign(values, f); placeAll();
+  for (const p of parts) for (const x of [p.min[0], p.max[0]]) for (const y of [p.min[1], p.max[1]]) for (const z of [p.min[2], p.max[2]]) { const v = onPoint(p.M, [x, y, z]); for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[k]); hi[k] = Math.max(hi[k], v[k]); } }
+}
+if (play) { for (const j of play.joints) if (j.kind !== 'fix') values[j.name] = j.home; placeAll(); }
 const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = Math.max(...[0, 1, 2].map((k) => hi[k] - lo[k])) || 1;
 // Taking apart moves every part on its own: along the object's longest direction, in their order along it, so even a
 // stack of parts all comes apart, and a little outward from the middle, so parts side by side part too.
@@ -156,7 +195,7 @@ const seen = (x, y, z, bias) => {
 };
 function draw() {
   const project = frame();
-  const shots = parts.map((p) => { const off = p.out.map((v) => v * spread); const Wp = p.P.map((v) => [v[0] + off[0], v[1] + off[1], v[2] + off[2]]); return { part: p, Wp, C: Wp.map((v) => v[section.axis]), V: Wp.map(project) }; });
+  const shots = parts.map((p) => { const off = p.out.map((v) => v * spread); const Wp = p.P.map((v) => { const w = p.M === ID ? v : onPoint(p.M, v); return [w[0] + off[0], w[1] + off[1], w[2] + off[2]]; }); return { part: p, Wp, C: Wp.map((v) => v[section.axis]), V: Wp.map(project) }; });
   raster(shots);
   const caps = section.on ? capFaces(shots, project) : null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -311,6 +350,49 @@ for (const p of parts) {
   dot.className = 'dot'; dot.style.background = `var(${p.colour})`; b.append(dot, document.createTextNode(p.name)); b.setAttribute('aria-pressed', 'false');
   b.onclick = () => { picked = picked === p ? null : p; for (const q of parts) q.button.setAttribute('aria-pressed', String(q === picked)); draw(); };
   p.button = b; list.appendChild(b);
+}
+// Motion: Play runs the chosen study back and forth; each joint has a slider. A joint a study drives scrubs that
+// study (so a linkage stays closed); a joint no study moves turns on its own within its limits; one that only follows
+// (a loop's passive joint, a coupled one) shows its value.
+if (play && play.studies.length) {
+  document.getElementById('motion').classList.add('on');
+  let study = 0, frame = 0, playing = false, last = 0, dir = 1;
+  const sliders = new Map();
+  const unit = (j) => (j.kind === 'slide' ? ' mm' : '°');
+  const shown = (j, v) => `${Math.round(v * 10) / 10}${unit(j)}`;
+  const studyBar = document.getElementById('studies'), jointBar = document.getElementById('joints'), playButton = document.getElementById('play');
+  const driverOf = (name) => play.studies.findIndex((st) => st.drive.includes(name));
+  const moved = new Set(play.studies.flatMap((st) => Object.keys(st.frames[0] || {}).filter((n) => st.frames.some((f) => Math.abs(f[n] - st.frames[0][n]) > 1e-6))));
+  const show = () => { follow(); placeAll(); for (const [name, s] of sliders) { s.input.value = values[name]; s.out.textContent = shown(s.joint, values[name]); } draw(); };
+  const toFrame = (f) => { frame = Math.max(0, Math.min(play.studies[study].frames.length - 1, f)); Object.assign(values, play.studies[study].frames[frame]); show(); };
+  const pick = (k) => { study = k; for (const [i, b] of [...studyBar.children].entries()) b.setAttribute('aria-pressed', String(i === k)); toFrame(0); };
+  if (play.studies.length > 1) play.studies.forEach((st, k) => { const b = document.createElement('button'); b.textContent = st.name; b.onclick = () => pick(k); studyBar.appendChild(b); });
+  for (const j of play.joints) {
+    if (j.kind === 'fix') continue;
+    const all = play.studies.flatMap((st) => st.frames.map((f) => f[j.name])).filter((v) => typeof v === 'number');
+    const range = j.limits || (all.length && Math.max(...all) - Math.min(...all) > 1e-6 ? [Math.min(...all), Math.max(...all)] : j.kind === 'hinge' ? [j.home - 180, j.home + 180] : [j.home - 50, j.home + 50]);
+    const label = document.createElement('label'), input = document.createElement('input'), out = document.createElement('output');
+    Object.assign(input, { type: 'range', min: range[0], max: range[1], step: 'any', value: j.home });
+    input.setAttribute('aria-label', `${j.name}, ${j.kind}`);
+    const drives = driverOf(j.name), follows = drives < 0 && (moved.has(j.name) || play.couplings.some((c) => c.driven === j.name));
+    input.disabled = follows;
+    input.oninput = () => {
+      playing = false; playButton.setAttribute('aria-pressed', 'false'); playButton.textContent = 'Play';
+      const v = Number(input.value);
+      if (drives >= 0) { if (drives !== study) pick(drives); const st = play.studies[study], f0 = st.frames[0][j.name], f1 = st.frames[st.frames.length - 1][j.name]; toFrame(Math.round(((v - f0) / ((f1 - f0) || 1)) * (st.frames.length - 1))); }
+      else { values[j.name] = v; show(); }
+    };
+    label.append(document.createTextNode(j.name), input, out); jointBar.appendChild(label);
+    sliders.set(j.name, { input, out, joint: j });
+  }
+  const tick = (t) => {
+    if (!playing) return;
+    const st = play.studies[study], n = st.frames.length, step = Math.max(1, Math.round(((t - last) / 1000) * (n / 3)));
+    if (t - last > 1000 / 30) { last = t; let f = frame + dir * step; if (f >= n) { f = n - 1; dir = -1; } if (f < 0) { f = 0; dir = 1; } toFrame(f); }
+    requestAnimationFrame(tick);
+  };
+  playButton.onclick = () => { playing = !playing; playButton.setAttribute('aria-pressed', String(playing)); playButton.textContent = playing ? 'Pause' : 'Play'; if (playing) { last = performance.now(); requestAnimationFrame(tick); } };
+  if (play.studies.length > 1) pick(0); else show();
 }
 new ResizeObserver(resize).observe(host);
 resize();

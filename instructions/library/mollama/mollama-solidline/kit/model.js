@@ -11,7 +11,7 @@
 function ModelKit(wasm) {
   "use strict";
   const { Manifold } = wasm;
-  const K = { Manifold, CrossSection: wasm.CrossSection };
+  const K = { Manifold, CrossSection: wasm.CrossSection, Mesh: wasm.Mesh };
 
   K.mesh = (solid) => {
     const m = solid.getMesh(), np = m.numProp, nv = m.vertProperties.length / np;
@@ -147,7 +147,17 @@ function ModelKit(wasm) {
  *            P.snapHook(w,h) P.dovetail(w,h,len) -> {tail,slot}    P.CLEAR (0.25 mm) is the gap between parts that move
  *   Moving   P.gear(teeth,module,thick,{bore,meshes})  P.gearGap(teeth1,teeth2,module) -> centre distance  P.rack(teeth,module,thick,h)
  *            P.fork(gap,arm,h,{depth,hole})  P.bearing(outer,inner,w) -> {outer,inner}
+ *   Catalogue P.bearing('608') P.ringGear(teeth,module,thick) P.pulley(teeth,width,bore) P.leadScrew(len) P.leadNut() P.extrusion(len,'2020')
+ *            P.socketScrew('M3',len) P.buttonScrew('M3',len) P.hexNut('M3') P.washer('M3') P.nema(17|23) P.servo('sg90'|'mg996r')
+ *            P.fit(d,'H7/g6') P.zone(d,'g6') P.clearanceHole('M3') P.tapDrill('M3') P.insertHole('M3') P.fdmHole(d)
+ *   Tools    P.fillet(s,r) P.chamfer(s,c) P.shell(s,wall,{open}) P.loft([[profile,z],...]) P.sweep(profile,path) P.arc(r,from,to)
+ *            P.text(words,h,depth) P.mirror(s,'x') P.link(a,b,width,thick,{z,hole}) P.circleCross(c0,r0,c1,r1,side)
+ *   Motion   P.hinge(name,parent,child,{at,axis,limits,home}) P.slide(...) P.fix(child,parent) P.gears(j1,j2,t1,t2) P.belt(...)
+ *            P.screwDrive(turn,slide,lead) P.rackDrive(turn,slide,r) P.couple(j1,j2,ratio) P.loop(name,a,b,{at,axis})
+ *            P.study(name,{joint:[from,to]},{frames}) P.touch(a,b,{depth}) P.probe(name,part,point) P.target(label,metric,{min,max})
+ *            P.moveThrough(parts) -> each study's positions, collisions, loops that cannot close, targets
  *   Files    P.files(parts, 'stl'|'obj'|'glb'|'3mf')   P.sheet(parts, {title}) -> SVG of the front, top and side views
+ *   Mass     P.part(name, shape, {material}) -> P.check gives each part's mass from P.MATERIALS
  */
 function PartKit(S, opt) {
   "use strict";
@@ -165,6 +175,8 @@ function PartKit(S, opt) {
     const Z = [Math.cos(c), -Math.sin(c), 0, Math.sin(c), Math.cos(c), 0, 0, 0, 1];
     return mul(Z, mul(Y, X));
   };
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], scale3 = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit3 = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
   const fail = (msg) => { throw new Error(msg); };
   const num = (v, name, fn) => (typeof v === 'number' && isFinite(v) ? v : fail(`${fn}: ${name} must be a number of millimetres, got ${JSON.stringify(v)}`));
   const pos = (v, name, fn) => (num(v, name, fn) > 0 ? v : fail(`${fn}: ${name} must be above 0, got ${v}`));
@@ -196,6 +208,9 @@ function PartKit(S, opt) {
       case 'ball': return [...ringPts(a.r, a.r), [0, 0, 0], [0, 0, 2 * a.r]];
       case 'extrude': return a.pts.flatMap(([x, y]) => [[x, y, 0], [x, y, a.h]]);
       case 'spin': { const R = Math.max(...a.pts.map((p) => p[0])); return a.pts.flatMap(([, z]) => ringPts(R, z, 8)); }
+      case 'rings': return a.rings.flat();
+      case 'text': return a.segs.flatMap(([x1, y1, x2, y2]) => [[x1 - a.w, y1 - a.w, 0], [x2 + a.w, y2 + a.w, a.h]]);
+      case 'mirror': return worldPts(s.kids[0]).map((p) => p.map((v, k) => (k === a.k ? -v : v)));
       default: return s.kids.flatMap(worldPts);
     }
   };
@@ -223,7 +238,7 @@ function PartKit(S, opt) {
   P.ball = (r, o = {}) => shape('ball', { r: pos(r, 'radius', 'ball'), n: o.n });
   P.rect = (w, h, r = 0) => ({ profile: S.rr(-pos(w, 'width', 'rect') / 2, -pos(h, 'height', 'rect') / 2, w / 2, h / 2, r, 4) });
   P.circle = (r, n = 32) => ({ profile: S.circle(0, 0, pos(r, 'radius', 'circle'), n) });
-  P.poly = (pts) => (Array.isArray(pts) && pts.length >= 3 ? { profile: pts.map(([x, y]) => [num(x, 'x', 'poly'), num(y, 'y', 'poly')]) } : fail('poly: give at least three [x, y] points'));
+  P.poly = (pts) => (Array.isArray(pts) && pts.length >= 3 ? { profile: Array.from(pts, ([x, y]) => [num(x, 'x', 'poly'), num(y, 'y', 'poly')]) } : fail('poly: give at least three [x, y] points'));
   P.extrude = (pr, h) => shape('extrude', { pts: (pr && pr.profile) || fail('extrude: give a profile from rect, circle or poly'), h: pos(h, 'height', 'extrude') });
   // Joints: the pieces that hold parts together, sized for 3D printing. CLEAR is the gap left between parts that slide
   // or turn in each other (0.25 mm); a hole cutter is made that much larger than what goes through it.
@@ -310,10 +325,180 @@ function PartKit(S, opt) {
     return P.cut(body, P.cyl(o.hole + P.CLEAR, g + 2 * t + 4).turn(0, 90, 0).move(0, 0, o.hole + t));
   };
   // A plain bearing: an outer and an inner ring with a running gap of CLEAR between them; the inner one turns.
+  // P.bearing('608') takes a catalogue bearing (bore, outside diameter, width in mm).
+  const BEARINGS = { 623: [3, 10, 4], 624: [4, 13, 5], 625: [5, 16, 5], 626: [6, 19, 6], 608: [8, 22, 7], 688: [8, 16, 5], 6000: [10, 26, 8], 6001: [12, 28, 8], 6002: [15, 32, 9], 6003: [17, 35, 10], 6004: [20, 42, 12], 6005: [25, 47, 12], 6200: [10, 30, 9], 6201: [12, 32, 10], 6202: [15, 35, 11], LM8UU: [8, 15, 24], LM10UU: [10, 19, 29] };
   P.bearing = (outer, inner, w) => {
+    if (typeof outer === 'string') {
+      const key = outer.toUpperCase().replace(/[-\s]?(?:ZZ|2RS|RS|Z)$/, ''), b = BEARINGS[key] || BEARINGS[key.replace(/^(\d+).*/, '$1')];
+      if (!b) fail(`bearing: no bearing "${outer}"; there are ${Object.keys(BEARINGS).join(', ')}`);
+      return { ...P.bearing(b[1] / 2, b[0] / 2, b[2]), bore: b[0], od: b[1], width: b[2] };
+    }
     const ro = pos(outer, 'outer radius', 'bearing'), ri = pos(inner, 'inner radius', 'bearing'), mid = (ro + ri) / 2;
     if (ri >= ro - 2 * P.CLEAR) fail('bearing: the inner radius must be well inside the outer');
     return { outer: P.tube(ro, mid + P.CLEAR / 2, w), inner: P.tube(mid - P.CLEAR / 2, ri, w) };
+  };
+  // A ring gear with teeth inside, for a pinion of pinion teeth turning in it at (teeth - pinion) * module / 2 from its
+  // centre; the gap between its teeth faces +x, so a pinion set there with { meshes: true } (even teeth) falls in.
+  P.ringGear = (teeth, module, thick, o = {}) => {
+    const z = Math.round(num(teeth, 'teeth', 'ringGear')), m = pos(module, 'module', 'ringGear');
+    if (z < 20) fail(`ringGear: give at least 20 teeth, got ${teeth}`);
+    const rim = o.rim || 2.5 * m, outside = (z * m) / 2 + 1.25 * m + rim;
+    const cutter = P.gear(z, m, thick + 2, { pressure: o.pressure });
+    const teethShape = shape('extrude', { pts: cutter.a.pts.map(([x, y]) => { const r = Math.hypot(x, y), a = Math.atan2(y, x) + Math.PI / z, rr = r + P.CLEAR; return [rr * Math.cos(a), rr * Math.sin(a)]; }), h: thick + 2 });
+    return P.cut(P.cyl(outside, pos(thick, 'thickness', 'ringGear'), { n: 96 }), teethShape.move(0, 0, -1));
+  };
+  // A GT2 belt pulley: pitch diameter 2 * teeth / pi, its teeth as grooves, a flange each side and a bore.
+  P.pulley = (teeth, width, bore, o = {}) => {
+    const z = Math.round(num(teeth, 'teeth', 'pulley')), pd = (2 * z) / Math.PI, ro = pd / 2 - 0.254, fl = o.flange ?? 1;
+    const pts = [];
+    for (let i = 0; i < z * 4; i++) { const a = (i / (z * 4)) * 2 * Math.PI, r = i % 4 === 0 || i % 4 === 1 ? ro - 0.75 : ro; pts.push([r * Math.cos(a), r * Math.sin(a)]); }
+    const body = P.join(P.cyl(ro + 1, fl), shape('extrude', { pts, h: pos(width, 'width', 'pulley') }).move(0, 0, fl), P.cyl(ro + 1, fl).move(0, 0, fl + width));
+    return bore ? P.cut(body, P.cyl(bore / 2, width + 2 * fl + 2).move(0, 0, -1)) : body;
+  };
+  // A T8 lead screw (8 mm, 2 mm pitch, 8 mm lead, drawn as a plain rod) and its brass nut: flange at z = 0..3.5 with four
+  // holes, body below to z = -11.5, bore 8.
+  P.leadScrew = (length) => P.cyl(4, pos(length, 'length', 'leadScrew'));
+  P.LEAD = 8;
+  P.leadNut = () => P.cut(P.join(P.cyl(11, 3.5), P.cyl(5.1, 15).move(0, 0, -11.5)), P.cyl(4, 20).move(0, 0, -15), P.ring(P.cyl(1.75, 6).move(0, 0, -1), 4, 8));
+  // Aluminium extrusion along z from z = 0, 20 x 20 or 20 x 40, with its T-slots and centre bores.
+  P.extrusion = (length, kind = '2020') => {
+    const two = String(kind) === '2040', L = pos(length, 'length', 'extrusion');
+    const slot = (x, y, side) => (side % 2 ? P.box(6.2, 6, L + 2) : P.box(6, 6.2, L + 2)).move(x + [7.01, 0, -7.01, 0][side], y + [0, 7.01, 0, -7.01][side], -1);
+    const cells = two ? [-10, 10] : [0];
+    const slots = two ? [slot(0, -10, 0), slot(0, -10, 2), slot(0, 10, 0), slot(0, 10, 2), slot(0, 10, 1), slot(0, -10, 3)] : [0, 1, 2, 3].map((side) => slot(0, 0, side));
+    return P.cut(P.box(20, two ? 40 : 20, L), ...slots, ...cells.map((y) => P.cyl(2.1, L + 2).move(0, y, -1)));
+  };
+  // ISO metric fasteners, M2 to M8. Screws stand with the underside of the head on z = 0 and the shank down, so
+  // screw.move(x, y, top of the plate) seats it; nuts and washers stand on z = 0.
+  const SIZES = { M2: { d: 2, head: [3.8, 2], button: [3.5, 1.3], nut: [4, 1.6], washer: [5, 0.3], hole: [2.2, 2.4, 2.6], tap: 1.6, insert: 3.2 }, 'M2.5': { d: 2.5, head: [4.5, 2.5], button: [4.7, 1.5], nut: [5, 2], washer: [6, 0.5], hole: [2.7, 2.9, 3.1], tap: 2.05, insert: 3.6 }, M3: { d: 3, head: [5.5, 3], button: [5.7, 1.65], nut: [5.5, 2.4], washer: [7, 0.5], hole: [3.2, 3.4, 3.6], tap: 2.5, insert: 4 }, M4: { d: 4, head: [7, 4], button: [7.6, 2.2], nut: [7, 3.2], washer: [9, 0.8], hole: [4.3, 4.5, 4.8], tap: 3.3, insert: 5.6 }, M5: { d: 5, head: [8.5, 5], button: [9.5, 2.75], nut: [8, 4.7], washer: [10, 1], hole: [5.3, 5.5, 5.8], tap: 4.2, insert: 6.4 }, M6: { d: 6, head: [10, 6], button: [10.5, 3.3], nut: [10, 5.2], washer: [12, 1.6], hole: [6.4, 6.6, 7], tap: 5, insert: 8 }, M8: { d: 8, head: [13, 8], button: [14, 4.4], nut: [13, 6.8], washer: [16, 1.6], hole: [8.4, 9, 10], tap: 6.8, insert: 10 } };
+  const size = (s, fn) => SIZES[String(s).toUpperCase()] || fail(`${fn}: size must be one of ${Object.keys(SIZES).join(', ')}, got ${JSON.stringify(s)}`);
+  P.socketScrew = (s, length) => { const z = size(s, 'socketScrew'), [hd, hh] = z.head; return P.join(P.cut(P.cyl(hd / 2, hh), shape('extrude', { pts: hexagon(z.d * 0.5), h: hh * 0.6 }).move(0, 0, hh * 0.4 + 0.01)), P.cyl(z.d / 2, pos(length, 'length', 'socketScrew')).move(0, 0, -length)); };
+  P.buttonScrew = (s, length) => { const z = size(s, 'buttonScrew'), [hd, hh] = z.button; return P.join(P.spin([[hd / 2, 0], [hd / 2, hh * 0.3], [hd * 0.3, hh], [0.01, hh]]), P.cyl(z.d / 2, pos(length, 'length', 'buttonScrew')).move(0, 0, -length)); };
+  P.hexNut = (s) => { const z = size(s, 'hexNut'), [across, h] = z.nut; return P.cut(shape('extrude', { pts: hexagon(across), h }), P.cyl(z.d / 2, h + 2).move(0, 0, -1)); };
+  P.washer = (s) => { const z = size(s, 'washer'); return P.tube(z.washer[0] / 2, z.hole[0] / 2, z.washer[1]); };
+  // Hole sizes: through a part for a screw (close, normal or loose fit), drilled to tap a thread, for a heat-set insert,
+  // and printed: a printed hole comes out small, so it is made clearance larger (0.2 mm when not given).
+  P.clearanceHole = (s, fit = 'normal') => size(s, 'clearanceHole').hole[['close', 'normal', 'loose'].indexOf(fit) < 0 ? fail('clearanceHole: fit is close, normal or loose') : ['close', 'normal', 'loose'].indexOf(fit)];
+  P.tapDrill = (s) => size(s, 'tapDrill').tap;
+  P.insertHole = (s) => size(s, 'insertHole').insert;
+  P.fdmHole = (d, clearance = 0.2) => pos(d, 'diameter', 'fdmHole') + clearance;
+  // ISO 286 fits: P.fit(8, 'H7/g6') -> { hole: [min, max], shaft: [min, max], clearance: [min, max] } in mm; a negative
+  // clearance is interference (a press fit).
+  const STEPS = [3, 6, 10, 18, 30, 50, 80, 120, 180, 250, 315, 400, 500];
+  const IT = { 5: [4, 5, 6, 8, 9, 11, 13, 15, 18, 20, 23, 25, 27], 6: [6, 8, 9, 11, 13, 16, 19, 22, 25, 29, 32, 36, 40], 7: [10, 12, 15, 18, 21, 25, 30, 35, 40, 46, 52, 57, 63], 8: [14, 18, 22, 27, 33, 39, 46, 54, 63, 72, 81, 89, 97], 9: [25, 30, 36, 43, 52, 62, 74, 87, 100, 115, 130, 140, 155], 10: [40, 48, 58, 70, 84, 100, 120, 140, 160, 185, 210, 230, 250], 11: [60, 75, 90, 110, 130, 160, 190, 220, 250, 290, 320, 360, 400] };
+  const UPPER = { d: [-20, -30, -40, -50, -65, -80, -100, -120, -145, -170, -190, -210, -230], e: [-14, -20, -25, -32, -40, -50, -60, -72, -85, -100, -110, -125, -135], f: [-6, -10, -13, -16, -20, -25, -30, -36, -43, -50, -56, -62, -68], g: [-2, -4, -5, -6, -7, -9, -10, -12, -14, -15, -17, -18, -20], h: Array(13).fill(0) };
+  const LOWER = { k: [0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5], m: [2, 4, 6, 7, 8, 9, 11, 13, 15, 17, 20, 21, 23], n: [4, 8, 10, 12, 15, 17, 20, 23, 27, 31, 34, 37, 40], p: [6, 12, 15, 18, 22, 26, 32, 37, 43, 50, 56, 62, 68] };
+  const zone = (d, text, fn) => {
+    const m = /^([A-Za-z]{1,2})(\d{1,2})$/.exec(String(text).trim()) || fail(`${fn}: a zone is a letter and a grade, such as H7 or g6, got ${text}`);
+    const at = STEPS.findIndex((top) => d <= top), grade = Number(m[2]);
+    if (at < 0 || d <= 0) fail(`${fn}: the size must be above 0 and at most 500 mm`);
+    if (!IT[grade]) fail(`${fn}: grades 5 to 11 are known, got ${grade}`);
+    const t = IT[grade][at], L = m[1], low = L.toLowerCase(), hole = L === L.toUpperCase();
+    let lo, hi;
+    if (low === 'js') { lo = -t / 2; hi = t / 2; }
+    else if (UPPER[low]) { hi = UPPER[low][at]; lo = hi - t; if (hole) [lo, hi] = [-hi, -lo]; }
+    else if (LOWER[low] && !hole) { lo = LOWER[low][at]; hi = lo + t; }
+    else fail(`${fn}: zone ${text} is not known; holes D, E, F, G, H, JS and shafts d, e, f, g, h, js, k, m, n, p are`);
+    return [+(d + lo / 1000).toFixed(4), +(d + hi / 1000).toFixed(4)];
+  };
+  P.fit = (d, text) => {
+    const [h, s] = String(text).split('/');
+    if (!s) fail(`fit: give the hole and shaft zones as 'H7/g6', got ${text}`);
+    const hole = zone(pos(d, 'size', 'fit'), h, 'fit'), shaft = zone(d, s, 'fit');
+    return { hole, shaft, clearance: [+(hole[0] - shaft[1]).toFixed(4), +(hole[1] - shaft[0]).toFixed(4)] };
+  };
+  P.zone = (d, text) => zone(pos(d, 'size', 'zone'), text, 'zone');
+  // Motors and servos, simplified bodies at their real sizes. A stepper's face is at z = 0, its body below and its
+  // shaft up from the centre; a servo's shaft is at the origin, its body toward -x, the underside of its ears at z = 0.
+  P.MOTORS = { 17: { side: 42.3, pilot: [11, 2], shaft: [2.5, 24], holes: 31, hole: 1.5 }, 23: { side: 56.4, pilot: [19.05, 1.6], shaft: [3.175, 21], holes: 47.14, hole: 2.5 } };
+  P.nema = (frame = 17, o = {}) => {
+    const m = P.MOTORS[frame] || fail('nema: frame is 17 or 23'), len = o.length || (frame === 17 ? 40 : 56);
+    const body = P.cut(P.box(m.side, m.side, len, { r: 3 }).move(0, 0, -len), ...[[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([x, y]) => P.cyl(m.hole, 8).move(x * m.holes / 2, y * m.holes / 2, -6)));
+    return P.join(body, P.cyl(m.pilot[0], m.pilot[1]), P.cyl(m.shaft[0], m.shaft[1]));
+  };
+  P.SERVOS = { sg90: { body: [22.8, 12.2, 22.5], top: 6.8, ears: [32.2, 2.5], horn: 14, shaft: 5.9, torque: 0.176 }, mg996r: { body: [40.7, 19.7, 42.9], top: 10, ears: [54.5, 2.5], horn: 16.4, shaft: 10, torque: 1.08 } };
+  P.servo = (kind = 'sg90') => {
+    const s = P.SERVOS[String(kind).toLowerCase()] || fail('servo: kind is sg90 or mg996r'), [L, W, H] = s.body, cx = s.shaft - L / 2;
+    return P.join(P.box(L, W, H).move(cx, 0, s.top - H), P.box(s.ears[0], W, s.ears[1]).move(cx, 0, 0), P.cyl(W * 0.42, s.horn - s.top - 2).move(0, 0, s.top), P.cyl(2.4, 2).move(0, 0, s.horn - 2));
+  };
+  // Materials and their density (g/cm3), named in P.part(name, shape, { material }); the measurements give each part's mass.
+  P.MATERIALS = { pla: 1.24, petg: 1.27, abs: 1.04, asa: 1.07, tpu: 1.21, nylon: 1.01, pa12: 1.01, resin: 1.15, pom: 1.41, acrylic: 1.18, aluminum: 2.7, aluminium: 2.7, aluminum_6061: 2.7, steel: 7.85, stainless: 8, stainless_304: 8, brass: 8.5, copper: 8.96, plywood: 0.68, mdf: 0.75, wood: 0.6, carbon_fiber: 1.6, rubber: 1.1, glass: 2.5 };
+  // Shape tools. fillet rounds every outside edge by r, chamfer bevels them (both are the solid shrunk and grown again,
+  // by a ball or a diamond; inside corners stay sharp). shell hollows a solid to a wall, open at 'top' or 'bottom' if
+  // asked. mirror gives the mirror image across the plane through the origin square to x, y or z.
+  P.fillet = (s, r) => shape('round', { r: pos(r, 'radius', 'fillet'), tool: 'ball' }, [s]);
+  P.chamfer = (s, c) => shape('round', { r: pos(c, 'size', 'chamfer'), tool: 'diamond' }, [s]);
+  P.shell = (s, wall, o = {}) => shape('shell', { wall: pos(wall, 'wall', 'shell'), open: o.open || '' }, [s]);
+  P.mirror = (s, axis = 'x') => { const k = 'xyz'.indexOf(String(axis).toLowerCase()); return k < 0 ? fail("mirror: axis is 'x', 'y' or 'z'") : shape('mirror', { k }, [s]); };
+  // loft joins outlines at heights into one skin: P.loft([[P.circle(20), 0], [P.rect(30, 30), 40]]). sweep carries an
+  // outline along a path of points ([[x, y, z], ...], or P.arc), square to it all the way.
+  const resample = (pts, n) => {
+    const ring = ccw(pts), len = [], N = ring.length;
+    let total = 0;
+    for (let i = 0; i < N; i++) { const a = ring[i], b = ring[(i + 1) % N]; len.push(total); total += Math.hypot(b[0] - a[0], b[1] - a[1]); }
+    const cx = ring.reduce((s, p) => s + p[0], 0) / N, cy = ring.reduce((s, p) => s + p[1], 0) / N;
+    let start = 0, best = -Infinity;
+    ring.forEach(([x, y], i) => { const score = Math.cos(Math.atan2(y - cy, x - cx)) * Math.hypot(x - cx, y - cy); if (score > best) { best = score; start = i; } });
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      const d = (len[start] + (k / n) * total) % total;
+      let i = len.findIndex((v, j) => j === N - 1 || len[j + 1] > d);
+      const a = ring[i], b = ring[(i + 1) % N], seg = ((i + 1 < N ? len[i + 1] : total) - len[i]) || 1, f = (d - len[i]) / seg;
+      out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+    }
+    return out;
+  };
+  const outline = (pr, fn) => (pr && pr.profile) || fail(`${fn}: give an outline from P.rect, P.circle or P.poly`);
+  P.loft = (levels) => {
+    if (!Array.isArray(levels) || levels.length < 2) fail('loft: give at least two [outline, height] pairs, bottom first');
+    const n = 64, rings = levels.map(([pr, z], i) => { num(z, `height ${i + 1}`, 'loft'); return resample(outline(pr, 'loft'), n).map(([x, y]) => [x, y, z]); });
+    for (let i = 1; i < rings.length; i++) if (rings[i][0][2] <= rings[i - 1][0][2]) fail('loft: each height must be above the one before');
+    return shape('rings', { rings });
+  };
+  P.arc = (r, from, to, o = {}) => { const n = o.n || Math.max(8, Math.ceil(Math.abs(to - from) / 6)); return Array.from({ length: n + 1 }, (_, i) => { const a = (from + ((to - from) * i) / n) * D2R; return [r * Math.cos(a), r * Math.sin(a), o.rise ? (o.rise * i) / n : 0]; }); };
+  P.sweep = (pr, path) => {
+    if (!Array.isArray(path) || path.length < 2) fail('sweep: give a path of at least two [x, y, z] points');
+    const prof = resample(outline(pr, 'sweep'), 48), pts = Array.from(path, (p, i) => Array.from(p, (v, k) => num(v, `path point ${i + 1} ${'xyz'[k]}`, 'sweep')));
+    const tan = pts.map((p, i) => unit3(sub3(pts[Math.min(i + 1, pts.length - 1)], pts[Math.max(i - 1, 0)])));
+    let N = Math.abs(tan[0][2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    N = unit3(sub3(N, scale3(tan[0], dot3(N, tan[0]))));
+    const rings = pts.map((p, i) => {
+      if (i) N = unit3(sub3(N, scale3(tan[i], dot3(N, tan[i]))));
+      const B = cross3(tan[i], N);
+      return prof.map(([x, y]) => [p[0] + N[0] * x + B[0] * y, p[1] + N[1] * x + B[1] * y, p[2] + N[2] * x + B[2] * y]);
+    });
+    return shape('rings', { rings });
+  };
+  // Letters raised from z = 0, reading along +x from the origin, h tall and depth deep: join them to a part, or cut
+  // them into it for engraved letters. A to Z, 0 to 9 and - . / : + and space.
+  const FONT = { A: '0,0 0,4 2,6 4,4 4,0|0,3 4,3', B: '0,0 0,6 3,6 4,5 3,3 0,3|3,3 4,2 4,1 3,0 0,0', C: '4,1 3,0 1,0 0,1 0,5 1,6 3,6 4,5', D: '0,0 0,6 3,6 4,5 4,1 3,0 0,0', E: '4,0 0,0 0,6 4,6|0,3 3,3', F: '0,0 0,6 4,6|0,3 3,3', G: '4,5 3,6 1,6 0,5 0,1 1,0 3,0 4,1 4,3 2,3', H: '0,0 0,6|4,0 4,6|0,3 4,3', I: '1,0 3,0|2,0 2,6|1,6 3,6', J: '0,1 1,0 3,0 4,1 4,6', K: '0,0 0,6|4,6 0,2|1,3 4,0', L: '0,6 0,0 4,0', M: '0,0 0,6 2,3 4,6 4,0', N: '0,0 0,6 4,0 4,6', O: '1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0', P: '0,0 0,6 3,6 4,5 4,4 3,3 0,3', Q: '1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0|2,2 4,0', R: '0,0 0,6 3,6 4,5 4,4 3,3 0,3|2,3 4,0', S: '0,1 1,0 3,0 4,1 4,2 3,3 1,3 0,4 0,5 1,6 3,6 4,5', T: '0,6 4,6|2,6 2,0', U: '0,6 0,1 1,0 3,0 4,1 4,6', V: '0,6 2,0 4,6', W: '0,6 1,0 2,3 3,0 4,6', X: '0,0 4,6|0,6 4,0', Y: '0,6 2,3 4,6|2,3 2,0', Z: '0,6 4,6 0,0 4,0', 0: '1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0|0,1 4,5', 1: '1,5 2,6 2,0|1,0 3,0', 2: '0,5 1,6 3,6 4,5 4,4 0,0 4,0', 3: '0,5 1,6 3,6 4,5 4,4 3,3 4,2 4,1 3,0 1,0 0,1|2,3 3,3', 4: '3,0 3,6 0,2 4,2', 5: '4,6 0,6 0,3 3,3 4,2 4,1 3,0 0,0', 6: '4,5 3,6 1,6 0,5 0,1 1,0 3,0 4,1 4,2 3,3 0,3', 7: '0,6 4,6 1,0', 8: '1,3 0,4 0,5 1,6 3,6 4,5 4,4 3,3 1,3 0,2 0,1 1,0 3,0 4,1 4,2 3,3', 9: '0,1 1,0 3,0 4,1 4,5 3,6 1,6 0,5 0,4 1,3 4,3', '-': '1,3 3,3', '.': '2,0 2,0.4', '/': '0,0 4,6', ':': '2,1 2,1.4|2,4 2,4.4', '+': '0,3 4,3|2,1 2,5', ' ': '' };
+  P.text = (words, h, depth, o = {}) => {
+    const s = pos(h, 'height', 'text') / 6, w = o.stroke || Math.max(0.4, s * 0.9), segs = [];
+    [...String(words).toUpperCase()].forEach((ch, i) => {
+      const glyph = FONT[ch]; if (glyph === undefined) fail(`text: "${ch}" has no letter; A to Z, 0 to 9 and - . / : + are drawn`);
+      for (const line of glyph.split('|').filter(Boolean)) {
+        const p = line.split(' ').map((xy) => xy.split(',').map(Number)).map(([x, y]) => [(i * 6 + x) * s, y * s]);
+        for (let k = 0; k + 1 < p.length; k++) segs.push([...p[k], ...p[k + 1]]);
+        if (p.length === 1) segs.push([...p[0], ...p[0]]);
+      }
+    });
+    return shape('text', { segs, w, h: pos(depth, 'depth', 'text') });
+  };
+  // A link (a bar with rounded ends) from point a to point b in the plane z (height t), with a hole of hole at each end
+  // (0.4 of the width when not given, 0 for none); a and b are [x, y] or [x, y, z].
+  P.link = (a, b, width, t, o = {}) => {
+    const z = o.z ?? (a[2] || 0), hole = o.hole ?? width * 0.4, r = pos(width, 'width', 'link') / 2;
+    const ends = [a, b].map((p) => P.cyl(r, pos(t, 'thickness', 'link')).move(p[0], p[1], z));
+    const bar = P.hull(...ends);
+    return hole ? P.cut(bar, ...[a, b].map((p) => P.cyl(hole / 2, t + 2).move(p[0], p[1], z - 1))) : bar;
+  };
+  // Where two circles meet (centre c0 radius r0, centre c1 radius r1, in the x-y plane): the point that closes a linkage
+  // in the drawing. side +1 is left of the line from c0 to c1, -1 right.
+  P.circleCross = (c0, r0, c1, r1, side = 1) => {
+    const dx = c1[0] - c0[0], dy = c1[1] - c0[1], d = Math.hypot(dx, dy);
+    if (d > r0 + r1 || d < Math.abs(r0 - r1) || d === 0) fail(`circleCross: circles ${r0} and ${r1} with centres ${+d.toFixed(2)} apart never meet: the linkage cannot close`);
+    const a = (r0 * r0 - r1 * r1 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, r0 * r0 - a * a));
+    return [c0[0] + (a * dx) / d - side * (h * dy) / d, c0[1] + (a * dy) / d + side * (h * dx) / d, c0[2] || 0];
   };
   P.spin = (pts, deg = 360) => (Array.isArray(pts) && pts.length >= 2 ? shape('spin', { pts, deg }) : fail('spin: give [[radius, z], ...] from bottom to top'));
   const many = (fn, list) => { const k = list.flat().filter(Boolean); if (k.length < (fn === 'cut' ? 2 : 1)) fail(`${fn}: give at least ${fn === 'cut' ? 'a shape and one to take away' : 'one shape'}`); return shape(fn, {}, k); };
@@ -329,7 +514,12 @@ function PartKit(S, opt) {
   P.row = (s, n, step) => P.join(Array.from({ length: n }, (_, i) => s.move(step[0] * i, step[1] * i, step[2] * i)));
   P.grid = (s, nx, ny, dx, dy) => P.join(Array.from({ length: nx * ny }, (_, i) => s.move((i % nx - (nx - 1) / 2) * dx, (Math.floor(i / nx) - (ny - 1) / 2) * dy, 0)));
   P.ring = (s, n, r) => P.join(Array.from({ length: n }, (_, i) => { const a = i / n * 360; return s.turn(0, 0, a).move(r * Math.cos(a * D2R), r * Math.sin(a * D2R), 0); }));
-  P.part = (name, s, o = {}) => (s && s.kind ? { name: String(name), shape: s, tone: o.tone || '', colour: o.colour } : fail(`part "${name}": give a shape`));
+  P.part = (name, s, o = {}) => {
+    if (!s || !s.kind) fail(`part "${name}": give a shape`);
+    const material = o.material ? String(o.material).toLowerCase().replace(/[\s-]+/g, '_') : '';
+    if (material && !P.MATERIALS[material] && !o.density) fail(`part "${name}": material ${o.material} is not known; there are ${Object.keys(P.MATERIALS).join(', ')}, or give density in g/cm3`);
+    return { name: String(name), shape: s, tone: o.tone || '', colour: o.colour, material: material || 'pla', density: o.density || P.MATERIALS[material] || P.MATERIALS.pla };
+  };
 
   // Drawing: exact convex pieces where the shape allows, a measured mesh for cut and hull.
   const convex = (pts) => { let sign = 0; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length], c = pts[(i + 2) % pts.length]; const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); if (Math.abs(cr) < 1e-9) continue; if (sign && Math.sign(cr) !== sign) return false; sign = Math.sign(cr); } return true; };
@@ -375,6 +565,27 @@ function PartKit(S, opt) {
   const free = () => { for (const m of made) { try { m.delete(); } catch { /* freed */ } } made = []; };
   const mat4 = (R, t) => [R[0], R[3], R[6], 0, R[1], R[4], R[7], 0, R[2], R[5], R[8], 0, t[0], t[1], t[2], 1];
   const seg = (r) => Math.max(24, Math.min(96, Math.round(r * 4)));
+  // Fillets, chamfers and shells are slow (a solid shrunk and grown again), so each is made once a job and kept,
+  // under its own numbers, which every moved copy of it shares.
+  const grown = new WeakMap(), grownPlain = new WeakMap();
+  const grow = (s, plain) => {
+    const { Manifold: Mf } = K, a = s.a, own = [];
+    const hold = (m) => { own.push(m); return m; };
+    try {
+      if (s.kind === 'round') {
+        const tool = hold(a.tool === 'ball' ? Mf.sphere(a.r, 16) : Mf.hull([[a.r, 0, 0], [-a.r, 0, 0], [0, a.r, 0], [0, -a.r, 0], [0, 0, a.r], [0, 0, -a.r]]));
+        const inner = hold(toSolid(s.kids[0], I, [0, 0, 0], plain).minkowskiDifference(tool));
+        if (inner.isEmpty()) fail(`${a.tool === 'ball' ? 'fillet' : 'chamfer'}: ${a.r} mm is more than half the part is thick`);
+        return inner.minkowskiSum(tool);
+      }
+      const outer = toSolid(s.kids[0], I, [0, 0, 0], plain), ball = hold(Mf.sphere(a.wall, 12));
+      let inner = hold(outer.minkowskiDifference(ball));
+      if (inner.isEmpty()) fail(`shell: a wall of ${a.wall} mm leaves nothing inside`);
+      const open = String(a.open).toLowerCase(), dz = open === 'top' ? 1 : open === 'bottom' ? -1 : 0;
+      if (dz) { const b = outer.boundingBox(), reach = b.max[2] - b.min[2]; inner = hold(Mf.union([inner, hold(Mf.hull([inner, hold(inner.translate([0, 0, dz * reach]))]))])); }
+      return outer.subtract(inner);
+    } finally { for (const m of own) { try { m.delete(); } catch { /* freed */ } } }
+  };
   // plain: a thread is made as a plain rod of its outside diameter, for drawings, where a helix is slow to project.
   function toSolid(s, R, t, plain = false) {
     const { Manifold: Mf, CrossSection: CS } = K;
@@ -392,6 +603,26 @@ function PartKit(S, opt) {
       case 'join': return keep(Mf.union(s.kids.map((k) => toSolid(k, R2, t2, plain))));
       case 'cut': return keep(Mf.difference(s.kids.map((k) => toSolid(k, R2, t2, plain))));
       case 'hull': return keep(Mf.hull(s.kids.map((k) => toSolid(k, R2, t2, plain))));
+      case 'mirror': return place(toSolid(s.kids[0], I, [0, 0, 0], plain).mirror([0, 1, 2].map((k) => (k === a.k ? 1 : 0))));
+      case 'round': case 'shell': {
+        const cache = plain ? grownPlain : grown;
+        if (!cache.has(a)) cache.set(a, grow(s, plain));
+        return place(cache.get(a).translate([0, 0, 0]));
+      }
+      case 'rings': {
+        const n = a.rings[0].length, L = a.rings.length, vp = new Float32Array(n * L * 3 + 6), tv = [];
+        a.rings.forEach((ring, i) => ring.forEach((p, k) => vp.set(p, (i * n + k) * 3)));
+        const c0 = n * L, c1 = c0 + 1, mean = (ring) => [0, 1, 2].map((k) => ring.reduce((s, p) => s + p[k], 0) / n);
+        vp.set(mean(a.rings[0]), c0 * 3); vp.set(mean(a.rings[L - 1]), c1 * 3);
+        for (let i = 0; i + 1 < L; i++) for (let k = 0; k < n; k++) { const q = (k + 1) % n, A = i * n + k, B = i * n + q, C = (i + 1) * n + q, D = (i + 1) * n + k; tv.push(A, B, C, A, C, D); }
+        for (let k = 0; k < n; k++) { const q = (k + 1) % n; tv.push(c0, q, k, c1, (L - 1) * n + k, (L - 1) * n + q); }
+        const make = (tris) => { try { return keep(new Mf(new K.Mesh({ numProp: 3, vertProperties: vp, triVerts: new Uint32Array(tris) }))); } catch { return null; } };
+        let m = make(tv);
+        if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) { const back = []; for (let i = 0; i < tv.length; i += 3) back.push(tv[i], tv[i + 2], tv[i + 1]); m = make(back); }
+        if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) fail('loft or sweep: the outlines twist into themselves; keep them simple and the path gentle');
+        return place(m);
+      }
+      case 'text': return place(Mf.union(a.segs.map(([x1, y1, x2, y2]) => keep(Mf.hull([keep(Mf.cylinder(a.h, a.w / 2, a.w / 2, 10).translate([x1, y1, 0])), keep(Mf.cylinder(a.h, a.w / 2, a.w / 2, 10).translate([x2, y2, 0]))])))));
     }
     fail(`unknown shape ${s.kind}`);
   }
@@ -401,7 +632,7 @@ function PartKit(S, opt) {
     need('check');
     try {
       const solids = parts.map((p) => toSolid(p.shape, I, [0, 0, 0]));
-      const each = parts.map((p, i) => ({ name: p.name, ...K.measure(solids[i]) }));
+      const each = parts.map((p, i) => { const m = K.measure(solids[i]); return { name: p.name, ...m, material: p.material, mass: +((m.volume * (p.density || 1.24)) / 1000).toFixed(1) }; });
       const pairs = [];
       for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
         const bi = solids[i].boundingBox(), bj = solids[j].boundingBox();
@@ -411,6 +642,9 @@ function PartKit(S, opt) {
         pairs.push({ a: parts[i].name, b: parts[j].name, is: vol > 0.5 ? 'CROSSING' : gap <= 0.01 ? 'TOUCHING' : 'NEAR_GAP', overlap: +vol.toFixed(1), gap: +Math.max(gap, 0).toFixed(2) });
       }
       const linked = new Set(pairs.filter((p) => p.is !== 'NEAR_GAP').flatMap((p) => [p.a, p.b]));
+      // A part held by a joint or a loop is held, even where the two leave a running gap.
+      const here = new Set(parts.map((p) => p.name));
+      for (const j of [...motion.joints, ...motion.loops.map((l) => ({ parent: l.a, child: l.b }))]) if (here.has(j.parent) && here.has(j.child)) { linked.add(j.parent); linked.add(j.child); }
       const floating = parts.length > 1 ? parts.map((p) => p.name).filter((n) => !linked.has(n)) : [];
       // For a floating part: the nearest other part, how far, and the move that brings their boxes together.
       const near = {};
@@ -511,6 +745,290 @@ function PartKit(S, opt) {
       `<style>.v path{fill:none;stroke:currentColor;stroke-width:${sw};stroke-linejoin:round}.dim path{fill:none;stroke:currentColor;stroke-width:${f(sw * 0.5)};opacity:.6}text{font-size:${font}px;font-family:var(--font-family,sans-serif);fill:currentColor}.name{opacity:.6}</style>` +
       `<g class="v">${path('top')}${path('front')}${path('side')}</g>${label('top', 'Top')}${label('front', 'Front')}${label('side', 'Right side')}${dims}` +
       (title ? `<text x="${f(pad)}" y="${f(H + font)}">${title}, sizes in mm</text>` : '') + `</svg>`;
+  };
+  // Motion. Parts are built where they stand at home (as drawn); a joint moves its child part, and every part fixed to
+  // it or jointed beyond it, from there. A part that is the child of no joint stands still (the ground).
+  //   P.hinge(name, parent, child, { at, axis, limits, home })   turns about the line through at along axis, degrees
+  //   P.slide(name, parent, child, { at, axis, limits, home })   slides along axis, mm
+  //   P.fix(child, parent)                                         moves with its parent
+  //   P.gears(j1, j2, teeth1, teeth2, { inside })  P.belt(j1, j2, teeth1, teeth2)  P.screwDrive(turn, slide, lead)
+  //   P.rackDrive(turn, slide, pitchRadius)  P.couple(j1, j2, ratio, offset)       one joint driven by another
+  //   P.loop(name, a, b, { at, axis })           closes a loop: point at stays on both a and b (axis: a hinge pin)
+  //   P.study(name, { joint: [from, to] }, { frames, loop })      a motion run through its positions
+  //   P.touch(a, b, { depth })  P.probe(name, part, point)  P.target(label, metric, { min, max })  P.clearance (0.3 mm)
+  const motion = { joints: [], couplings: [], loops: [], studies: [], touches: [], probes: [], targets: [] };
+  P.clearance = 0.3;
+  const named = (x, what, fn) => (typeof x === 'string' && x ? x : x && typeof x.name === 'string' ? x.name : fail(`${fn}: ${what} must be a part or its name`));
+  const vec = (v, what, fn, dflt) => (v === undefined || v === null ? dflt : Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && isFinite(n)) ? Array.from(v, Number) : fail(`${fn}: ${what} must be [x, y, z], got ${JSON.stringify(v)}`));
+  const joint = (kind, name, parent, child, o = {}) => {
+    const fn = kind === 'fix' ? 'fix' : kind;
+    if (typeof name !== 'string' || !name) fail(`${fn}: give the joint a name first, such as P.${fn}('elbow', 'upper arm', 'forearm', { at: [0, 0, 100] })`);
+    if (motion.joints.some((j) => j.name === name)) fail(`${fn}: there is already a joint called "${name}"`);
+    const axis = vec(o.axis, 'axis', fn, [0, 0, 1]);
+    if (!Math.hypot(...axis)) fail(`${fn}: axis cannot be [0, 0, 0]`);
+    const limits = o.limits === undefined || o.limits === null ? null : Array.isArray(o.limits) && o.limits.length === 2 ? [num(o.limits[0], 'limits[0]', fn), num(o.limits[1], 'limits[1]', fn)] : fail(`${fn}: limits are [lowest, highest]`);
+    if (limits && limits[0] >= limits[1]) fail(`${fn}: limits must go from the lower to the higher, got ${JSON.stringify(limits)}`);
+    motion.joints.push({ name, kind, parent: named(parent, 'the parent', fn), child: named(child, 'the child', fn), at: vec(o.at, 'at', fn, [0, 0, 0]), axis: unit3(axis), limits, home: o.home === undefined ? 0 : num(o.home, 'home', fn) });
+    return name;
+  };
+  P.hinge = (name, parent, child, o) => joint('hinge', name, parent, child, o);
+  P.slide = (name, parent, child, o) => joint('slide', name, parent, child, o);
+  P.fix = (child, parent) => joint('fix', `fix ${named(child, 'the child', 'fix')}`, parent, child, {});
+  const couple = (kind, driver, driven, ratio, offset = 0) => {
+    for (const [j, what] of [[driver, 'the driving joint'], [driven, 'the driven joint']]) if (typeof j !== 'string') fail(`${kind}: ${what} is a joint's name, from P.hinge or P.slide`);
+    motion.couplings.push({ kind, driver, driven, ratio: num(ratio, 'ratio', kind), offset: num(offset, 'offset', kind) });
+  };
+  P.couple = (driver, driven, ratio = 1, offset = 0) => couple('couple', driver, driven, ratio, offset);
+  P.gears = (driver, driven, t1, t2, o = {}) => couple('gears', driver, driven, ((o.inside ? 1 : -1) * pos(t1, 'teeth1', 'gears')) / pos(t2, 'teeth2', 'gears'));
+  P.belt = (driver, driven, t1, t2) => couple('belt', driver, driven, pos(t1, 'teeth1', 'belt') / pos(t2, 'teeth2', 'belt'));
+  P.screwDrive = (turn, slide, lead) => couple('screw', turn, slide, num(lead, 'lead', 'screwDrive') / 360);
+  P.rackDrive = (turn, slide, r) => couple('rack', turn, slide, (Math.PI * num(r, 'pitch radius', 'rackDrive')) / 180);
+  P.loop = (name, a, b, o = {}) => { motion.loops.push({ name: String(name), a: named(a, 'the first part', 'loop'), b: named(b, 'the second part', 'loop'), at: vec(o.at, 'at', 'loop') || fail('loop: give at, the point both parts hold'), axis: o.axis ? unit3(vec(o.axis, 'axis', 'loop')) : null }); return name; };
+  P.study = (name, drive, o = {}) => {
+    if (!drive || typeof drive !== 'object' || Array.isArray(drive) || !Object.keys(drive).length) fail("study: give the joints it drives, such as P.study('open', { lid: [0, 110] })");
+    for (const [j, v] of Object.entries(drive)) if (!(typeof v === 'number' || (Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number')))) fail(`study: ${j} must be [from, to] or one value, got ${JSON.stringify(v)}`);
+    const frames = Math.round(o.frames || 36);
+    if (frames < 2 || frames > 120) fail('study: frames must be 2 to 120');
+    motion.studies.push({ name: String(name), drive, frames, loop: o.loop === 'pingpong' ? 'pingpong' : 'once' });
+  };
+  P.touch = (a, b, o = {}) => { motion.touches.push({ a: named(a, 'the first part', 'touch'), b: named(b, 'the second part', 'touch'), depth: o.depth === null ? null : o.depth ?? 0.1 }); };
+  P.probe = (name, part, point) => { motion.probes.push({ name: String(name), part: named(part, 'the part', 'probe'), point: vec(point, 'point', 'probe') || fail('probe: give the point') }); };
+  P.target = (label, metric, o = {}) => { if (o.min === undefined && o.max === undefined) fail('target: give min, max or both'); motion.targets.push({ label: String(label), metric: String(metric), min: o.min, max: o.max }); };
+  P.motionGiven = () => motion.joints.length > 0 || motion.loops.length > 0;
+
+  // Rigid moves as { R, t }; a hinge turns about its line by the change from home, a slide moves along its axis.
+  const ID = { R: I, t: [0, 0, 0] };
+  const then = (A, B) => ({ R: mul(A.R, B.R), t: (() => { const q = app(A.R, B.t); return [q[0] + A.t[0], q[1] + A.t[1], q[2] + A.t[2]]; })() });
+  const turnAbout = (axis, deg, at) => {
+    const th = deg * D2R, c = Math.cos(th), s = Math.sin(th), C = 1 - c, [x, y, z] = axis;
+    const R = [c + x * x * C, x * y * C - z * s, x * z * C + y * s, y * x * C + z * s, c + y * y * C, y * z * C - x * s, z * x * C - y * s, z * y * C + x * s, c + z * z * C];
+    const q = app(R, at);
+    return { R, t: [at[0] - q[0], at[1] - q[1], at[2] - q[2]] };
+  };
+  const moveOf = (j, q) => (j.kind === 'hinge' ? turnAbout(j.axis, q - j.home, j.at) : j.kind === 'slide' ? { R: I, t: scale3(j.axis, q - j.home) } : ID);
+  const onPoint = (T, p) => { const q = app(T.R, p); return [q[0] + T.t[0], q[1] + T.t[1], q[2] + T.t[2]]; };
+  const near = (word, list) => { const w = String(word).toLowerCase(); const hit = list.find((n) => n.toLowerCase().includes(w) || w.includes(n.toLowerCase())); return hit ? ` (did you mean "${hit}"?)` : ` (the parts are ${list.map((n) => `"${n}"`).join(', ')})`; };
+
+  // Runs every study: drives its joints over its positions, closes the loops, and checks at each position every pair of
+  // parts that move against each other: an overlap deeper than allowed is a collision, a gap under P.clearance is tight.
+  P.moveThrough = (parts) => {
+    need('moveThrough');
+    const names = parts.map((p) => p.name), has = new Set(names), joints = motion.joints, byName = new Map(joints.map((j) => [j.name, j]));
+    const problems = [];
+    for (const j of joints) for (const side of ['parent', 'child']) if (!has.has(j[side])) problems.push(`joint "${j.name}": there is no part "${j[side]}"${near(j[side], names)}`);
+    for (const l of motion.loops) for (const side of ['a', 'b']) if (!has.has(l[side])) problems.push(`loop "${l.name}": there is no part "${l[side]}"${near(l[side], names)}`);
+    for (const t of [...motion.touches, ...motion.probes]) for (const one of [t.a, t.b, t.part].filter(Boolean)) if (!has.has(one)) problems.push(`there is no part "${one}"${near(one, names)}`);
+    const childOf = new Map();
+    for (const j of joints) {
+      if (j.parent === j.child) problems.push(`joint "${j.name}" joins "${j.child}" to itself`);
+      if (childOf.has(j.child)) problems.push(`"${j.child}" is the child of two joints, "${childOf.get(j.child).name}" and "${j.name}": a part hangs from one joint; close a loop with P.loop instead`);
+      else childOf.set(j.child, j);
+    }
+    const driven = new Map();
+    for (const c of motion.couplings) {
+      for (const n of [c.driver, c.driven]) if (!byName.has(n) || byName.get(n).kind === 'fix') problems.push(`P.${c.kind === 'couple' ? 'couple' : c.kind === 'screw' ? 'screwDrive' : c.kind === 'rack' ? 'rackDrive' : c.kind}: there is no hinge or slide called "${n}"${byName.size ? ` (the joints are ${[...byName.keys()].filter((k) => byName.get(k).kind !== 'fix').map((k) => `"${k}"`).join(', ')})` : ''}`);
+      if (driven.has(c.driven)) problems.push(`"${c.driven}" is driven by two couplings`);
+      driven.set(c.driven, c);
+      if (['screw', 'rack'].includes(c.kind) && byName.get(c.driven)?.kind === 'hinge') problems.push(`P.${c.kind}Drive: "${c.driven}" must be a slide`);
+    }
+    for (const n of names) { const seen = new Set([n]); let at = childOf.get(n); while (at) { if (seen.has(at.parent)) { problems.push(`the joints go round in a circle at "${n}": close loops with P.loop`); break; } seen.add(at.parent); at = childOf.get(at.parent); } }
+    for (const s of motion.studies) for (const j of Object.keys(s.drive)) { if (!byName.has(j) || byName.get(j).kind === 'fix') problems.push(`study "${s.name}": there is no hinge or slide called "${j}"`); else if (driven.has(j)) problems.push(`study "${s.name}" drives "${j}", which "${driven.get(j).driver}" already drives: drive "${driven.get(j).driver}" instead`); }
+    if (problems.length) return { ok: false, problems };
+
+    const memo = new Map();
+    const poseOf = (q) => {
+      memo.clear();
+      const T = (n) => { if (memo.has(n)) return memo.get(n); const j = childOf.get(n); const v = j ? then(T(j.parent), moveOf(j, q[j.name] ?? j.home)) : ID; memo.set(n, v); return v; };
+      return new Map(names.map((n) => [n, T(n)]));
+    };
+    const follow = (q) => { for (let k = 0; k <= motion.couplings.length; k++) for (const c of motion.couplings) { const a = byName.get(c.driver), b = byName.get(c.driven); q[c.driven] = b.home + c.ratio * ((q[c.driver] ?? a.home) - a.home) + c.offset; } return q; };
+    const chain = (n) => { const out = []; let j = childOf.get(n); while (j) { out.push(j.name); j = childOf.get(j.parent); } return out; };
+    const loopJoints = new Set(motion.loops.flatMap((l) => [...chain(l.a), ...chain(l.b)]).filter((n) => byName.get(n).kind !== 'fix'));
+    const residual = (q) => {
+      const T = poseOf(follow(q)), r = [];
+      for (const l of motion.loops) {
+        const pa = onPoint(T.get(l.a), l.at), pb = onPoint(T.get(l.b), l.at);
+        r.push(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+        if (l.axis) { const c = cross3(app(T.get(l.a).R, l.axis), app(T.get(l.b).R, l.axis)); r.push(c[0] * 50, c[1] * 50, c[2] * 50); }
+      }
+      return r;
+    };
+    const norm = (r) => Math.hypot(...r);
+    // Levenberg-Marquardt over the loop's joints not driven, starting from the last position, so a linkage keeps its branch.
+    const solve = (q, free) => {
+      if (!free.length || !motion.loops.length) return norm(residual(q));
+      let r = residual(q), err = norm(r), lambda = 1e-3;
+      for (let it = 0; it < 60 && err > 1e-6; it++) {
+        const Jc = free.map((f) => { const q2 = { ...q, [f]: q[f] + 1e-4 }; return residual(q2).map((v, i) => (v - r[i]) / 1e-4); });
+        const n = free.length, A = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, k) => Jc[i].reduce((s, v, m) => s + v * Jc[k][m], 0))), g = Jc.map((col) => col.reduce((s, v, m) => s + v * r[m], 0));
+        let better = false;
+        for (let tries = 0; tries < 8 && !better; tries++) {
+          const M = A.map((row, i) => row.map((v, k) => v + (i === k ? lambda * (1 + v) : 0))), b = g.map((v) => -v);
+          for (let i = 0; i < n; i++) { let p = i; for (let k = i + 1; k < n; k++) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k; [M[i], M[p]] = [M[p], M[i]]; [b[i], b[p]] = [b[p], b[i]]; const d = M[i][i] || 1e-12; for (let k = i + 1; k < n; k++) { const f = M[k][i] / d; for (let m = i; m < n; m++) M[k][m] -= f * M[i][m]; b[k] -= f * b[i]; } }
+          const dx = Array(n).fill(0); for (let i = n - 1; i >= 0; i--) { let s = b[i]; for (let k = i + 1; k < n; k++) s -= M[i][k] * dx[k]; dx[i] = s / (M[i][i] || 1e-12); }
+          const q2 = { ...q }; free.forEach((f, i) => { q2[f] += dx[i]; });
+          const r2 = residual(q2), e2 = norm(r2);
+          if (e2 < err) { Object.assign(q, q2); r = r2; err = e2; lambda = Math.max(1e-7, lambda / 3); better = true; } else lambda *= 4;
+        }
+        if (!better) break;
+      }
+      return err;
+    };
+
+    // The studies to run: those given, or one for each joint that can move on its own (its limits, a whole turn for a
+    // hinge without them; a slide without limits is left), and one for each loop, driven at its first hinge.
+    let studies = motion.studies;
+    const defaults = !studies.length;
+    if (defaults) {
+      studies = [];
+      const loopDriven = new Set();
+      for (const l of motion.loops) { const j = [...chain(l.a), ...chain(l.b)].map((n) => byName.get(n)).filter((x) => x.kind === 'hinge' && !driven.has(x.name) && !loopDriven.has(x.name)).sort((x, y) => (childOf.has(x.parent) ? 1 : 0) - (childOf.has(y.parent) ? 1 : 0))[0]; if (j) { loopDriven.add(j.name); studies.push({ name: `turn ${j.name}`, drive: { [j.name]: j.limits || [j.home, j.home + 360] }, frames: 36, loop: 'once' }); } }
+      for (const j of joints) {
+        if (j.kind === 'fix' || driven.has(j.name) || loopJoints.has(j.name)) continue;
+        if (j.limits) studies.push({ name: `move ${j.name}`, drive: { [j.name]: j.limits }, frames: 24, loop: 'once' });
+        else if (j.kind === 'hinge') studies.push({ name: `turn ${j.name}`, drive: { [j.name]: [j.home, j.home + 360] }, frames: 24, loop: 'once' });
+      }
+    }
+
+    // Which pairs are checked and how: parts of one rigid body never; the two parts a joint or loop names, and parts
+    // that touch at home across a joint, only for passing into each other; gears a coupling meshes, and pairs given
+    // P.touch, up to their depth; every other pair must also keep P.clearance.
+    const bodyOf = new Map();
+    const root = (n) => { let at = n; while (childOf.get(at)?.kind === 'fix') at = childOf.get(at).parent; return childOf.has(at) ? at : '(ground)'; };
+    for (const n of names) bodyOf.set(n, root(n));
+    const key = (a, b) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+    const carried = new Set([...joints.filter((j) => j.kind !== 'fix').map((j) => key(j.parent, j.child)), ...motion.loops.map((l) => key(l.a, l.b))]);
+    const linkedBodies = new Set([...joints.filter((j) => j.kind !== 'fix').map((j) => key(bodyOf.get(j.parent), bodyOf.get(j.child))), ...motion.loops.map((l) => key(bodyOf.get(l.a), bodyOf.get(l.b)))]);
+    const allowed = new Map();
+    for (const c of motion.couplings) if (['gears', 'rack', 'screw'].includes(c.kind)) allowed.set(key(byName.get(c.driver).child, byName.get(c.driven).child), 0.25);
+    for (const t of motion.touches) allowed.set(key(t.a, t.b), t.depth);
+    const clear = num(P.clearance, 'P.clearance', 'moveThrough'), tol = 0.5;
+    const listed = () => ({ joints: joints.map((j) => ({ name: j.name, kind: j.kind, parent: j.parent, child: j.child, at: j.at, axis: j.axis.map((v) => +v.toFixed(3)), home: j.home, limits: j.limits })), couplings: motion.couplings.map((c) => ({ ...c })), clearance: clear });
+    if (!studies.length) return { ok: true, studies: [], issues: [], targets: [], ...listed() };
+
+    try {
+      const home = parts.map((p) => toSolid(p.shape, I, [0, 0, 0]));
+      const boxes = home.map((m) => m.boundingBox());
+      const idx = new Map(names.map((n, i) => [n, i]));
+      const pairs = [];
+      for (let i = 0; i < names.length; i++) for (let k = i + 1; k < names.length; k++) {
+        if (bodyOf.get(names[i]) === bodyOf.get(names[k])) continue;
+        const kk = key(names[i], names[k]);
+        if (allowed.has(kk) && allowed.get(kk) === null) continue;
+        pairs.push({ i, k, key: kk, how: allowed.has(kk) ? 'allowed' : carried.has(kk) ? 'carried' : 'clear' });
+      }
+      // A pair touching at home across a joint is carried (a pin in its hole, a wheel on its axle).
+      for (const pr of pairs) if (pr.how === 'clear' && linkedBodies.has(key(bodyOf.get(names[pr.i]), bodyOf.get(names[pr.k])))) {
+        const g = home[pr.i].minGap(home[pr.k], clear + 0.01);
+        if (g <= clear) pr.how = 'carried';
+      }
+      // A joint must sit on its parts: a loop's point within 5 mm of both parts, a hinge's line through or near both.
+      const lo = [0, 1, 2].map((m) => Math.min(...boxes.map((b) => b.min[m]))), hi = [0, 1, 2].map((m) => Math.max(...boxes.map((b) => b.max[m])));
+      const reach = Math.hypot(...sub3(hi, lo)) + 10, offPart = [];
+      const dot = (p) => keep(K.Manifold.sphere(0.05, 6).translate(p));
+      const line = (j) => { const c = keep(K.Manifold.cylinder(2 * reach, 0.05, 0.05, 6).translate([0, 0, -reach])), z = [0, 0, 1], ax = j.axis, v = cross3(z, ax), s = Math.hypot(...v), c0 = dot3(z, ax); const R = s < 1e-9 ? (c0 > 0 ? I : [1, 0, 0, 0, -1, 0, 0, 0, -1]) : turnAbout(unit3(v), Math.atan2(s, c0) / D2R, [0, 0, 0]).R; return keep(c.transform(mat4(R, j.at))); };
+      // A part around the line (a ring, an eye with a large bore) holds it too: the line's point is inside the hull of
+      // the part's shadow seen along the line.
+      const around = (j, at) => {
+        const z = [0, 0, 1], v = cross3(j.axis, z), sn = Math.hypot(...v), R = sn < 1e-9 ? (dot3(z, j.axis) > 0 ? I : [1, 0, 0, 0, -1, 0, 0, 0, -1]) : turnAbout(unit3(v), Math.atan2(sn, dot3(j.axis, z)) / D2R, [0, 0, 0]).R;
+        const m = keep(keep(home[at].translate(j.at.map((x) => -x))).transform(mat4(R, [0, 0, 0]))), cs = m.project(), h = cs.hull(), polys = h.toPolygons();
+        cs.delete(); h.delete();
+        return polys.some((poly) => { let c = false; for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) { const [xa, ya] = poly[a], [xb, yb] = poly[b]; if ((ya > 0) !== (yb > 0) && 0 < ((xb - xa) * (0 - ya)) / (yb - ya) + xa) c = !c; } return c; });
+      };
+      const off = (j, n) => { const at = idx.get(n); if (!j.axis) return home[at].minGap(dot(j.at), 5.01) > 5; return home[at].minGap(line(j), 5.01) > 5 && !around(j, at); };
+      const where = (j) => `[${j.at.map((v) => +v.toFixed(2)).join(', ')}]`;
+      for (const l of motion.loops) for (const n of [l.a, l.b]) if (off(l, n)) offPart.push({ fault: true, text: `loop "${l.name}": ${l.axis ? `its pin's line through ${where(l)} passes` : `its point ${where(l)} is`} more than 5 mm from ${n}. It must be where the two parts really join (the pin's centre); work it out with P.circleCross, and build both parts to meet there.` });
+      for (const j of joints) if (j.kind === 'hinge') for (const n of [j.parent, j.child]) if (off(j, n)) offPart.push({ fault: false, text: `hinge "${j.name}": its line through ${where(j)} passes more than 5 mm from ${n}. A hinge turns about a pin through both parts: check at and axis.` });
+      const boxAt = (b, T) => { const lo = [1e18, 1e18, 1e18], hi = [-1e18, -1e18, -1e18]; for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) { const p = onPoint(T, [x, y, z]); for (let m = 0; m < 3; m++) { lo[m] = Math.min(lo[m], p[m]); hi[m] = Math.max(hi[m], p[m]); } } return { lo, hi }; };
+      const rel = (A, B) => { const inv = { R: [A.R[0], A.R[3], A.R[6], A.R[1], A.R[4], A.R[7], A.R[2], A.R[5], A.R[8]] }; inv.t = scale3(app(inv.R, A.t), -1); const T = then(inv, B); return [...T.R, ...T.t].map((v) => Math.round(v * 1e4)).join(','); };
+      const cache = new Map();
+      const out = { ok: true, studies: [], issues: offPart.map((o) => ({ code: 'off_part', ...o })), first: null, tight: null };
+      const r3 = (v) => +v.toFixed(3);
+      for (const st of studies) {
+        const sweep = Object.entries(st.drive).map(([j, v]) => [j, Array.isArray(v) ? v : [v, v]]);
+        const q = {};
+        for (const j of joints) if (j.kind !== 'fix') q[j.name] = j.home;
+        const free = [...loopJoints].filter((n) => !(n in st.drive) && !driven.has(n));
+        const S = { name: st.name, drive: Object.fromEntries(sweep), frames: [], hits: [], loopOpen: null, limits: null, tight: null, probes: Object.fromEntries(motion.probes.map((p) => [p.name, []])), turns: Object.fromEntries(names.map((n) => [n, []])) };
+        const N = st.frames;
+        for (let f = 0; f < N; f++) {
+          const u = st.loop === 'pingpong' ? 1 - Math.abs((2 * f) / N - 1) : N === 1 ? 0 : f / (N - 1);
+          for (const [j, [a, b]] of sweep) q[j] = a + (b - a) * u;
+          const err = solve(q, free);
+          follow(q);
+          const values = Object.fromEntries(Object.entries(q).map(([j, v]) => [j, r3(v)]));
+          const drives = Object.fromEntries(sweep.map(([j]) => [j, r3(q[j])]));
+          S.frames.push(values);
+          if (err > 0.05 && !S.loopOpen) S.loopOpen = { frame: f, drives, gap: +err.toFixed(2) };
+          for (const j of joints) if (j.limits && !(j.name in st.drive) && (q[j.name] < j.limits[0] - 1e-6 || q[j.name] > j.limits[1] + 1e-6) && !S.limits) S.limits = { joint: j.name, value: r3(q[j.name]), limits: j.limits, frame: f, drives };
+          const T = poseOf(q);
+          for (const p of motion.probes) S.probes[p.name].push(onPoint(T.get(p.part), p.point));
+          for (const n of names) { const R = T.get(n).R; S.turns[n].push(Math.acos(Math.max(-1, Math.min(1, (R[0] + R[4] + R[8] - 1) / 2))) / D2R); }
+          if (err > 0.05) continue;
+          for (const pr of pairs) {
+            const A = T.get(names[pr.i]), B = T.get(names[pr.k]);
+            const ba = boxAt(boxes[pr.i], A), bb = boxAt(boxes[pr.k], B);
+            const apart = Math.max(...[0, 1, 2].map((m) => Math.max(bb.lo[m] - ba.hi[m], ba.lo[m] - bb.hi[m])));
+            if (apart > clear) continue;
+            const ck = `${pr.key}|${rel(A, B)}`;
+            let seen = cache.get(ck);
+            if (!seen) {
+              const ma = keep(home[pr.i].transform(mat4(A.R, A.t))), mb = keep(home[pr.k].transform(mat4(B.R, B.t)));
+              const both = keep(ma.intersect(mb)), vol = both.isEmpty() ? 0 : both.volume();
+              const depth = vol > 0 ? (2 * vol) / Math.max(1e-9, both.surfaceArea()) : 0;
+              const b = vol > 0 ? both.boundingBox() : null;
+              const gap = vol > tol || pr.how !== 'clear' ? 0 : ma.minGap(mb, clear + 0.01);
+              seen = { vol, depth, gap, at: b ? b.min.map((v, m) => r3((v + b.max[m]) / 2)) : null };
+              cache.set(ck, seen);
+              for (const m of [ma, mb, both]) { try { m.delete(); } catch { /* freed */ } }
+              made = made.filter((m) => m !== ma && m !== mb && m !== both);
+            }
+            const limit = pr.how === 'allowed' ? allowed.get(pr.key) : 0;
+            const hit = seen.vol > tol && (pr.how !== 'allowed' || seen.depth > limit);
+            if (hit) {
+              const h = { study: st.name, frame: f, drives, a: names[pr.i], b: names[pr.k], depth: +seen.depth.toFixed(2), volume: +seen.vol.toFixed(1), at: seen.at };
+              const prev = S.hits.find((x) => x.a === h.a && x.b === h.b);
+              if (!prev) S.hits.push(h); else if (h.depth > prev.depth) Object.assign(prev, { worst: h.depth });
+              if (!out.first) out.first = h;
+            } else if (pr.how === 'clear' && seen.vol <= tol && seen.gap < clear - 1e-6) {
+              if (!S.tight || seen.gap < S.tight.gap) S.tight = { frame: f, drives, a: names[pr.i], b: names[pr.k], gap: +seen.gap.toFixed(2) };
+            }
+          }
+        }
+        const ranges = {};
+        for (const j of Object.keys(S.frames[0] || {})) { const v = S.frames.map((x) => x[j]); ranges[j] = [Math.min(...v), Math.max(...v)]; }
+        S.ranges = ranges;
+        out.studies.push(S);
+      }
+      const say = (d) => Object.entries(d).map(([j, v]) => `${j} = ${v}${byName.get(j)?.kind === 'slide' ? ' mm' : '°'}`).join(', ');
+      for (const S of out.studies) {
+        if (S.loopOpen) out.issues.push({ code: 'loop_open', fault: true, text: `In "${S.name}" the loop cannot close at ${say(S.loopOpen.drives)}: its parts end ${S.loopOpen.gap} mm apart. Check the loop's point and the links' lengths (P.circleCross works out the point that closes it), or drive a shorter range.` });
+        for (const h of S.hits) out.issues.push({ code: 'collision', fault: true, text: `In "${S.name}" ${h.a} and ${h.b} pass into each other at ${say(h.drives)} (position ${h.frame + 1} of ${S.frames.length}), ${h.worst || h.depth} mm deep, ${h.volume} mm³, around [${h.at.join(', ')}]. Give them room there (move or shorten one, put links in different layers), limit the joint, or P.touch them if they are meant to press together.` });
+        if (S.limits) out.issues.push({ code: 'joint_limit', fault: false, text: `In "${S.name}" ${S.limits.joint} goes to ${S.limits.value}, past its limits ${JSON.stringify(S.limits.limits)}, at ${say(S.limits.drives)}.` });
+        if (S.tight) out.issues.push({ code: 'tight', fault: false, text: `In "${S.name}" ${S.tight.a} and ${S.tight.b} come within ${S.tight.gap} mm at ${say(S.tight.drives)}, under the ${clear} mm parts that move need.` });
+      }
+      const still = joints.filter((j) => j.kind !== 'fix' && !driven.has(j.name) && !out.studies.some((S) => S.ranges[j.name] && S.ranges[j.name][1] - S.ranges[j.name][0] > 1e-6)).map((j) => j.name);
+      if (still.length) out.issues.push({ code: 'held', fault: false, text: `${still.join(', ')} ${still.length === 1 ? 'is' : 'are'} not moved by any study${defaults ? ' (a slide needs limits to be moved)' : ''}.` });
+      // Targets: span/min/max of a joint, the clearance, a part's turn, a probe's travel, path or distance, the mass.
+      for (const t of motion.targets) {
+        const [kind, arg = ''] = t.metric.split(':'), all = out.studies;
+        let value = null;
+        if (['span', 'min', 'max'].includes(kind)) { const r = all.map((S) => S.ranges[arg]).filter(Boolean); if (r.length) value = kind === 'span' ? Math.max(...r.map(([a, b]) => b - a)) : kind === 'min' ? Math.min(...r.map((x) => x[0])) : Math.max(...r.map((x) => x[1])); }
+        else if (kind === 'clearance') value = out.first ? -out.first.depth : Math.min(clear, ...all.map((S) => (S.tight ? S.tight.gap : clear)));
+        else if (kind === 'rot') { const v = all.map((S) => S.turns[arg]).filter(Boolean).flat(); if (v.length) value = Math.max(...v); }
+        else if (kind === 'delta') { const [p, ax] = arg.split('.'), k = 'xyz'.indexOf(ax); const v = all.map((S) => S.probes[p]).filter(Boolean); if (v.length && k >= 0) value = Math.max(...v.map((pts) => Math.max(...pts.map((x) => x[k])) - Math.min(...pts.map((x) => x[k])))); }
+        else if (kind === 'path') { const v = all.map((S) => S.probes[arg]).filter(Boolean); if (v.length) value = Math.max(...v.map((pts) => pts.reduce((s, x, i) => s + (i ? Math.hypot(...sub3(x, pts[i - 1])) : 0), 0))); }
+        else if (kind === 'min_dist' || kind === 'max_dist') { const [p1, p2] = arg.split(','); const d = all.flatMap((S) => (S.probes[p1] && S.probes[p2] ? S.probes[p1].map((x, i) => Math.hypot(...sub3(x, S.probes[p2][i]))) : [])); if (d.length) value = kind === 'min_dist' ? Math.min(...d) : Math.max(...d); }
+        if (value === null) { out.issues.push({ code: 'target', fault: true, text: `Target "${t.label}": ${t.metric} cannot be measured; metrics are span:joint, min:joint, max:joint, clearance, rot:part, delta:probe.x, path:probe, min_dist:probe1,probe2, max_dist:probe1,probe2.` }); continue; }
+        const met = (t.min === undefined || value >= t.min - 1e-9) && (t.max === undefined || value <= t.max + 1e-9);
+        t.value = +value.toFixed(3); t.met = met;
+        if (!met) out.issues.push({ code: 'target', fault: true, text: `Target "${t.label}" is missed: ${t.metric} is ${t.value}, ${t.min !== undefined && value < t.min ? `under ${t.min}` : `over ${t.max}`}.` });
+      }
+      out.targets = motion.targets.map((t) => ({ label: t.label, metric: t.metric, value: t.value, met: t.met }));
+      out.ok = !out.issues.some((i) => i.fault);
+      out.studies = out.studies.map((S) => ({ name: S.name, drive: S.drive, frames: S.frames, ranges: S.ranges, hits: S.hits }));
+      return { ...out, ...listed() };
+    } finally { free(); }
   };
   return P;
 }
