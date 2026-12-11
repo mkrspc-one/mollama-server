@@ -2008,6 +2008,19 @@ export const fetchRemote = async (address, redirects = 0, retried = false) => {
     return { stream: response.stream, contentType: response.headers['content-type'] || null, size: Number(response.headers['content-length']) || null };
 };
 
+// Whether an address answers, read with fetchRemote's checks and nothing kept. A site that turns automated readers away
+// or is busy is not known to be dead (null): only a missing page, a name that does not resolve or a failed connection is.
+export const linkAlive = async (address) => {
+    try {
+        const got = await fetchRemote(address);
+        got.stream?.destroy?.();
+        return { alive: true, contentType: got.contentType };
+    } catch (error) {
+        if (['REMOTE_NOT_FOUND', 'REMOTE_FAILED', 'REMOTE_BLOCKED'].includes(error?.code)) return { alive: false, code: error.code };
+        return { alive: null, code: error?.code || null };
+    }
+};
+
 const SEARCH_SMALL_WORDS = new Set(['an', 'the', 'of', 'in', 'on', 'for', 'to', 'and', 'or', 'with', 'from', 'by', 'at', 'as', 'is']);
 let searchFetch = realFetch;
 
@@ -2036,12 +2049,15 @@ const askSearch = async (url, options) => {
     }
 };
 
-export const searchWeb = async (query) => {
+// With pictures the service also gives picture addresses with a line on each (round 2 of search, 2026-12-10); they are
+// kept on searchWeb.pictures for the caller.
+export const searchWeb = async (query, { pictures = false } = {}) => {
     const body = await askSearch('https://api.tavily.com/search', {
         method: 'POST',
         headers: { Authorization: `Bearer ${searchKey()}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query, max_results: 8, search_depth: 'basic' })
+        body: JSON.stringify({ query, max_results: 8, search_depth: 'basic', ...(pictures ? { include_images: true, include_image_descriptions: true } : {}) })
     });
+    searchWeb.pictures = pictures ? (Array.isArray(body?.images) ? body.images : []).map((one) => (typeof one === 'string' ? { url: one, description: '' } : { url: String(one?.url ?? ''), description: String(one?.description ?? '') })).filter((one) => /^https:\/\//i.test(one.url)).slice(0, 8) : [];
     const wanted = [...new Set((String(query).toLowerCase().replace(/\b(?:site|filetype):\S+/g, ' ').match(/[\p{L}\p{N}]{2,}/gu) || []).filter((word) => !SEARCH_SMALL_WORDS.has(word)))];
     const needed = Math.min(2, wanted.length);
     const results = (Array.isArray(body?.results) ? body.results : []).filter((result) => {

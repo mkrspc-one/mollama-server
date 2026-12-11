@@ -15,7 +15,7 @@ import { SERVICE, Device, Preference, ChatAsset, ModelGuide, Setting, PersonalMo
 import {
     OllamaError, mapOllamaError, UNREADABLE_CALL, parseParameters, memoryNeededMb, createOllamaClient, libraryModels, libraryEntries, loadLibrarySizes, librarySizes, friendlyName, cloudTitle, computerName, detectHardware, appleGpus, readDisk, rankCatalogue, fitModel, fitNotes, fitPool, freeHardware, poolShareMb, poolSplit, GPU_HEADROOM_MB, RAM_RESERVE_MB,
     GenerationQueue, estimateTokens, extractText, createFilesClient, createFileGrants, createGrantedFiles, imageTypeOf, MAX_IMAGE_BYTES, MAX_CHAT_IMAGE_BYTES, runInSandbox, takeFromSandbox, letSandboxGo, sandboxReady, poolGroups, connectionProblems, privateKind, subnetOf, MAX_PROGRAM_SECONDS, MAX_ATTACHMENT_BYTES, fetchRemote, MAX_REMOTE_BYTES,
-    searchReady, searchWeb, readPage, deviceGateway,
+    searchReady, searchWeb, linkAlive, readPage, deviceGateway,
     CLOUD_PROVIDERS, CLOUD_SERVICE, PROVIDER_HEALTH, createCloudClient, ollamaOnlineNames, runsOnline,
     TOOL_HEALTH, TOOL_CATALOGUE, TOOL_LOCAL_CATALOGUE, toolKeyNeeded, listedTool, seal, unseal, accountKeeper, withToolServer, finishToolSignIn, readTools, toolFault, ToolSignInError,
     hyperstack, hyperstackReady, machinePrefix, machineScript, HyperstackError, skippedCards, otherCards,
@@ -227,7 +227,7 @@ export const scoresTable = (names, budget = SCORE_RULES.table) => {
 };
 // The kinds of work a step does, as the public boards measure them: a build (figure or CAD skill) or a program is
 // writing code, a step given pictures reads pictures, and reviewing, managing and any other work is reasoning.
-const BUILD_SKILLS = /hairline|anatomy|cadsmith|algorithmic|explainer/i;
+const BUILD_SKILLS = /hairline|anatomy|cadsmith|solidline|algorithmic|explainer/i;
 export const stepKinds = (step) => {
     if (['reviewer', 'manager'].includes(step.acts)) return ['reasoning'];
     const kinds = [];
@@ -3565,7 +3565,7 @@ const SEARCH_TOOLS = [
         function: {
             name: 'web_search',
             description: 'Search the web. Returns the title, address and text of the best matching pages, trusted sources first. Use it for facts, figures, sources and pictures in place of recalling them, and search again with other words when the first results fall short.',
-            parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to search for, in plain words' } }, required: ['query'] }
+            parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to search for, in plain words' }, pictures: { type: 'boolean', description: 'true to also get pictures of it, each checked to load' } }, required: ['query'] }
         }
     },
     {
@@ -3798,15 +3798,18 @@ export const readTextCalls = (text, tools) => {
 };
 // A build script written out as a code block instead of sent to its build function (Mistral and GPT-OSS in round 5:
 // the script shown, then "shall I build it?"). The person never sees a script they cannot run: it is built.
+// A short file name for a Solidline object built from a pasted script: the first noun-like words of what came before.
+const requestOfText = (text) => (String(text).match(/\b(?:a|an|the)\s+([a-z][a-z -]{2,30}?)(?:\s+(?:as|that|with|script|assembly)\b|[.,:])/i)?.[1] || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
 const SCRIPT_BUILDS = [
     { fn: 'cad_build', language: /^(?:python|py)?$/i, code: /\bfrom\s+(?:build123d|cadquery)\s+import\b|\bimport\s+(?:build123d|cadquery)\b/ },
     { fn: 'hairline_build', language: /^(?:js|javascript|mjs)?$/i, code: /\bhairline\s*\(\s*\{/ },
-    { fn: 'anatomy_build', language: /^(?:js|javascript|mjs)?$/i, code: /iso-kit\.mjs/ }
+    { fn: 'anatomy_build', language: /^(?:js|javascript|mjs)?$/i, code: /iso-kit\.mjs/ },
+    { fn: 'solid_build', language: /^(?:js|javascript|mjs)?$/i, code: /\bP\.part\s*\(/ }
 ];
 // A reply that built (or tried to build) a model, figure or page shows what was built, not the script behind it: a model
 // that called the build and also pasted its script into its words (r7, Mistral Small) left people reading code they never
 // asked for. The script stays with what was built, behind its code button. A request that asks for the code keeps it.
-const BUILD_STEP = /^(?:CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism|Make an object|Picture specialist|3D model specialist)\b/i;
+const BUILD_STEP = /^(?:Solidline|CadSmith|Hairline|Anatomy|Algorithmic art|Visual Explainer|Mechanism|Make an object|Picture specialist|3D model specialist)\b/i;
 const SCRIPT_FENCE = /```(?:python|py|js|javascript|mjs)[ \t]*\n[\s\S]*?\n[ \t]*```\n?/gi;
 // Component blocks a model writes around what was built that show nothing real: a loading indicator (r9, Mistral Small:
 // a card with a spinner saying the model was being made, its fence left open), and, once something was built, a mesh
@@ -3845,7 +3848,7 @@ export const dropScripts = (text, steps, asked = '') => {
 // taken out of a finished reply: the person asked for an answer, not for how it was made (r8: "I'm sorry for the
 // confusion earlier. Let me check using the Drug Interaction Checker skill. Please hold on"). A request that itself
 // speaks of skills, tools or functions keeps them, and code blocks are left alone.
-const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up)\b|i(?:'ll| will) (?:now )?(?:fix|mend|correct) the (?:script|code|error|issue)\b)/i;
+const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use|start|create|analy[sz]e|plan|build|make|try)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up|create|build|make|plan|try)\b|based on (?:the|this|that) (?:information|feedback|description|article|lookup)\b|i can see from the (?:feedback|views|measurements)\b|i(?:'ll| will) (?:now )?(?:fix|mend|correct) the (?:script|code|error|issue)\b)/i;
 const NAMED_SKILL = /\b(?:the|my|this|our|a|an) [A-Z][\w-]+(?: [A-Z][\w-]+){0,4} skill\b/;
 export const dropWorkTalk = (text, asked = '') => {
     const source = String(text ?? '');
@@ -3885,7 +3888,8 @@ export const scriptAsBuild = (text, tools) => {
         // A parts list written before the script is its plan.
         const before = source.slice(0, block.index);
         const parts = [...before.matchAll(/^[ \t]*(?:[-*•]|\d+[.)])\s+(.{6,200})$/gm)].map((one) => one[1].replace(/\*\*/g, '').trim()).slice(-12);
-        if (parts.length >= 2 && ['cad_build', 'hairline_build'].includes(kind.fn)) args.parts = parts.join('\n');
+        if (kind.fn === 'solid_build') args.name = (requestOfText(before) || 'object');
+        if (parts.length >= 2 && ['cad_build', 'hairline_build', 'solid_build'].includes(kind.fn)) args.parts = parts.join('\n');
         return { calls: [{ function: { name: kind.fn, arguments: args } }], text: before.replace(/\s+$/, '') };
     }
     return { calls: [], text: source };
@@ -3957,6 +3961,37 @@ const nearestFunction = (name, names) => {
 };
 // web holds what this reply's searches found and which pages it tried, so a page that cannot be read is answered with
 // what the search said of it and the next results to read.
+// Pictures (round 2 of search, 2026-12-10): a request for a picture, photo or image asks the search for them too, and each
+// one is opened first, so only an address that loads as a picture is given (at most four, checked at once).
+const PICTURE_ASKED = /\b(?:pictures?|photos?|photographs?|images?|what does .{1,40} look like)\b/i;
+const PICTURES_HOW = 'Show a picture that fits with an Image component block (src the address as given, alt what it shows); name its page as the source when the results give one. Use only these addresses.';
+const checkedPictures = async (found) => (await Promise.all(found.slice(0, 6).map(async (one) => {
+    const check = await Promise.race([linkAlive(one.url), new Promise((resolve) => setTimeout(() => resolve({ alive: null }), 8000))]);
+    return check.alive && /^image\//i.test(String(check.contentType || '')) ? { url: one.url, description: clip(one.description, 300) } : null;
+}))).filter(Boolean).slice(0, 4);
+// The https addresses a reply gives (links, pictures, bare addresses) that nothing searched, read or said before holds.
+const LINK_IN = /https:\/\/[^\s<>"'`)\]]+/g;
+export const unheardLinks = (reply, known = [], texts = []) => {
+    const heard = new Set(known.map((one) => String(one).replace(/[.,;:!?]+$/, '')));
+    const said = texts.join('\n');
+    return [...new Set((String(reply).match(LINK_IN) || []).map((one) => one.replace(/[.,;:!?]+$/, '')))]
+        .filter((one) => !heard.has(one) && !said.includes(one) && !/^https:\/\/(?:[a-z0-9-]+\.)*(?:mollama\.one|filesystem\.one|example\.(?:com|org|net))(?:\/|$)/i.test(one))
+        .slice(0, 8);
+};
+let deadCheck = null;
+export const setDeadLinkCheck = (custom) => { const before = deadCheck; deadCheck = custom; return before; };
+const deadLinks = async (links) => (await Promise.all(links.map(async (one) => {
+    const check = await Promise.race([(deadCheck || linkAlive)(one), new Promise((resolve) => setTimeout(() => resolve({ alive: null }), 8000))]);
+    return check.alive === false ? one : null;
+}))).filter(Boolean);
+// A dead address taken out: a link keeps its words, a picture block goes, a bare address goes.
+export const unlinked = (reply, dead) => dead.reduce((text, one) => {
+    const at = one.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return text
+        .replace(new RegExp(`\\[([^\\]]*)\\]\\(${at}\\)`, 'g'), '$1')
+        .replace(new RegExp(`<Image[^>]*src="${at}"[^>]*/>`, 'g'), '')
+        .replace(new RegExp(at, 'g'), '');
+}, String(reply));
 export const newWebMemory = () => ({ found: new Map(), tried: new Set(), heard: [] });
 export const runSearchTool = async (name, input, given = {}, web = newWebMemory()) => {
     const text = (content) => ({ content, failed: null });
@@ -3973,10 +4008,15 @@ export const runSearchTool = async (name, input, given = {}, web = newWebMemory(
         if (name === 'web_search') {
             // A query with no word in it ("+") is refused by the search service: say so before asking it.
             if (!/[\p{L}\p{N}]{2,}/u.test(input)) return { content: 'Nothing was searched: give words to search for, such as "euro area inflation November 2026".', failed: 'failed' };
-            const results = (await searchWeb(input)).map((result) => ({ title: clip(result.title, 200), url: result.url, content: clip(result.content, 1500), ...(trustedSite(result.url) ? { trusted: true } : {}) }))
+            const wantsPictures = given?.pictures === true || given?.pictures === 'true' || PICTURE_ASKED.test(input);
+            const results = (await searchWeb(input, { pictures: wantsPictures })).map((result) => ({ title: clip(result.title, 200), url: result.url, content: clip(result.content, 1500), ...(trustedSite(result.url) ? { trusted: true } : {}) }))
                 .sort((a, b) => Number(Boolean(b.trusted)) - Number(Boolean(a.trusted)));
             for (const result of results) if (!web.found.has(result.url)) web.found.set(result.url, result);
-            return text(results.length > 0 ? JSON.stringify(results) : 'The search found nothing. Search again with fewer or other words.');
+            const pictures = wantsPictures ? await checkedPictures(searchWeb.pictures || []) : [];
+            for (const picture of pictures) web.found.set(picture.url, { title: picture.description, url: picture.url, content: picture.description, picture: true });
+            if (results.length === 0 && pictures.length === 0) return text('The search found nothing. Search again with fewer or other words.');
+            if (!wantsPictures) return text(JSON.stringify(results));
+            return text(`${JSON.stringify({ results, pictures })}\n${pictures.length ? PICTURES_HOW : 'No picture that loads was found: say so, and never give a picture address from memory.'}`);
         }
         if (name === 'web_fetch') {
             if (!/^https:\/\//i.test(input)) return text('web_fetch needs a full address that starts with https://');
@@ -5188,6 +5228,10 @@ export const solidPlanFaults = (input, facts) => {
     if (planned && Array.isArray(measured) && measured.length === 3) {
         const names = ['wide (x)', 'deep (y)', 'tall (z)'];
         const off = [0, 1, 2].filter((k) => planned[k] > 0 && (measured[k] < planned[k] * 0.6 || measured[k] > planned[k] * 1.6));
+        // Too tall and too narrow at once is almost always a part standing up that should reach out: name them.
+        const upright = measured[2] > planned[2] * 1.25 && (measured[0] < planned[0] * 0.75 || measured[1] < planned[1] * 0.75)
+            ? (facts?.parts || []).filter((one) => Array.isArray(one.size) && one.size[2] >= 2.5 * Math.max(one.size[0], one.size[1])).map((one) => `${one.name} (${one.size.map((v) => Math.round(v)).join(' × ')} mm)`) : [];
+        if (upright.length) faults.push(`${upright.join(', ')} ${upright.length === 1 ? 'stands' : 'stand'} straight up, which makes the object too tall and too narrow. A part that should reach out sideways or lean is turned before it is placed: .turn(0, 90, 0) lays it along x, .turn(0, 60, 0) leans it 60 degrees.`);
         if (off.length) faults.push(`It is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, but the plan says ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}. Every shape starts standing upright: a part that should lie on its side (a wheel on its rim, an axle across, an arm reaching out) needs .turn(...), such as P.cyl(r, w).turn(90, 0, 0) for a wheel. Compare the views below with the object.`);
     }
     const built = (facts?.parts || []).map((one) => String(one.name).toLowerCase().replace(/[^a-z0-9]/g, ''));
@@ -8172,8 +8216,8 @@ export const scriptHelp = (code, said, skip) => {
 // writes the script again from its plan; at MEND_MOST the figure is not built again in that reply.
 export const MEND_SAME = 5;
 export const MEND_MOST = 8;
-const MEND_BUILDS = { hairline: 'hairline_build', anatomy: 'anatomy_build', cad: 'cad_build', art: 'art_build', visual_explainer: 'visual_explainer_render' };
-const MEND_CHANGES = { hairline: 'hairline_change', anatomy: 'anatomy_change', cad: 'cad_change', art: 'art_change', visual_explainer: 'visual_explainer_change' };
+const MEND_BUILDS = { solid: 'solid_build', hairline: 'hairline_build', anatomy: 'anatomy_build', cad: 'cad_build', art: 'art_build', visual_explainer: 'visual_explainer_render' };
+const MEND_CHANGES = { solid: 'solid_change', hairline: 'hairline_change', anatomy: 'anatomy_change', cad: 'cad_change', art: 'art_change', visual_explainer: 'visual_explainer_change' };
 // The line of a log that says what went wrong: a Python or Node error, else a line a check marked as failing.
 export const errorLine = (log) => {
     const lines = String(log || '').split('\n').map((line) => line.trim()).filter(Boolean);
@@ -8413,7 +8457,7 @@ export const cutInput = (text, name) => {
     }
 };
 const PROGRAM_CALLS = new Set(['run_program', 'change_program']);
-const FIGURE_KINDS = { hairline_build: 'hairline', hairline_change: 'hairline', anatomy_build: 'anatomy', anatomy_change: 'anatomy', cad_build: 'cad', mech_run: 'cad', cad_change: 'cad', art_build: 'art', art_change: 'art', visual_explainer_render: 'visual_explainer', visual_explainer_change: 'visual_explainer' };
+const FIGURE_KINDS = { solid_build: 'solid', solid_change: 'solid', hairline_build: 'hairline', hairline_change: 'hairline', anatomy_build: 'anatomy', anatomy_change: 'anatomy', cad_build: 'cad', mech_run: 'cad', cad_change: 'cad', art_build: 'art', art_change: 'art', visual_explainer_render: 'visual_explainer', visual_explainer_change: 'visual_explainer' };
 const FIGURE_CALLS = new Set(Object.keys(FIGURE_KINDS));
 // The functions that are sent a whole figure, page or script, with what else is kept of it.
 const FIGURE_BUILDS = {
@@ -8610,7 +8654,7 @@ const skillOwners = (chat, withFiles) => {
     return owners;
 };
 // The functions that start a skill's work. Each needs its skill's page read first; changes, reads and lookups do not.
-const FIRST_BUILDS = new Set(['hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
+const FIRST_BUILDS = new Set(['solid_build', 'hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
 // Build turns (study R7, R8): a skill that builds an object or a figure. Visual Explainer's page is left out, as it is a
 // default skill for ordinary explanations.
 const BUILD_FUNCTIONS = new Set([...FIRST_BUILDS].filter((fn) => fn !== 'visual_explainer_render'));
@@ -9208,7 +9252,10 @@ const LIVE_FIGURE = /[$€£¥]\s?\d|\b\d[\d,.]*\s?(?:%|usd|eur|gbp|dollars|euro
 const SEARCH_STEP = /search|web page|fetch|current_data/i;
 // A request that asks for a search, or for what is recent, is offered search on the plain route too.
 const SEARCH_WANTED = /\b(?:search|look (?:it |this |that )?up|google|online|on the web|internet|most recent|recent(?:ly)?|current|this (?:week|month|year)|20[2-3]\d)\b/i;
-export const plainSearch = (request) => LIVE_ASKED.test(String(request ?? '')) || SEARCH_WANTED.test(String(request ?? ''));
+// Everyday questions whose answer changes or needs a source (round 2 of search, 2026-12-10): who won or holds a post,
+// what a thing costs, when something comes out or opens, where to buy it, a picture, video or link of something.
+const FACT_ASKED = /\b(?:who (?:won|wins|is the (?:current|new|ceo|president|prime minister|head|owner)|runs|owns)|how much (?:does|do|is|are|did)|what does .{1,40} cost|(?:cost|price)s? of|release date|when (?:does|did|is|will) .{1,50} (?:come out|release|launch|open|start|end|close)|where (?:can i|to) (?:buy|get|watch|find)|opening hours|(?:picture|photo|image|video|map|link|website|url)s? (?:of|for|to)|show me (?:a |an |some )?(?:picture|photo|image|video)|find me|reviews? of|best .{1,30} (?:to buy|in 20\d\d|right now)|is .{1,40} (?:still )?(?:open|alive|available))\b/i;
+export const plainSearch = (request) => { const text = String(request ?? ''); return LIVE_ASKED.test(text) || SEARCH_WANTED.test(text) || FACT_ASKED.test(text); };
 // Round 4's reviews (2026-12-01) found four faults code can see, each sent back once like a broken limit.
 // Words copied from what the model was told: seven in a row from the system message or a skill page it opened that the
 // person never wrote ("Health or safety at risk", a Week Plan page pasted whole).
@@ -11249,6 +11296,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // What a function wants to remember from one call to the next within this reply.
         const kept = new Map();
         let corrected = false;
+        let linksAsked = false;
         let promised = false;
         let correcting = false;
         let firstTry = null;
@@ -11788,6 +11836,29 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     write({ type: 'note', text: 'Asking it to give only figures it read…' });
                     messages.push({ role: 'assistant', content: said }, { role: 'user', content: `${unreadFigs.join(", ")} ${unreadFigs.length === 1 ? 'is' : 'are'} in nothing you read for this reply. Give only figures a search result, a page or current_data gave you, each with its source named; work out anything new with the calculator; and say plainly what you could not find. Do not mention this note.` });
                     continue;
+                }
+                // Links no search, page or message gave are opened before the reply is final (round 2 of search, 2026-12-10):
+                // dead ones are sent back once, and any still dead after that lose their link, keeping their words.
+                const unheard = calls.length === 0 && !gone && said.trim() && !chat.arena
+                    ? unheardLinks(said, [...web.found.keys(), ...web.tried], [...(chat.messages || []).map((message) => String(message.content ?? '')), ...results.values(), ...web.heard]) : [];
+                const dead = unheard.length ? await deadLinks(unheard) : [];
+                if (dead.length > 0 && !linksAsked) {
+                    linksAsked = true;
+                    correcting = true;
+                    firstTry = said;
+                    reply.content = reply.content.slice(0, reply.content.length - said.length);
+                    reply.steps.push({ tool: REPLY_STEP, input: 'Links that do not open', failed: null });
+                    write({ type: 'replace', text: reply.content });
+                    write({ type: 'tool', tool: REPLY_STEP, input: 'Links that do not open' });
+                    write({ type: 'note', text: 'Asking it to mend links that do not open…' });
+                    messages.push({ role: 'assistant', content: said }, { role: 'user', content: `${dead.join(', ')} ${dead.length === 1 ? 'does' : 'do'} not open. Give only addresses a search or a page gave you${searching ? ' (search for the right one)' : ''}, or name the place without a link. Write the whole answer again. Do not mention this note.` });
+                    continue;
+                }
+                if (dead.length > 0) {
+                    const mended = unlinked(said, dead);
+                    reply.content = reply.content.slice(0, reply.content.length - said.length) + mended;
+                    said = mended;
+                    write({ type: 'replace', text: reply.content });
                 }
                 // A build skill is on and the request asks for something made, but the reply ends with nothing built: it never
                 // tried ("I don't have the tools", r8) or stopped at a failed build. Sent back, up to three times a reply.
