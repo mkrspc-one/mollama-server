@@ -15,12 +15,16 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
 #h{width:100%;height:340px;position:relative;touch-action:none;cursor:grab}
 #h canvas{width:100%;height:100%;display:block}
 #hint{color:var(--text-muted);padding:2px 8px 6px}
+#section{display:none}
+#section.on{display:flex}
+#section input[type=range]{flex:1;min-width:120px;accent-color:var(--primary-color)}
 </style></head>
 <body>
 <div class="bar"><span class="label">View</span>
   <button data-view="iso">3/4</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button>
-  <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button>
+  <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button><button id="sectionOn" aria-pressed="false">Section</button>
 </div>
+<div class="bar" id="section"><span class="label">Cut across</span><button data-axis="0">X</button><button data-axis="1">Y</button><button data-axis="2">Z</button><button id="flip" title="Remove the other side">Flip</button><input id="at" type="range" min="0" max="1000" value="500" aria-label="Where the section plane cuts"></div>
 <div id="h"><canvas id="c" role="img" aria-label="The object, part by part"></canvas></div>
 <div class="bar" id="parts"><span class="label">Parts</span></div>
 <div id="hint">Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
@@ -89,7 +93,8 @@ const raster = (shots) => {
   if (!D || D.length !== DW * DH) D = new Float32Array(DW * DH);
   D.fill(-Infinity);
   for (const S of shots) for (const [ia, ib, ic] of S.part.T) {
-    const A = S.V[ia], B = S.V[ib], C = S.V[ic];
+    const A = S.V[ia], B = S.V[ib], C = S.V[ic], ca = S.C[ia], cb = S.C[ib], cc = S.C[ic];
+    if (section.on && removed(ca) && removed(cb) && removed(cc)) continue;
     const ax = A[0] / 2, ay = A[1] / 2, bx = B[0] / 2, by = B[1] / 2, cx = C[0] / 2, cy = C[1] / 2;
     const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
     if (Math.abs(area) < 1e-9) continue;
@@ -100,10 +105,16 @@ const raster = (shots) => {
       const w0 = ((bx - px) * (cy - py) - (cx - px) * (by - py)) / area, w1 = ((cx - px) * (ay - py) - (ax - px) * (cy - py)) / area, w2 = 1 - w0 - w1;
       if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue;
       const z = w0 * A[2] + w1 * B[2] + w2 * C[2], at = y * DW + x;
+      if (section.on && removed(w0 * ca + w1 * cb + w2 * cc)) continue;
       if (z > D[at]) D[at] = z;
     }
   }
 };
+// A section: a plane across X, Y or Z, fixed in the object, removes everything beyond it; every part the plane passes
+// through shows its cut face filled in its colour and hatched, with its cut outline, as in a section view.
+const section = { on: false, axis: 2, at: 0.5, flip: false };
+const planeAt = () => lo[section.axis] + (hi[section.axis] - lo[section.axis]) * section.at;
+const removed = (c) => section.on && (section.flip ? c < planeAt() : c > planeAt());
 // Whether a screen point at a depth (in screen pixels) is in view: no surface at that point of the depth picture is
 // clearly in front of it. An edge lies on its own faces, so the margin covers the slope of a face seen at a slant.
 const seen = (x, y, z, bias) => {
@@ -112,10 +123,12 @@ const seen = (x, y, z, bias) => {
 };
 function draw() {
   const project = frame();
-  const shots = parts.map((p) => { const off = p.out.map((v) => v * spread); return { part: p, V: p.P.map((v) => project([v[0] + off[0], v[1] + off[1], v[2] + off[2]])) }; });
+  const shots = parts.map((p) => { const off = p.out.map((v) => v * spread); const Wp = p.P.map((v) => [v[0] + off[0], v[1] + off[1], v[2] + off[2]]); return { part: p, Wp, C: Wp.map((v) => v[section.axis]), V: Wp.map(project) }; });
   raster(shots);
+  const caps = section.on ? capFaces(shots, project) : null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
+  if (caps) drawCaps(caps);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   const bias = 4;
   const hiddenColour = css('--hidden'), solid = [], dashed = [];
@@ -132,6 +145,7 @@ function draw() {
       let run = null, state = null;
       for (let k = 0; k <= n; k++) {
         const t = k / n, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, z = A[2] + (B[2] - A[2]) * t;
+        if (section.on && removed(S.C[e.a] + (S.C[e.b] - S.C[e.a]) * t)) { if (run && run.length > 1) (state ? solid : dashed).push({ run, p }); run = null; state = null; continue; }
         const vis = seen(x, y, z, e.sharp ? bias : bias * 3);
         if (vis !== state) { if (run) (state ? solid : dashed).push({ run, p }); run = [[x, y]]; state = vis; } else run.push([x, y]);
       }
@@ -152,6 +166,62 @@ function draw() {
   };
   stroke(dashed, 'hidden');
   stroke(solid, 'seen');
+  if (caps) for (const { p, segs } of caps.parts) {
+    ctx.strokeStyle = css(p.colour); ctx.lineWidth = 1.8; ctx.setLineDash([]);
+    ctx.beginPath();
+    for (const g of segs) if (seen((g[0] + g[3]) / 2, (g[1] + g[4]) / 2, (g[2] + g[5]) / 2, 4)) { ctx.moveTo(g[0], g[1]); ctx.lineTo(g[3], g[4]); }
+    ctx.stroke();
+  }
+}
+// The cut faces: each triangle the plane crosses gives a segment of the part's cut outline. Each part's outline is
+// filled row by row (inside where an odd number of its segments lie to the left), at the plane's depth, into the depth
+// picture so it hides what is behind it, and into a picture of its own drawn under the lines.
+function capFaces(shots, project) {
+  const v = planeAt(), k = section.axis, out = { parts: [], img: new ImageData(Math.max(1, Math.round(W)), Math.max(1, Math.round(H))), depth: new Float32Array(Math.max(1, Math.round(W)) * Math.max(1, Math.round(H))).fill(-Infinity) };
+  const IW = out.img.width, IH = out.img.height;
+  for (const S of shots) {
+    const segs = [];
+    for (const t of S.part.T) {
+      const pts = [];
+      for (let e = 0; e < 3; e++) {
+        const a = t[e], b = t[(e + 1) % 3], ca = S.C[a] - v, cb = S.C[b] - v;
+        if ((ca < 0) !== (cb < 0)) { const f = ca / (ca - cb), A = S.Wp[a], B = S.Wp[b]; pts.push(project([A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f, A[2] + (B[2] - A[2]) * f])); }
+      }
+      if (pts.length === 2) segs.push([...pts[0], ...pts[1]]);
+    }
+    if (!segs.length) continue;
+    const rgb = (css(S.part.colour).match(/[\d.]+/g) || [128, 128, 128]).slice(0, 3).map(Number);
+    for (let y = 0; y < IH; y++) {
+      const py = y + 0.5, xs = [];
+      for (const g of segs) if ((g[1] > py) !== (g[4] > py)) { const f = (py - g[1]) / (g[4] - g[1]); xs.push([g[0] + (g[3] - g[0]) * f, g[2] + (g[5] - g[2]) * f]); }
+      xs.sort((m, n) => m[0] - n[0]);
+      for (let i = 0; i + 1 < xs.length; i += 2) {
+        const [x0, z0] = xs[i], [x1, z1] = xs[i + 1];
+        for (let x = Math.max(0, Math.ceil(x0 - 0.5)); x <= Math.min(IW - 1, Math.floor(x1 - 0.5)); x++) {
+          const z = z0 + (z1 - z0) * ((x + 0.5 - x0) / Math.max(1e-6, x1 - x0)), at = y * IW + x;
+          if (z <= out.depth[at]) continue;
+          out.depth[at] = z;
+          const hatch = (x + y) % 7 === 0, o = at * 4;
+          out.img.data[o] = rgb[0]; out.img.data[o + 1] = rgb[1]; out.img.data[o + 2] = rgb[2]; out.img.data[o + 3] = hatch ? 230 : 70;
+          const dx = Math.floor(x / 2), dy = Math.floor(y / 2);
+          if (dx < DW && dy < DH && z > D[dy * DW + dx]) D[dy * DW + dx] = z;
+        }
+      }
+    }
+    out.parts.push({ p: S.part, segs });
+  }
+  return out;
+}
+// Only the cut face that nothing stands in front of is drawn.
+function drawCaps(caps) {
+  const { img, depth } = caps, IW = img.width;
+  for (let i = 0; i < depth.length; i++) {
+    if (depth[i] === -Infinity) continue;
+    const x = i % IW, y = Math.floor(i / IW), dx = Math.min(DW - 1, Math.floor(x / 2)), dy = Math.min(DH - 1, Math.floor(y / 2));
+    if (depth[i] < D[dy * DW + dx] - 4) img.data[i * 4 + 3] = 0;
+  }
+  const off = new OffscreenCanvas(IW, img.height); off.getContext('2d').putImageData(img, 0, 0);
+  ctx.drawImage(off, 0, 0, W, H);
 }
 // Gliding to set views, a fit, taking apart, each eased over a moment; redrawn only while something moves.
 let moving = false;
@@ -168,6 +238,18 @@ const fit = () => { Object.assign(goal, { zoom: 1, panX: 0, panY: 0 }); glide();
 document.getElementById('fit').onclick = fit;
 const apart = document.getElementById('apart');
 apart.onclick = () => { const on = apart.getAttribute('aria-pressed') !== 'true'; apart.setAttribute('aria-pressed', String(on)); apart.textContent = on ? 'Put together' : 'Take apart'; spreadGoal = on ? 1 : 0; fit(); };
+// The section: on with the Section button; the axis, the side and where along it are set in its bar.
+const sectionBar = document.getElementById('section'), sectionOn = document.getElementById('sectionOn'), slider = document.getElementById('at');
+const markAxis = () => { for (const b of document.querySelectorAll('[data-axis]')) b.setAttribute('aria-pressed', String(Number(b.dataset.axis) === section.axis)); };
+sectionOn.onclick = () => {
+  section.on = !section.on; sectionOn.setAttribute('aria-pressed', String(section.on)); sectionBar.classList.toggle('on', section.on);
+  // At first it cuts across the axis the view looks along, so its cut face looks out of the screen.
+  if (section.on) { const a = view.az * Math.PI / 180, e = view.el * Math.PI / 180, look = [Math.sin(a) * Math.cos(e), -Math.cos(a) * Math.cos(e), Math.sin(e)]; section.axis = [0, 1, 2].reduce((best, k) => (Math.abs(look[k]) > Math.abs(look[best]) ? k : best), 1); section.flip = look[section.axis] < 0; markAxis(); }
+  draw();
+};
+for (const b of document.querySelectorAll('[data-axis]')) b.onclick = () => { section.axis = Number(b.dataset.axis); markAxis(); draw(); };
+document.getElementById('flip').onclick = () => { section.flip = !section.flip; draw(); };
+slider.oninput = () => { section.at = Number(slider.value) / 1000; draw(); };
 // The pointer: left drag moves, right drag or Shift turns, the wheel zooms toward the pointer.
 let drag = null;
 host.addEventListener('contextmenu', (e) => e.preventDefault());

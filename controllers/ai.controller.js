@@ -5179,6 +5179,23 @@ const solidFiles = () => [
 // The plan's joins against what the solids really touch: each plan line names a part and the parts it joins; a part
 // joined to none of them, directly or through one piece between (a pin, a bolt), is placed wrong even if it touches
 // something else (an arm laid on the base instead of standing on the lower arm). Names are matched loosely.
+// The plan against the object built: its overall size side by side (x, y, z, not sorted, so a wheel lying flat that
+// should stand is found), and every part the plan names among the parts built. A missing plan or size is asked for.
+export const solidPlanFaults = (input, facts) => {
+    const faults = [];
+    const plan = String(input?.parts ?? '').trim(), planned = planSize(input?.size), measured = facts?.size;
+    if (!plan || !planned) faults.push('Give the plan with the build: parts (one line a part: name, size in mm, where it sits, what it joins) and size (the whole object, width × depth × height in mm), so it can be checked against what you meant.');
+    if (planned && Array.isArray(measured) && measured.length === 3) {
+        const names = ['wide (x)', 'deep (y)', 'tall (z)'];
+        const off = [0, 1, 2].filter((k) => planned[k] > 0 && (measured[k] < planned[k] * 0.6 || measured[k] > planned[k] * 1.6));
+        if (off.length) faults.push(`It is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, but the plan says ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}. Every shape starts standing upright: a part that should lie on its side (a wheel on its rim, an axle across, an arm reaching out) needs .turn(...), such as P.cyl(r, w).turn(90, 0, 0) for a wheel. Compare the views below with the object.`);
+    }
+    const built = (facts?.parts || []).map((one) => String(one.name).toLowerCase().replace(/[^a-z0-9]/g, ''));
+    const missing = plan.split(/\r?\n/).map((line) => line.replace(/^[\s*\-\d.)]+/, '').split(/[:–]| - /)[0].trim()).filter((name) => name.length >= 3)
+        .filter((name) => { const key = name.toLowerCase().replace(/[^a-z0-9]/g, ''); return key && !built.some((one) => one.includes(key) || key.includes(one)); });
+    if (missing.length) faults.push(`The plan names ${missing.join(', ')}, but no part is called that. Build each as its own part, or take it out of the plan.`);
+    return faults;
+};
 // Words that name a part and also say where or what shape something is ("the cone's base", "the top"): a plan line
 // using them does not say it joins that part.
 const PLAN_COMMON = new Set(['base', 'body', 'side', 'sides', 'front', 'back', 'face', 'edge', 'head', 'ring', 'plate', 'frame', 'shell', 'main', 'center', 'centre', 'bottom', 'cover', 'stand', 'core', 'case']);
@@ -5213,7 +5230,7 @@ const buildSolid = async (given, input, context) => {
     if (!code || code.startsWith(PROGRAM_AWAY)) return nothing('Give the whole script in code, as text, ending with return [P.part(...), ...]; or mend the last one with solid_change.');
     if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
     if (/^\s*(?:from|import)\s+(?:build123d|cadquery)\b/m.test(code)) return nothing('A Solidline script is JavaScript with the P functions, not build123d. Write it with P.box, P.cyl, P.cut, P.place and P.part, as the skill page shows.');
-    keepFigure(userId, chat, { code, name, folder, parts: String(input?.parts ?? '').trim() || null }, 'solid');
+    keepFigure(userId, chat, { code, name, folder, parts: String(input?.parts ?? '').trim() || null, size: String(input?.size ?? '').trim() || null }, 'solid');
     let answer;
     try {
         answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__NAME__', () => JSON.stringify(name)), files: [...solidFiles(), { path: `${name}.js`, buffer: Buffer.from(`${code}\n`) }], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
@@ -5234,7 +5251,7 @@ const buildSolid = async (given, input, context) => {
     const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
     // A join the plan names is sent back once; said again, the object is shown with it as a note, so a model that cannot
     // mend it does not try forever.
-    const joins = planJoinFaults(input?.parts, facts.parts, facts.pairs);
+    const joins = [...planJoinFaults(input?.parts, facts.parts, facts.pairs), ...solidPlanFaults(input, facts)];
     const joinsSaid = kept?.get('solidJoins') || new Set();
     const joinsNew = joins.filter((fault) => !joinsSaid.has(fault));
     joins.forEach((fault) => joinsSaid.add(fault));
@@ -5266,8 +5283,8 @@ const SOLID_BUILD = {
     label: 'Solidline build',
     doing: 'Building the object…',
     ready: () => sandboxReady(),
-    description: 'Builds an object from parts with the Solidline functions (P.box, P.cyl, P.cut, P.place, P.part...) and shows it in the chat.\nGive: name, the parts plan, then the script, ending with return [P.part(name, shape), ...].\nBack: every part\'s size and whether it is a closed solid, and which parts touch, cross or float. Mend it with solid_change.',
-    parameters: { type: 'object', properties: { name: CAD_NAME, parts: PLAN_PARTS, code: { type: 'string', description: 'The whole script: JavaScript using P, ending with return [P.part(...), ...]' }, unfinished: PART_UNFINISHED, save_to: { type: 'string', description: 'The FilesystemOne folder for its files. Left out, a Solidline folder in the user\'s own folder.' } }, required: ['name', 'code'] },
+    description: 'Builds an object from parts with the Solidline functions (P.box, P.cyl, P.cut, P.place, P.part...) and shows it in the chat.\nGive: name, the parts plan and the overall size, then the script, ending with return [P.part(name, shape), ...].\nBack: every part\'s size and whether it is a closed solid, which parts touch, cross or float, and how it looks from three sides. Mend it with solid_change.',
+    parameters: { type: 'object', properties: { name: CAD_NAME, parts: PLAN_PARTS, size: PLAN_SIZE, code: { type: 'string', description: 'The whole script: JavaScript using P, ending with return [P.part(...), ...]' }, unfinished: PART_UNFINISHED, save_to: { type: 'string', description: 'The FilesystemOne folder for its files. Left out, a Solidline folder in the user\'s own folder.' } }, required: ['name', 'code'] },
     run: async (input, context) => (input?.unfinished === true ? keepPart('solid', input.code, { name: cadName(input?.name, 'object'), folder: inHome(String(input?.save_to ?? '').trim() || 'Solidline') }, context, 'solid_change') : buildSolid(input?.code, input, context))
 };
 const SOLID_CHANGE = {
@@ -5284,7 +5301,7 @@ const SOLID_CHANGE = {
         const edited = editHeld(held.code, input);
         if (edited.problem) return { content: `Nothing was changed or built. ${edited.problem}`, failed: 'failed' };
         if (input?.unfinished === true) return keepPart('solid', edited.code, held, context, 'solid_change');
-        return buildSolid(edited.code, { name: held.name, save_to: held.folder, parts: held.parts }, context);
+        return buildSolid(edited.code, { name: held.name, save_to: held.folder, parts: held.parts, size: held.size }, context);
     }
 };
 const CAD_EXPORT = {
@@ -10723,7 +10740,7 @@ const presentMessage = (chat, message, index) => ({
     stats: message.stats?.evalCount ? message.stats : null,
     error: message.errorCode ? new OllamaError(message.errorCode, message.errorDetail).toJSON() : null,
     stopped: message.stopped,
-    steps: (message.steps || []).map((step) => ({ tool: step.tool, input: step.input, failed: step.failed || null, ...(step.sent ? { sent: step.sent } : {}), ...(step.save?.id ? { save: { id: step.save.id, folder: step.save.folder, names: step.save.names, kept: pendingSaves.has(step.save.id), state: step.save.state === 'waiting' && !pendingSaves.has(step.save.id) ? 'gone' : step.save.state } } : {}), ...(step.answer != null ? { answer: step.answer } : {}) })),
+    steps: (message.steps || []).map((step) => ({ tool: step.tool, input: step.input, failed: step.failed || null, ...(step.sent ? { sent: step.sent } : {}), ...(step.save?.id ? { save: { id: step.save.id, folder: step.save.folder, names: step.save.names, kept: pendingSaves.has(step.save.id), until: pendingSaves.has(step.save.id) ? pendingSaves.get(step.save.id).at + SAVES_MS : null, state: step.save.state === 'waiting' && !pendingSaves.has(step.save.id) ? 'gone' : step.save.state } } : {}), ...(step.answer != null ? { answer: step.answer } : {}) })),
     unverified: message.unverified || [],
     attachments: message.attachmentIds.map((id) => chat.attachments.id(id)).filter(Boolean).map(presentAttachment),
     createdAt: message.createdAt

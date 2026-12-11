@@ -45,6 +45,11 @@ Millimetres. Z is up, +X right, -Y front, +Y back. Every shape stands on z = 0, 
 | `P.row(s, n, [dx, dy, dz])` `P.grid(s, nx, ny, dx, dy)` `P.ring(s, n, radius)` | copies in a row, a grid, a circle |
 | `P.part('name', shape)` | one finished part |
 
+**Every shape starts standing upright** on z = 0. Turn whatever should lie or lean: a wheel stands on its rim with
+`P.cyl(r, width).turn(90, 0, 0)` (its axle then runs front to back) or `.turn(0, 90, 0)` (left to right); an axle or pin
+across is turned the same way; an arm that reaches out and up is a box turned about y, `P.box(len, w, w).turn(0, -30, 0)`.
+Give the whole object's size in solid_build's size and compare the three views that come back with the object.
+
 Anchors: `center top bottom left right front back`, and joined ones such as `top-front`, `bottom-left` or `right-bottom`.
 `P.place(leg, 'top', seat, 'bottom')` hangs a leg under a seat; `P.place(lid, 'bottom', box, 'top')` sets a lid on a box.
 A hole goes through: make the cutter taller than the part and start it below it, `P.cyl(4, h + 10).move(x, y, -5)`.
