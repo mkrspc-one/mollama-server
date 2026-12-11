@@ -5779,8 +5779,13 @@ const NOT_FORM = /\b(?:1[5-9]\d\d|20\d\d)\b|\b(?:century|centuries|invented|pate
 // (machine)", not "Ceiling fan"), else the search's first.
 export const objectArticle = (asked, titles) => {
     const words = new Set((String(asked).toLowerCase().match(/[a-z]+/g) || []).map((one) => one.replace(/(es|s)$/, '')));
-    const fits = (title) => (String(title).replace(/\(.*?\)/g, '').toLowerCase().match(/[a-z]+/g) || []).every((one) => words.has(one.replace(/(es|s)$/, '')));
-    return titles.find(fits) || titles[0] || null;
+    // The article must name the object itself: its last word ("stand" in "laptop stand"), so "Laptop" is not taken
+    // for a laptop stand. With no such article there is none, and only photographs are looked for.
+    // The kind of thing is a name's last word, or the last before "of", "with" or "for" ("a pair of pliers" is a pair).
+    const head = ((String(asked).toLowerCase().replace(/^(?:an?\s+)?(?:pair|set|kit|piece|couple)\s+of\s+/, '').split(/\b(?:of|with|for|on|in)\b/)[0].match(/[a-z]+/g) || []).at(-1) || [...words].at(-1) || '').replace(/(es|s)$/, '');
+    const titleWords = (title) => (String(title).replace(/\(.*?\)/g, '').toLowerCase().match(/[a-z]+/g) || []).map((one) => one.replace(/(es|s)$/, ''));
+    const fits = (title) => titleWords(title).every((one) => words.has(one)) && titleWords(title).includes(head);
+    return [...titles].filter(fits).sort((x, y) => titleWords(y).length - titleWords(x).length)[0] || titles.find((title) => titleWords(title).includes(head) && titleWords(title).some((one) => words.has(one) && one !== head)) || (words.size === 1 ? titles[0] : null) || null;
 };
 export const objectText = (extract, most = 4000) => {
     const pieces = String(extract || '').split(/^(={2,})\s*(.+?)\s*\1\s*$/m);
@@ -6135,19 +6140,41 @@ const photoOutline = async (picture) => {
         return null;
     }
 };
+// What the web says of a real product: a search for the object with its parts, construction and sizes, and the
+// sentences on its form from the top pages, with where they came from. Encyclopedias have no article on most
+// ordinary products; shops, guides and spec sheets describe their parts and sizes.
+const OBJECT_ON_WEB = 2;
+const objectOnWeb = async (words, description) => {
+    if (!process.env.TAVILY_API_KEY) return '';
+    const results = await searchWeb(`${words}${description ? ` ${description}` : ''} parts construction dimensions how it works`).catch(() => []);
+    if (!results.length) return '';
+    const read = [];
+    for (const one of results.slice(0, 4)) {
+        if (read.length >= OBJECT_ON_WEB) break;
+        try { const page = await readPage(one.url); const text = objectText(page.content, 1500); if (text && !page.unreadable) read.push(`From ${one.title || one.url} (${one.url}):\n${text}`); } catch { /* a page that cannot be read is passed over */ }
+    }
+    const snippets = results.slice(0, 5).map((one) => `- ${clip(one.title, 120)} (${one.url}): ${clip(String(one.content || '').replace(/\s+/g, ' '), 300)}`);
+    return [`What the web says of ${words}, read just now (cite these addresses if you rely on them):`, ...read, read.length < results.length ? `Other results:\n${snippets.join('\n')}` : ''].filter(Boolean).join('\n\n');
+};
 const LOOK_UP_OBJECT = {
     name: 'look_up_object',
     label: 'Object lookup',
     doing: 'Looking the object up…',
-    description: 'Call this first for any real object you will build or draw.\nGive: the object asked for.\nBack: its encyclopedia article (its parts, how it works, its usual size) and, for a model that can see, a photograph. Then write the parts plan from it and build.',
-    parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object asked for, in a few words' } }, required: ['name'] },
+    description: 'Call this first for any real object you will build or draw.\nGive: the object asked for, and what it is for or how it should work.\nBack: what the web and the encyclopedia say of its parts, how it works and its usual size, and photographs of it for a model that can see. Then write the parts plan from it and build.',
+    parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object asked for, as the request names it (such as "folding laptop stand")' }, description: { type: 'string', description: 'What it is for or how it should work, in a sentence, so the search finds the right kind' } }, required: ['name'] },
     run: async (input) => {
         const words = medicalTerm(input?.name, 120);
         if (!words) return { content: 'Nothing was looked up: no name was given. You do not need it: go on and build what the request describes.', failed: 'failed' };
         try {
             const hits = (await medicalJson(`${WIKI}?action=query&list=search&srsearch=${encodeURIComponent(words)}&srlimit=5&srnamespace=0&format=json&formatversion=2`)).query?.search || [];
             const found = { title: objectArticle(words, hits.map((one) => one.title)) };
-            if (!found?.title) return { content: `Nothing was found on "${words}". Try the object's usual name, and plan its parts from what you know of the real thing. ${PLAN_NEXT}` };
+            if (!found?.title) {
+                // No article on the object itself: photographs of it, if any, and the plan from the real thing.
+                const shots = await commonsPictures(words).catch(() => []);
+                const images = (await Promise.all(shots.map((one) => remoteImage(one.thumb).catch(() => null)))).map((image, at) => (image ? { image, ...shots[at] } : null)).filter(Boolean);
+                const onWeb = await objectOnWeb(words, medicalTerm(input?.description, 200));
+                return { content: [onWeb, `Wikipedia has no article on "${words}" itself${hits.length ? ` (the nearest, ${hits.slice(0, 3).map((one) => `"${one.title}"`).join(', ')}, are other things, so they were not used)` : ''}. Plan its parts from what a real ${words} has and how it works.`, images.length ? `Photographs of it from Wikimedia Commons are attached: ${images.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Look at its parts and proportions.` : 'No photograph of it was found.', PLAN_NEXT].join('\n\n'), ...(images.length ? { images: images.map((one) => one.image) } : {}) };
+            }
             const page = (await medicalJson(`${WIKI}?action=query&prop=extracts|pageimages&explaintext=1&exsectionformat=wiki&piprop=thumbnail&pithumbsize=512&redirects=1&format=json&formatversion=2&titles=${encodeURIComponent(found.title)}`)).query?.pages?.[0] || {};
             const picture = page.thumbnail?.source ? await remoteImage(page.thumbnail.source) : null;
             const title = page.title || found.title;
@@ -6163,8 +6190,9 @@ const LOOK_UP_OBJECT = {
             const traced = outline ? `The photograph's outline, roughly (# is the object, ${outline.ratio} times as tall as it is wide; the photograph may show it at an angle):
 ${outline.grid}` : '';
             const credits = extra.length ? `More photographs from Wikimedia Commons are attached: ${extra.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Name a photograph's author and licence if you show it.` : '';
+            const onWeb = await objectOnWeb(words, medicalTerm(input?.description, 200));
             return {
-                content: [`${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, traced, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
+                content: [onWeb, `${title} (Wikipedia, https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}):`, traced, objectText(page.extract) || 'The article has no text.', references, named.length > 0 && `Parts the article names: ${named.join(', ')}. Check them against the ${picture ? 'photograph' : 'real object'}; keep the ones this object has and add any it leaves out.`, picture ? 'A photograph of it is attached: look at its parts and their proportions.' : 'No photograph of it was found.', credits, PLAN_NEXT].filter(Boolean).join('\n\n'),
                 ...(picture || extra.length ? { images: [picture, ...extra.map((one) => one.image)].filter(Boolean) } : {})
             };
         } catch (error) {

@@ -368,14 +368,15 @@ export const pageOf = (obj, play, name) => {
 // Yield (or working) strength in MPa and stiffness E in MPa. Printed plastics are weaker across their layers: their
 // strength here is already about two thirds of the moulded figure.
 export const STRENGTH = {
-  pla: [35, 3500], petg: [33, 2100], abs: [27, 2200], asa: [30, 2100], tpu: [6, 30], nylon: [40, 1800], pa12: [32, 1700], resin: [40, 2500], pom: [60, 2900], acrylic: [60, 3200],
+  pla: [35, 2300], petg: [33, 2100], abs: [27, 2200], asa: [30, 2100], tpu: [6, 30], nylon: [40, 1800], pa12: [32, 1700], resin: [40, 2500], pom: [60, 2900], acrylic: [60, 3200],
   plastic: [35, 2400], polycarbonate: [60, 2400], pvc: [45, 3000], aluminum: [200, 69000], aluminium: [200, 69000], aluminum_6061: [275, 69000], steel: [250, 200000],
-  stainless: [215, 193000], stainless_304: [215, 193000], brass: [200, 100000], copper: [70, 117000], iron: [200, 170000], cast_iron: [150, 100000], titanium: [880, 114000],
+  stainless: [215, 193000], stainless_304: [215, 193000], brass: [200, 100000], copper: [70, 117000], iron: [200, 100000], cast_iron: [150, 100000], titanium: [880, 114000],
   zinc: [150, 100000], plywood: [30, 8000], mdf: [15, 3000], wood: [40, 10000], oak: [50, 12000], pine: [35, 9000], beech: [50, 14000], walnut: [45, 11000],
-  carbon_fiber: [600, 70000], rubber: [15, 10], silicone: [6, 5], glass: [30, 70000], ceramic: [100, 300000], felt: [1, 1], cork: [1, 20], leather: [10, 100]
+  carbon_fiber: [600, 70000], rubber: [15, 10], silicone: [6, 5], glass: [30, 70000], ceramic: [100, 70000], felt: [1, 1], cork: [1, 20], leather: [10, 100]
 };
+export const BRITTLE = new Set(['glass', 'ceramic', 'acrylic', 'cast_iron', 'resin']);
 export const PRINTED = new Set(['pla', 'petg', 'abs', 'asa', 'tpu', 'nylon', 'pa12', 'resin']);
-const FLUIDS = { water: [1000, 0.001], air: [1.2, 1.8e-5], oil: [870, 0.03], petrol: [740, 0.0006], milk: [1030, 0.002], blood: [1060, 0.0035] };
+const FLUIDS = { water: [1000, 0.001], air: [1.2, 1.8e-5], oil: [870, 0.03], olive_oil: [911, 0.056], cooking_oil: [911, 0.056], petrol: [740, 0.0006], milk: [1030, 0.002], blood: [1060, 0.0035] };
 const G = 9.81;
 
 // A quantity as given ("20 kg", "5 bar", "3 N·m", "12 L/min", or a plain number in the unit of its kind) in the
@@ -443,8 +444,8 @@ export const strengthOf = (load, part) => {
     if (rd && rd.along === ax) { const t = tubeOf(rd.d, A); I = Math.PI * (t.ro ** 4 - t.ri ** 4) / 4; dim = rd.d; label = `${name}'s diameter`; }
     else { const w = Math.max(...[0, 1, 2].filter((x) => x !== ax).map((x) => s[x])), t = Math.min(A / w, Math.min(...[0, 1, 2].filter((x) => x !== ax).map((x) => s[x]))); I = w * t ** 3 / 12; dim = t; label = `${name}'s thinner side`; }
     const K = { fixed: 0.5, both: 1, pinned: 1, free: 2, one: 2 }[String(load.ends || load.held || 'free').toLowerCase().split(/\s+/)[0]] ?? 2;
-    const crit = Math.PI ** 2 * E * I / (K * L) ** 2, crush = result(`${name} carries ${fmt(force)} N down its ${fmt(L)} mm length: ${fmt(sigma)} MPa against ${fmt(yieldS)} MPa`, sigma, yieldS, (sf) => `give it about ${fmt(A * 2 / sf)} mm² of section`);
-    const sfB = crit / force, buckle = `; it buckles at ${fmt(crit)} N (Euler, ${K === 2 ? 'free at the top' : K === 1 ? 'pinned at both ends' : 'fixed at both ends'}), factor ${fmt(sfB)}${sfB < 2 ? `: make ${label} about ${fmt(dim * Math.pow(2 / sfB, 0.25))} mm (now ${fmt(dim)})` : ''}`;
+    const euler = Math.PI ** 2 * E * I / (K * L) ** 2, johnson = euler / A > yieldS / 2, crit = johnson ? A * yieldS * (1 - yieldS / (4 * (euler / A))) : euler, crush = result(`${name} carries ${fmt(force)} N down its ${fmt(L)} mm length: ${fmt(sigma)} MPa against ${fmt(yieldS)} MPa`, sigma, yieldS, (sf) => `give it about ${fmt(A * 2 / sf)} mm² of section`);
+    const sfB = crit / force, buckle = `; it buckles at ${fmt(crit)} N (${johnson ? 'Johnson, a short column' : 'Euler'}, ${K === 2 ? 'free at the top' : K === 1 ? 'pinned at both ends' : 'fixed at both ends'}), factor ${fmt(sfB)}${sfB < 2 ? `: make ${label} about ${fmt(dim * Math.pow(2 / sfB, 0.25))} mm (now ${fmt(dim)})` : ''}`;
     return { kind, sf: Math.min(crush.sf, sfB), text: crush.text.replace(/\.$/, buckle + '.') };
   }
   if (kind === 'shear') {
@@ -477,7 +478,7 @@ export const strengthOf = (load, part) => {
     const L = given('length') ? Number(load.length) : s[rd.along], Q = flow / 60000 * 1e9, A = Math.PI * D * D / 4, v = Q / A / 1000, Re = rho * v * (D / 1000) / mu;
     const eps = /steel|iron|zinc/.test(String(part.material)) ? 0.045 : 0.0015, f = Re < 2300 ? 64 / Re : Math.pow(-1.8 * Math.log10(Math.pow(eps / D / 3.7, 1.11) + 6.9 / Re), -2);
     const dp = f * (L / D) * rho * v * v / 2, fast = (load.fluid || 'water') === 'air' ? 15 : 2, Dfor = Math.sqrt(4 * (Q / 1e9) / (Math.PI * fast * 0.75)) * 1000;
-    return { kind, sf: null, text: `${name} carries ${fmt(flow)} L/min of ${load.fluid || 'water'} through a Ø${fmt(D)} mm bore: ${fmt(v)} m/s, Reynolds ${fmt(Re)} (${Re < 2300 ? 'laminar' : Re < 4000 ? 'between laminar and turbulent' : 'turbulent'}), losing ${fmt(dp / 1000)} kPa over its ${fmt(L)} mm${v > fast ? `. ${fmt(v)} m/s is fast for ${load.fluid || 'water'} (noise, wear and loss grow with speed squared): a bore of about ${fmt(Dfor)} mm brings it to ${fmt(fast * 0.75)} m/s` : ''}.`, slow: v > fast };
+    return { kind, sf: null, text: `${name} carries ${fmt(flow)} L/min of ${load.fluid || 'water'} through a Ø${fmt(D)} mm bore: ${fmt(v)} m/s, Reynolds ${fmt(Re)} (${Re < 2300 ? 'laminar' : Re < 4000 ? 'between laminar and turbulent' : 'turbulent'}), losing ${Re >= 2300 && Re < 4000 ? `between ${fmt(64 / Re * (L / D) * rho * v * v / 2 / 1000)} and ${fmt(dp / 1000)} kPa (the friction between laminar and turbulent flow cannot be known closely)` : `${fmt(dp / 1000)} kPa`} over its ${fmt(L)} mm${v > fast ? `. ${fmt(v)} m/s is fast for ${load.fluid || 'water'} (noise, wear and loss grow with speed squared): a bore of about ${fmt(Dfor)} mm brings it to ${fmt(fast * 0.75)} m/s` : ''}.`, slow: v > fast };
   }
   return { kind, sf: null, text: `${name}: "${load.kind}" is not a check Solidline makes; use bend, compress, pull, shear, torque, pressure or flow.` };
 };
@@ -491,7 +492,16 @@ export const stabilityOf = (facts) => {
   const ground = standing.length ? standing : parts, low = Math.min(...ground.map((p) => p.min[2])), feet = ground.filter((p) => p.min[2] <= low + 2);
   const m = parts.reduce((t, p) => t + p.mass, 0), com = [0, 1, 2].map((k) => parts.reduce((t, p) => t + p.mass * (p.min[k] + p.size[k] / 2), 0) / m);
   const lo = [0, 1].map((k) => Math.min(...feet.map((p) => p.min[k]))), hi = [0, 1].map((k) => Math.max(...feet.map((p) => p.min[k] + p.size[k])));
-  const margin = Math.min(com[0] - lo[0], hi[0] - com[0], com[1] - lo[1], hi[1] - com[1]), height = com[2] - low;
+  // The footprint is the outline round the feet (a tripod's is a triangle, not its bounding box): the distance from the
+  // centre of mass to its nearest edge, negative when outside.
+  const pts = feet.flatMap((f) => [[f.min[0], f.min[1]], [f.min[0] + f.size[0], f.min[1]], [f.min[0], f.min[1] + f.size[1]], [f.min[0] + f.size[0], f.min[1] + f.size[1]]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const q of pts) { while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), q) <= 0) lower.pop(); lower.push(q); }
+  for (const q of [...pts].reverse()) { while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), q) <= 0) upper.pop(); upper.push(q); }
+  const hull = [...lower.slice(0, -1), ...upper.slice(0, -1)];
+  const margin = hull.length < 3 ? Math.min(com[0] - lo[0], hi[0] - com[0], com[1] - lo[1], hi[1] - com[1]) : Math.min(...hull.map((a, i) => { const b = hull[(i + 1) % hull.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return cross(a, b, [com[0], com[1]]) / len; }));
+  const height = com[2] - low;
   if (margin <= 0) return { tips: true, text: `It falls over: its centre of mass, at [${com.map((v) => fmt(v)).join(', ')}], is outside the footprint of the parts it stands on (${fmt(hi[0] - lo[0])} × ${fmt(hi[1] - lo[1])} mm). Widen or weight the base, or move the heavy parts over it.` };
   const angle = Math.atan2(margin, height) * 180 / Math.PI;
   return { tips: false, angle, text: `It stands: centre of mass ${fmt(height)} mm up, ${fmt(margin)} mm inside the edge of its footprint, so it tips only past ${fmt(angle)}°${angle < 10 ? ' (easily knocked over: widen or weight the base)' : ''}.` };
@@ -506,8 +516,10 @@ export const physicsOf = (plan, facts) => {
     if (!part) { faults.push(`The plan's load is on ${load.part}, but there is no part ${load.part}.`); continue; }
     const r = strengthOf(load, part);
     lines.push(`Strength: ${r.text}`);
+    // Brittle materials break without warning, so they are held to a factor of 3, not 2.
+    const least = BRITTLE.has(String(part.material || '').toLowerCase()) ? 3 : 2;
     if (r.sf !== null && r.sf < 1) breaks.push(`Breaks: ${r.text}`);
-    else if (r.sf !== null && r.sf < 2) faults.push(`Too weak: ${r.text}`);
+    else if (r.sf !== null && r.sf < least) faults.push(`Too weak${least === 3 ? ' for a brittle material (it needs a factor of 3)' : ''}: ${r.text}`);
   }
   const stand = plan && (loads.length || plan.works) ? stabilityOf(facts) : null;
   if (stand) { lines.push(stand.text); if (stand.tips) faults.push(stand.text); }

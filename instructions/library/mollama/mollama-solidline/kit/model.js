@@ -824,7 +824,13 @@ function PartKit(S, opt) {
   const joint = (kind, name, parent, child, o = {}) => {
     const fn = kind === 'fix' ? 'fix' : kind;
     if (typeof name !== 'string' || !name) fail(`${fn}: give the joint a name first, such as P.${fn}('elbow', 'upper arm', 'forearm', { at: [0, 0, 100] })`);
-    if (motion.joints.some((j) => j.name === name)) fail(`${fn}: there is already a joint called "${name}"`);
+    // The same fixing given twice is one fixing; any other joint given an existing name is numbered, and said.
+    if (motion.joints.some((j) => j.name === name)) {
+      const same = motion.joints.find((j) => j.name === name);
+      if (kind === 'fix' && same.kind === 'fix' && same.child === named(child, 'the child', fn)) return name;
+      let n = 2; while (motion.joints.some((j) => j.name === `${name} ${n}`)) n += 1;
+      motion.assumed.push(`a second joint called "${name}" is named "${name} ${n}"`); name = `${name} ${n}`;
+    }
     const axis = typeof o.axis === 'string' && AXIS_WORDS[o.axis.trim().toLowerCase()] ? AXIS_WORDS[o.axis.trim().toLowerCase()] : vec(o.axis, 'axis', fn, [0, 0, 1]);
     if (!Math.hypot(...axis)) fail(`${fn}: axis cannot be [0, 0, 0]`);
     const limits = o.limits === undefined || o.limits === null ? null : Array.isArray(o.limits) && o.limits.length === 2 ? [num(o.limits[0], 'limits[0]', fn), num(o.limits[1], 'limits[1]', fn)] : fail(`${fn}: limits are [lowest, highest]`);
@@ -1390,6 +1396,8 @@ function PartKit(S, opt) {
     const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {}, assumed = [], placedBy = new Map(), betweenOf = new Map();
     const at = (k) => `step ${k + 1}`;
     const names = (v) => (v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]).flatMap((x) => (typeof x === 'string' && !parts.has(x.trim()) ? x.split(/\s*(?:,|;|&|\band\b)\s*/) : [x])).map((x) => String(x).trim()).filter(Boolean));
+    // A make placed at a list of points (four screw holes) is one part at each point, numbered.
+    { const out = []; let spread = false; for (const st of spec.steps) { if (st && st.make !== undefined && Array.isArray(st.at) && st.at.length > 1 && st.at.every((p) => Array.isArray(p) && (p.length === 2 || p.length === 3))) { spread = true; st.at.forEach((p, i) => { const copy = { ...st, make: `${st.make} ${i + 1}` }; if (st.on !== undefined) { delete copy.at; copy.on = { ...(typeof st.on === 'string' ? { part: st.on } : st.on), offset: [p[0], p[1], p[2] ?? 0] }; } else copy.at = p.length === 2 ? [p[0], p[1], 0] : p; out.push(copy); }); } else out.push(st); } if (spread) { assumed.push('a part placed at a list of points is made once at each point, numbered'); spec = { ...spec, steps: out }; } }
     { const ordered = neededOrder(spec.steps); if (ordered.some((st, i) => st !== spec.steps[i])) { assumed.push('steps put in the order their parts need (a part made on, between or through another comes after it)'); spec = { ...spec, steps: ordered }; } }
     spec.steps.forEach((given, k) => {
       const said = [], read = stepOf(given, said);
