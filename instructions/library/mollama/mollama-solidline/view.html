@@ -5,7 +5,7 @@
 :root{--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
 /* Each part's colour comes from the app theme (the frame hands its colours in), mixed toward the text colour so it
    reads on the theme's own background. */
-:root{--part-1:var(--text-color);--part-2:color-mix(in srgb,var(--primary-color) 70%,var(--text-color));--part-3:color-mix(in srgb,var(--success-color) 70%,var(--text-color));--part-4:color-mix(in srgb,var(--warning-color) 70%,var(--text-color));--part-5:color-mix(in srgb,var(--error-color) 70%,var(--text-color));--part-6:color-mix(in srgb,var(--primary-color) 40%,var(--text-color));--hidden:color-mix(in srgb,var(--text-color) 45%,var(--background-color))}
+:root{--part-muted:color-mix(in srgb,var(--text-color) 50%,var(--background-color));--part-control:color-mix(in srgb,var(--primary-color) 55%,var(--text-color));--part-1:var(--text-color);--part-2:color-mix(in srgb,var(--primary-color) 70%,var(--text-color));--part-3:color-mix(in srgb,var(--success-color) 70%,var(--text-color));--part-4:color-mix(in srgb,var(--warning-color) 70%,var(--text-color));--part-5:color-mix(in srgb,var(--error-color) 70%,var(--text-color));--part-6:color-mix(in srgb,var(--primary-color) 40%,var(--text-color));--hidden:color-mix(in srgb,var(--text-color) 45%,var(--background-color))}
 html,body{margin:0;background:var(--background-color);color:var(--text-color);font:12px system-ui,sans-serif}
 .bar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:6px 8px}
 .bar .label{color:var(--text-muted);margin-right:2px}
@@ -23,17 +23,26 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
 #motion label{display:flex;align-items:center;gap:4px;color:var(--text-muted)}
 #motion input[type=range]{width:110px;accent-color:var(--primary-color)}
 #motion output{color:var(--text-color);min-width:44px;font-variant-numeric:tabular-nums}
+#frame{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;padding:8px 8px 0}
+#frame strong{font-size:13px}
+#frame .facts,#frame .hint{color:var(--text-muted)}
+#frame .live{color:var(--primary-color);font-variant-numeric:tabular-nums}
+#build{display:none}
+#build.on{display:flex}
+#build input[type=range]{flex:1;min-width:120px;accent-color:var(--primary-color)}
 </style></head>
 <body>
+<div id="frame"><strong id="title">Solidline</strong><span class="facts" id="facts"></span><span class="live" id="live"></span></div>
 <div class="bar"><span class="label">View</span>
   <button data-view="iso">3/4</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button>
-  <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button><button id="sectionOn" aria-pressed="false">Section</button>
+  <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button><button id="sectionOn" aria-pressed="false">Section</button><button id="open" aria-pressed="false" hidden>Open</button>
 </div>
 <div class="bar" id="section"><span class="label">Cut across</span><button data-axis="0">X</button><button data-axis="1">Y</button><button data-axis="2">Z</button><button id="flip" title="Remove the other side">Flip</button><input id="at" type="range" min="0" max="1000" value="500" aria-label="Where the section plane cuts"></div>
+<div class="bar" id="build"><span class="label">Assembly</span><input id="steps" type="range" min="0" max="1" step="0.01" value="1" aria-label="How far it is put together"><output id="stepsOut"></output></div>
 <div class="bar" id="motion"><span class="label">Motion</span><button id="play" aria-pressed="false">Play</button><span id="studies"></span><span id="joints"></span></div>
 <div id="h"><canvas id="c" role="img" aria-label="The object, part by part"></canvas></div>
 <div class="bar" id="parts"><span class="label">Parts</span></div>
-<div id="hint">Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
+<div id="hint">Drag to move it · Take apart, Assembly and Open show how it goes together · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
 <script>
 // A Solidline object drawn as a technical line drawing. For every view a picture of the object is made at the screen's
 // own resolution: at each point, which part is nearest, how far it is and which way its surface faces. The lines in view
@@ -51,13 +60,14 @@ const css = (name) => { probe.style.color = `var(${name})`; return getComputedSt
 // Parts from the OBJ text: points and triangles, renumbered per group.
 let base = 0;
 const parts = OBJ.split(/^o /m).slice(1).map((chunk, index) => {
-  const lines = chunk.split('\n'), name = lines[0].trim(), P = [], T = [];
+  const lines = chunk.split('\n'), name = lines[0].trim(), P = [], T = [], L = [];
   for (const l of lines) {
     if (l.startsWith('v ')) P.push(l.slice(2).trim().split(/\s+/).map(Number));
+    else if (l.startsWith('l ')) L.push(l.slice(2).trim().split(/\s+/).map((n) => parseInt(n, 10) - 1 - base));
     else if (l.startsWith('f ')) { const f = l.slice(2).trim().split(/\s+/).map((n) => parseInt(n, 10) - 1 - base); for (let k = 1; k + 1 < f.length; k++) T.push([f[0], f[k], f[k + 1]]); }
   }
   base += P.length;
-  return { name, index, P, T };
+  return { name, index, P, T, L };
 });
 // Each triangle's normal, and each part's edges: sharp ones always, smooth ones only when they are the outline.
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -68,7 +78,8 @@ for (const p of parts) {
   const map = new Map();
   p.T.forEach((t, ti) => { for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], key = a < b ? a + ',' + b : b + ',' + a; (map.get(key) || map.set(key, { a: Math.min(a, b), b: Math.max(a, b), f: [] }).get(key)).f.push(ti); } });
   p.E = [...map.values()].map((e) => ({ ...e, sharp: e.f.length !== 2 || dot(p.N[e.f[0]], p.N[e.f[1]]) < Math.cos(Math.PI / 7) }));
-  p.min = [0, 1, 2].map((k) => Math.min(...p.P.map((v) => v[k]))); p.max = [0, 1, 2].map((k) => Math.max(...p.P.map((v) => v[k])));
+  const used = new Set(p.T.flat()); const body = p.P.filter((_, i) => used.has(i)); p.body = body.length ? body : p.P;
+  p.min = [0, 1, 2].map((k) => Math.min(...p.body.map((v) => v[k]))); p.max = [0, 1, 2].map((k) => Math.max(...p.body.map((v) => v[k])));
   for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.min[k]); hi[k] = Math.max(hi[k], p.max[k]); }
 }
 // Motion: each part's place is worked out from the joint values, parent before child, from where it stands at home.
@@ -106,12 +117,28 @@ const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = Math.max(...[0, 1,
 // Taking apart moves every part on its own: along the object's longest direction, in their order along it, so even a
 // stack of parts all comes apart, and a little outward from the middle, so parts side by side part too.
 const axis = [0, 1, 2].reduce((best, k) => (hi[k] - lo[k] > hi[best] - lo[best] ? k : best), 0);
-parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2); p.colour = `--part-${(p.index % 6) + 1}`; });
+const ROLE_COLOUR = { base: '--part-muted', structure: '--part-muted', housing: '--part-muted', fasteners: '--part-muted', mechanism: '--text-color', controls: '--part-control', subject: '--primary-color' };
+parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2); const role = play?.roles?.[p.name]; p.colour = role && ROLE_COLOUR[role] ? ROLE_COLOUR[role] : `--part-${(p.index % 6) + 1}`; });
 [...parts].sort((a, b) => a.centre[axis] - b.centre[axis] || a.index - b.index).forEach((p, rank, all) => {
   const d = sub(p.centre, mid); d[axis] = 0; const l = Math.hypot(...d);
   const along = (rank - (all.length - 1) / 2) * (span * 0.9 / Math.max(1, all.length));
   p.out = [0, 1, 2].map((k) => (k === axis ? along : 0) + (l > 1e-6 ? (d[k] / l) * span * 0.25 : 0));
 });
+// With an assembly order, each part comes off along the way it really leaves, the last put on first, one after another.
+const order = (play?.order || []).filter((n) => parts.some((p) => p.name === n));
+const ranked = order.length ? [...parts].sort((a, b) => (order.indexOf(a.name) + 1 || 999) - (order.indexOf(b.name) + 1 || 999)) : null;
+if (ranked) ranked.forEach((p, k) => { p.rank = k; const dir = play.leave?.[p.name]; if (dir) { const l = Math.hypot(...dir) || 1; p.out = dir.map((v) => (v / l) * span * 0.45); } });
+const STAGGER = 0.35;
+let built = null;
+const apartOf = (p) => {
+  if (built !== null && p.rank !== undefined) return Math.max(0, Math.min(1, p.rank + 1 - built));
+  if (!ranked || p.rank === undefined) return spread;
+  const n = ranked.length, back = n - 1 - p.rank;
+  return Math.max(0, Math.min(1, spread * (1 + STAGGER * (n - 1)) - STAGGER * back));
+};
+// Open: the housings fade to dashed outlines, so what is inside shows.
+const shells = new Set((play?.shells || []).filter((n) => parts.some((p) => p.name === n)));
+let opened = false;
 // The camera: turned by az (about the vertical) and el (looking down), scaled and moved on screen. Z is up.
 const view = { az: 30, el: 28, zoom: 1, panX: 0, panY: 0 }, goal = { ...view };
 let spread = 0, spreadGoal = 0, picked = null, W = 1, H = 1, dpr = 1, scaleBase = 1;
@@ -134,7 +161,7 @@ const raster = (shots) => {
   DW = Math.max(1, Math.round(W * dpr)); DH = Math.max(1, Math.round(H * dpr));
   if (!D || D.length !== DW * DH) { D = new Float32Array(DW * DH); I = new Int16Array(DW * DH); NX = new Float32Array(DW * DH); NY = new Float32Array(DW * DH); NZ = new Float32Array(DW * DH); }
   D.fill(-Infinity); I.fill(-1);
-  for (const S of shots) for (const [ia, ib, ic] of S.part.T) {
+  for (const S of shots) for (const [ia, ib, ic] of (opened && shells.has(S.part.name) ? [] : S.part.T)) {
     const A = S.V[ia], B = S.V[ib], C = S.V[ic], ca = S.C[ia], cb = S.C[ib], cc = S.C[ic];
     if (section.on && removed(ca) && removed(cb) && removed(cc)) continue;
     const ax = A[0] * dpr, ay = A[1] * dpr, bx = B[0] * dpr, by = B[1] * dpr, cx = C[0] * dpr, cy = C[1] * dpr;
@@ -195,7 +222,7 @@ const seen = (x, y, z, bias) => {
 };
 function draw() {
   const project = frame();
-  const shots = parts.map((p) => { const off = p.out.map((v) => v * spread); const Wp = p.P.map((v) => { const w = p.M === ID ? v : onPoint(p.M, v); return [w[0] + off[0], w[1] + off[1], w[2] + off[2]]; }); return { part: p, Wp, C: Wp.map((v) => v[section.axis]), V: Wp.map(project) }; });
+  const shots = parts.map((p) => { const off = p.out.map((v) => v * apartOf(p)); const Wp = p.P.map((v) => { const w = p.M === ID ? v : onPoint(p.M, v); return [w[0] + off[0], w[1] + off[1], w[2] + off[2]]; }); return { part: p, Wp, C: Wp.map((v) => v[section.axis]), V: Wp.map(project) }; });
   raster(shots);
   const caps = section.on ? capFaces(shots, project) : null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -214,6 +241,7 @@ function draw() {
     const facing = p.T.map(([a, b, c]) => ((V[b][0] - V[a][0]) * (V[c][1] - V[a][1]) - (V[c][0] - V[a][0]) * (V[b][1] - V[a][1])) < 0);
     for (const e of p.E) {
       if (!e.sharp && facing[e.f[0]] === facing[e.f[1]]) continue;
+      if (opened && shells.has(p.name)) { const A = V[e.a], B = V[e.b]; if (e.sharp && facing[e.f[0]] === facing[e.f[1]] && Math.hypot(B[0] - A[0], B[1] - A[1]) < 3.5) continue; dashed.push({ run: [[A[0], A[1]], [B[0], B[1]]], p }); continue; }
       const A = V[e.a], B = V[e.b], len = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(1, Math.ceil(len / 2));
       // Edges shorter than a few pixels (the facets of a screw thread, a fine curve) would draw as a solid smudge; only
       // the outline keeps them.
@@ -242,6 +270,17 @@ function draw() {
     ctx.globalAlpha = 1; ctx.setLineDash([]);
   };
   stroke(dashed, 'hidden');
+  // Marks: the parts' linework on their faces, drawn where nothing stands in front of them.
+  for (const S of shots) {
+    if (opened && shells.has(S.part.name)) continue;
+    const mine = picked === S.part, dim = picked && !mine;
+    ctx.strokeStyle = dim ? hiddenColour : mine ? css('--primary-color') : css(S.part.colour); ctx.lineWidth = 0.9; ctx.setLineDash([]);
+    for (const line of S.part.L) {
+      ctx.beginPath(); let down = false;
+      for (const i of line) { const v = S.V[i]; if (!v) continue; if (section.on && removed(S.C[i])) { down = false; continue; } const ok = seen(v[0], v[1], v[2], 6); if (ok) { if (down) ctx.lineTo(v[0], v[1]); else ctx.moveTo(v[0], v[1]); down = true; } else down = false; }
+      ctx.stroke();
+    }
+  }
   const lines = viewLines(colourOf);
   const off = new OffscreenCanvas(DW, DH); off.getContext('2d').putImageData(lines, 0, 0);
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(off, 0, 0); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -312,7 +351,21 @@ for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => { Ob
 const fit = () => { Object.assign(goal, { zoom: 1, panX: 0, panY: 0 }); glide(); };
 document.getElementById('fit').onclick = fit;
 const apart = document.getElementById('apart');
-apart.onclick = () => { const on = apart.getAttribute('aria-pressed') !== 'true'; apart.setAttribute('aria-pressed', String(on)); apart.textContent = on ? 'Put together' : 'Take apart'; spreadGoal = on ? 1 : 0; fit(); };
+apart.onclick = () => { const on = apart.getAttribute('aria-pressed') !== 'true'; apart.setAttribute('aria-pressed', String(on)); apart.textContent = on ? 'Put together' : 'Take apart'; built = null; stepsIn.value = stepsIn.max; spreadGoal = on ? 1 : 0; fit(); };
+// The assembly slider builds it step by step in the order it goes together.
+const stepsIn = document.getElementById('steps'), stepsOut = document.getElementById('stepsOut');
+if (ranked) {
+  document.getElementById('build').classList.add('on'); stepsIn.max = String(ranked.length); stepsIn.value = stepsIn.max;
+  stepsIn.oninput = () => { built = Number(stepsIn.value); const k = Math.min(ranked.length, Math.ceil(built)); stepsOut.textContent = k ? `${k} of ${ranked.length}: ${ranked[k - 1].name}` : 'nothing yet'; spread = 0; spreadGoal = 0; apart.setAttribute('aria-pressed', 'false'); apart.textContent = 'Take apart'; scaleBase = Math.min(W, H) * 0.78 / (span * 1.7); draw(); };
+}
+const openButton = document.getElementById('open');
+if (shells.size) { openButton.hidden = false; openButton.onclick = () => { opened = !opened; openButton.setAttribute('aria-pressed', String(opened)); draw(); }; }
+// The frame: the object's name, its size, parts and mass, and a hint; while it moves, the joint values.
+const info = play?.info || {};
+document.getElementById('title').textContent = info.title || 'Solidline';
+document.title = info.title || document.title;
+document.getElementById('facts').textContent = [info.size ? `${info.size.map((v) => Math.round(v)).join(' × ')} mm` : '', `${parts.length} ${parts.length === 1 ? 'part' : 'parts'}`, info.mass ? `${Math.round(info.mass)} g` : ''].filter(Boolean).join(' · ');
+const live = document.getElementById('live');
 // The section: on with the Section button; the axis, the side and where along it are set in its bar.
 const sectionBar = document.getElementById('section'), sectionOn = document.getElementById('sectionOn'), slider = document.getElementById('at');
 const markAxis = () => { for (const b of document.querySelectorAll('[data-axis]')) b.setAttribute('aria-pressed', String(Number(b.dataset.axis) === section.axis)); };
@@ -363,7 +416,8 @@ if (play && play.studies.length) {
   const studyBar = document.getElementById('studies'), jointBar = document.getElementById('joints'), playButton = document.getElementById('play');
   const driverOf = (name) => play.studies.findIndex((st) => st.drive.includes(name));
   const moved = new Set(play.studies.flatMap((st) => Object.keys(st.frames[0] || {}).filter((n) => st.frames.some((f) => Math.abs(f[n] - st.frames[0][n]) > 1e-6))));
-  const show = () => { follow(); placeAll(); for (const [name, s] of sliders) { s.input.value = values[name]; s.out.textContent = shown(s.joint, values[name]); } draw(); };
+  const show = () => { follow(); placeAll(); for (const [name, s] of sliders) { s.input.value = values[name]; s.out.textContent = shown(s.joint, values[name]); } live.textContent = [...sliders.values()].filter((s) => moved.has(s.joint.name) || drivesAny(s.joint.name)).map((s) => `${s.joint.name} ${shown(s.joint, values[s.joint.name])}`).join(' · '); draw(); };
+  const drivesAny = (name) => play.studies.some((st) => st.drive.includes(name));
   const toFrame = (f) => { frame = Math.max(0, Math.min(play.studies[study].frames.length - 1, f)); Object.assign(values, play.studies[study].frames[frame]); show(); };
   const pick = (k) => { study = k; for (const [i, b] of [...studyBar.children].entries()) b.setAttribute('aria-pressed', String(i === k)); toFrame(0); };
   if (play.studies.length > 1) play.studies.forEach((st, k) => { const b = document.createElement('button'); b.textContent = st.name; b.onclick = () => pick(k); studyBar.appendChild(b); });

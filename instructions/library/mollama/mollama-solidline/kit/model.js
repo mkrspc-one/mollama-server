@@ -31,7 +31,7 @@ function ModelKit(wasm) {
     };
   };
 
-  const meshes = (parts) => parts.map((p) => ({ name: String(p.name || 'part'), colour: p.colour, ...K.mesh(p.solid) }));
+  const meshes = (parts) => parts.map((p) => ({ name: String(p.name || 'part'), colour: p.colour, marks: p.marks, ...K.mesh(p.solid) }));
 
   K.stl = (parts) => {
     const ms = meshes(parts), n = ms.reduce((s, m) => s + m.tri.length / 3, 0);
@@ -54,11 +54,13 @@ function ModelKit(wasm) {
   K.obj = (parts) => {
     const lines = ['# solidline, millimetres, Z up'];
     let base = 1;
-    for (const { name, pos, tri } of meshes(parts)) {
+    for (const { name, pos, tri, marks } of meshes(parts)) {
       lines.push(`o ${name.replace(/\s+/g, '_')}`);
       for (let i = 0; i < pos.length; i += 3) lines.push(`v ${+pos[i].toFixed(4)} ${+pos[i + 1].toFixed(4)} ${+pos[i + 2].toFixed(4)}`);
       for (let t = 0; t < tri.length; t += 3) lines.push(`f ${tri[t] + base} ${tri[t + 1] + base} ${tri[t + 2] + base}`);
-      base += pos.length / 3;
+      let next = base + pos.length / 3;
+      for (const line of marks || []) { for (const p of line) lines.push(`v ${p.map((v) => +v.toFixed(3)).join(' ')}`); lines.push(`l ${line.map((_, i) => next + i).join(' ')}`); next += line.length; }
+      base = next;
     }
     return lines.join('\n') + '\n';
   };
@@ -209,6 +211,7 @@ function PartKit(S, opt) {
       case 'extrude': return a.pts.flatMap(([x, y]) => [[x, y, 0], [x, y, a.h]]);
       case 'spin': { const R = Math.max(...a.pts.map((p) => p[0])); return a.pts.flatMap(([, z]) => ringPts(R, z, 8)); }
       case 'rings': return a.rings.flat();
+      case 'torus': return [...ringPts(a.R + a.r, -a.r), ...ringPts(a.R + a.r, a.r)];
       case 'text': return a.segs.flatMap(([x1, y1, x2, y2]) => [[x1 - a.w, y1 - a.w, 0], [x2 + a.w, y2 + a.w, a.h]]);
       case 'mirror': return worldPts(s.kids[0]).map((p) => p.map((v, k) => (k === a.k ? -v : v)));
       default: return s.kids.flatMap(worldPts);
@@ -322,7 +325,7 @@ function PartKit(S, opt) {
     const g = pos(gap, 'gap', 'fork'), t = pos(arm, 'arm thickness', 'fork'), hh = pos(h, 'height', 'fork'), d = o.depth || Math.max(t * 2, (o.hole || 0) * 3);
     const body = P.join(P.box(t, d, hh).move(-(g + t) / 2, 0, 0), P.box(t, d, hh).move((g + t) / 2, 0, 0), P.box(g + 2 * t, d, t).move(0, 0, hh - t));
     if (!o.hole) return body;
-    return P.cut(body, P.cyl(o.hole + P.CLEAR, g + 2 * t + 4).turn(0, 90, 0).move(0, 0, o.hole + t));
+    return P.cut(body, P.cyl(o.hole + P.CLEAR, g + 2 * t + 4).turn(0, 90, 0).move(-(g + 2 * t + 4) / 2, 0, o.hole + t));
   };
   // A plain bearing: an outer and an inner ring with a running gap of CLEAR between them; the inner one turns.
   // P.bearing('608') takes a catalogue bearing (bore, outside diameter, width in mm).
@@ -534,7 +537,7 @@ function PartKit(S, opt) {
       case 'ball': return [{ g: S.lathe(Array.from({ length: 9 }, (_, i) => { const th = -Math.PI / 2 + i / 8 * Math.PI; return [a.r * Math.cos(th), a.r + a.r * Math.sin(th)]; }), { n: a.n ?? 20 }), R: R2, t: t2 }];
       case 'extrude': if (convex(a.pts)) return [{ g: S.prism(ccw(a.pts), 0, a.h, { b: 0.4 }), R: R2, t: t2 }]; break;
       case 'spin': if (a.deg >= 360) { try { return [{ g: S.lathe(a.pts, { n: 24 }), R: R2, t: t2 }]; } catch { /* not convex: mesh */ } } break;
-      case 'join': return s.kids.flatMap((k) => pieces(k, R2, t2));
+      case 'join': case 'marked': return s.kids.flatMap((k) => pieces(k, R2, t2));
     }
     return [{ mesh: true, s, R: R2, t: t2 }];
   };
@@ -622,17 +625,62 @@ function PartKit(S, opt) {
         if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) fail('loft or sweep: the outlines twist into themselves; keep them simple and the path gentle');
         return place(m);
       }
+      case 'torus': { const n = seg(a.R + a.r); return place(keep(keep(K.CrossSection.circle(a.r, Math.max(16, Math.round(seg(a.r) / 2)))).translate([a.R, 0])).revolve(n)); }
+      case 'marked': return toSolid(s.kids[0], R2, t2, plain);
       case 'text': return place(Mf.union(a.segs.map(([x1, y1, x2, y2]) => keep(Mf.hull([keep(Mf.cylinder(a.h, a.w / 2, a.w / 2, 10).translate([x1, y1, 0])), keep(Mf.cylinder(a.h, a.w / 2, a.w / 2, 10).translate([x2, y2, 0]))])))));
     }
     fail(`unknown shape ${s.kind}`);
   }
   const need = (fn) => K || fail(`${fn}: needs PartKit(S, { model: ModelKit(wasm) })`);
   P.measure = (part) => { need('measure'); try { const m = K.measure(toSolid(part.shape, I, [0, 0, 0])); return { name: part.name, ...m }; } finally { free(); } };
+  // What was cut out of a part: every cut, by what it removed from the part it was cut from. Through on an axis it is a
+  // hole (Ø for a cylinder); open on one face a pocket or blind hole, with its depth; open on none a hollow inside. A
+  // cutter that removed nothing missed (a placement slip), and a cut that split the part says so.
+  const cutsOf = (s, R = I, t = [0, 0, 0]) => {
+    const R2 = mul(R, s.R), q = app(R, s.t), t2 = [q[0] + t[0], q[1] + t[1], q[2] + t[2]], out = [];
+    if (s.kind === 'shell') out.push({ kind: 'hollowed', text: `hollowed to a ${s.a.wall} mm wall${s.a.open ? `, open at the ${s.a.open}` : ', closed'}` });
+    if (s.kind === 'cut') {
+      const base = toSolid(s.kids[0], I, [0, 0, 0], true), bb = base.boundingBox(), vol = base.volume(), pieces = base.decompose().length;
+      let rest = base;
+      for (const kid of s.kids.slice(1)) {
+        const cutter = toSolid(kid, I, [0, 0, 0], true), both = keep(rest.intersect(cutter)), gone = both.isEmpty() ? 0 : both.volume();
+        const what = kid.label || ({ cyl: 'a cylinder', box: 'a box', cone: 'a cone', tube: 'a tube', ball: 'a ball', twist: 'a thread', extrude: 'an outline', spin: 'a turned shape' }[kid.kind] || 'a shape');
+        if (gone < 0.05 && kid.through) continue;
+        if (gone < 0.05) { out.push({ kind: 'missed', text: `${what} cut nothing: it misses the part`, miss: true }); continue; }
+        const b = both.boundingBox(), eps = 0.05, sides = [0, 1, 2].map((k) => [b.min[k] <= bb.min[k] + eps, b.max[k] >= bb.max[k] - eps]);
+        const size = [0, 1, 2].map((k) => b.max[k] - b.min[k]), f = (v) => Math.round(v * 10) / 10;
+        const along = sides.findIndex(([lo, hi]) => lo && hi) >= 0 ? sides.findIndex(([lo, hi]) => lo && hi) : [0, 1, 2].find((k) => sides[k][0] || sides[k][1]) ?? 2, [u, w] = [0, 1, 2].filter((m) => m !== along);
+        const roundish = Math.abs(size[u] - size[w]) < 0.06 * Math.max(size[u], size[w]) && Math.abs(gone / (size[0] * size[1] * size[2]) - Math.PI / 4) < 0.08;
+        const round = kid.kind === 'cyl' || kid.kind === 'twist' ? `Ø${f(2 * (kid.a.r || Math.max(...kid.a.pts.map(([x, y]) => Math.hypot(x, y)))))}` : roundish ? `Ø${f((size[u] + size[w]) / 2)}` : '';
+        const forWhat = kid.label ? ` for ${kid.label}` : '';
+        const open = sides.flatMap(([lo, hi], k) => [lo ? k * 2 : -1, hi ? k * 2 + 1 : -1]).filter((v) => v >= 0);
+        const face = (code) => ['left', 'right', 'front', 'back', 'bottom', 'top'][code];
+        if (gone > vol * 0.45) out.push({ kind: 'hollowed', text: `hollowed (${what} cut out${open.length ? `, open at the ${open.map(face).join(' and ')}` : ', closed inside'})` });
+        else if (sides.some(([lo, hi]) => lo && hi)) { const k = sides.findIndex(([lo, hi]) => lo && hi); out.push({ kind: round ? 'hole' : 'opening', text: round ? `hole through (${round})${forWhat}` : `opening through ${size.filter((_, m) => m !== k).map(f).join(' × ')} mm${forWhat}`, key: round || size.map(f).join('x') }); }
+        else if (open.length) { const k = Math.floor(open[0] / 2); out.push({ kind: round ? 'blind hole' : 'pocket', text: `${round ? `blind hole ${round}` : `pocket ${size.filter((_, m) => m !== k).map(f).join(' × ')} mm`}, ${f(size[k])} mm deep from the ${face(open[0])}${forWhat}`, key: round || size.map(f).join('x') }); }
+        else out.push({ kind: 'cavity', text: `hollow inside ${size.map(f).join(' × ')} mm`, key: size.map(f).join('x') });
+        rest = keep(rest.subtract(cutter));
+      }
+      const after = rest.decompose().length;
+      if (after > pieces) out.push({ kind: 'split', text: `the cuts split it into ${after} pieces` });
+      out.push(...cutsOf(s.kids[0], R2, t2));
+      return out;
+    }
+    for (const k of s.kids) out.push(...cutsOf(k, R2, t2));
+    return out;
+  };
+  // One line a part: the same cuts counted together.
+  const cutLine = (list) => {
+    const seen = new Map();
+    for (const c of list) { const key = c.text; seen.set(key, (seen.get(key) || 0) + 1); }
+    return [...seen].map(([text, n]) => (n > 1 ? `${n} × ${text}` : text)).join(', ');
+  };
+  P.cuts = (part) => { need('cuts'); try { return cutsOf(part.shape || part); } finally { free(); } };
   P.check = (parts) => {
     need('check');
     try {
       const solids = parts.map((p) => toSolid(p.shape, I, [0, 0, 0]));
-      const each = parts.map((p, i) => { const m = K.measure(solids[i]); return { name: p.name, ...m, material: p.material, mass: +((m.volume * (p.density || 1.24)) / 1000).toFixed(1) }; });
+      const each = parts.map((p, i) => { const m = K.measure(solids[i]), cut = cutsOf(p.shape); return { name: p.name, ...m, material: p.material, mass: +((m.volume * (p.density || 1.24)) / 1000).toFixed(1), cuts: cutLine(cut), missed: cut.filter((c) => c.miss).length, split: cut.some((c) => c.kind === 'split') }; });
       const pairs = [];
       for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
         const bi = solids[i].boundingBox(), bj = solids[j].boundingBox();
@@ -667,7 +715,7 @@ function PartKit(S, opt) {
   P.files = (parts, kind = 'stl', o = {}) => {
     need('files');
     try {
-      const list = [].concat(parts).map((p) => ({ name: p.name, colour: p.colour, solid: toSolid(p.shape, I, [0, 0, 0], !!o.plain) }));
+      const list = [].concat(parts).map((p) => ({ name: p.name, colour: p.colour, marks: marksOf(p.shape), solid: toSolid(p.shape, I, [0, 0, 0], !!o.plain) }));
       const w = { stl: K.stl, obj: K.obj, glb: K.glb, '3mf': K.threeMF }[String(kind).toLowerCase()];
       return w ? w(list) : fail(`files: kind must be stl, obj, glb or 3mf, got ${kind}`);
     } finally { free(); }
@@ -716,36 +764,7 @@ function PartKit(S, opt) {
     }
     return result;
   };
-  P.sheet = (parts, o = {}) => {
-    need('sheet');
-    const out = projections(parts);
-    const box = (v) => { const pts = out[v].flat(2); return pts.length ? [Math.min(...pts.map((q) => q[0])), Math.min(...pts.map((q) => q[1])), Math.max(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[1]))] : [0, 0, 1, 1]; };
-    const b = { front: box('front'), top: box('top'), side: box('side') };
-    const wd = (k) => b[k][2] - b[k][0], ht = (k) => b[k][3] - b[k][1];
-    const gap = Math.max(12, 0.25 * Math.max(wd('front'), ht('front'), wd('side'))), pad = gap * 0.9;
-    const at = { top: [pad - b.top[0], pad - b.top[1]], front: [pad - b.front[0], pad + ht('top') + gap - b.front[1]], side: [pad + wd('front') + gap - b.side[0], pad + ht('top') + gap - b.side[1]] };
-    const W = pad * 2 + wd('front') + gap + wd('side'), H = pad * 2 + ht('top') + gap + ht('front');
-    const f = (n) => +n.toFixed(2), mm = (n) => String(Math.round(n * 10) / 10);
-    const sw = f(Math.max(W, H) / 500), font = f(Math.max(W, H) / 60);
-    const path = (v) => out[v].map((polys) => `<path d="${polys.map((poly) => 'M' + poly.map(([x, y]) => `${f(x + at[v][0])} ${f(y + at[v][1])}`).join('L') + 'Z').join('')}"/>`).join('');
-    const dim = (x1, y1, x2, y2, text, side) => {
-      const hor = y1 === y2, d = font * 1.4 * side, a = hor ? [x1, y1 + d, x2, y2 + d] : [x1 + d, y1, x2 + d, y2];
-      const tx = (a[0] + a[2]) / 2 + (hor ? 0 : d * 0.5), ty = (a[1] + a[3]) / 2 + (hor ? (side > 0 ? font * 1.1 : -font * 0.4) : font * 0.35);
-      return `<g class="dim"><path d="M${f(x1)} ${f(y1)}L${f(a[0])} ${f(a[1])}M${f(x2)} ${f(y2)}L${f(a[2])} ${f(a[3])}M${f(a[0])} ${f(a[1])}L${f(a[2])} ${f(a[3])}"/><text x="${f(tx)}" y="${f(ty)}" text-anchor="${hor ? 'middle' : side > 0 ? 'start' : 'end'}">${mm(text)}</text></g>`;
-    };
-    const F = (k, i) => b.front[i] + at.front[k];
-    const dims = [
-      dim(F(0, 0), F(1, 3), F(0, 2), F(1, 3), wd('front'), 1),
-      dim(F(0, 0), F(1, 1), F(0, 0), F(1, 3), ht('front'), -1),
-      dim(b.side[0] + at.side[0], b.side[3] + at.side[1], b.side[2] + at.side[0], b.side[3] + at.side[1], wd('side'), 1)
-    ].join('');
-    const label = (v, text) => `<text class="name" x="${f(b[v][0] + at[v][0])}" y="${f(b[v][1] + at[v][1] - font * 0.6)}">${text}</text>`;
-    const title = String(o.title || '').replace(/[<&>"]/g, '');
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(W)} ${f(H + (title ? font * 2 : 0))}" width="100%" style="color:var(--text-color,#222);background:var(--background-color,#fff)">` +
-      `<style>.v path{fill:none;stroke:currentColor;stroke-width:${sw};stroke-linejoin:round}.dim path{fill:none;stroke:currentColor;stroke-width:${f(sw * 0.5)};opacity:.6}text{font-size:${font}px;font-family:var(--font-family,sans-serif);fill:currentColor}.name{opacity:.6}</style>` +
-      `<g class="v">${path('top')}${path('front')}${path('side')}</g>${label('top', 'Top')}${label('front', 'Front')}${label('side', 'Right side')}${dims}` +
-      (title ? `<text x="${f(pad)}" y="${f(H + font)}">${title}, sizes in mm</text>` : '') + `</svg>`;
-  };
+
   // Motion. Parts are built where they stand at home (as drawn); a joint moves its child part, and every part fixed to
   // it or jointed beyond it, from there. A part that is the child of no joint stands still (the ground).
   //   P.hinge(name, parent, child, { at, axis, limits, home })   turns about the line through at along axis, degrees
@@ -1029,6 +1048,396 @@ function PartKit(S, opt) {
       out.studies = out.studies.map((S) => ({ name: S.name, drive: S.drive, frames: S.frames, ranges: S.ranges, hits: S.hits }));
       return { ...out, ...listed() };
     } finally { free(); }
+  };
+  // Detail as linework: marks drawn on a part's faces (knurls, coils, ticks, grooves), carried with the part wherever it
+  // is moved, drawn by the viewer and the sheet and written into the OBJ as lines. They change no solid.
+  const marked = (s, kind, lines) => shape('marked', { kind, lines }, [s]);
+  const around = (s) => { const b = boundsOf(s); return { b, cx: (b.min[0] + b.max[0]) / 2, cy: (b.min[1] + b.max[1]) / 2, r: Math.min(b.max[0] - b.min[0], b.max[1] - b.min[1]) / 2 + 0.02 }; };
+  P.knurl = (s, o = {}) => {
+    const { b, cx, cy, r } = around(s), pitch = o.pitch || 1.5, n = Math.max(12, Math.round((2 * Math.PI * r) / pitch)), z0 = o.from ?? b.min[2], z1 = o.to ?? b.max[2], lines = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * 2 * Math.PI, at = (t, z) => [cx + r * Math.cos(t), cy + r * Math.sin(t), z];
+      if (o.style === 'diamond') { const tw = ((z1 - z0) / r) * 0.5; lines.push(Array.from({ length: 9 }, (_, k) => at(a + (tw * k) / 8, z0 + ((z1 - z0) * k) / 8)), Array.from({ length: 9 }, (_, k) => at(a - (tw * k) / 8, z0 + ((z1 - z0) * k) / 8))); }
+      else lines.push([at(a, z0), at(a, z1)]);
+    }
+    return marked(s, 'knurl', lines);
+  };
+  P.coil = (s, o = {}) => {
+    const { b, cx, cy, r } = around(s), turns = o.turns || Math.max(3, Math.round((b.max[2] - b.min[2]) / (r * 0.6))), steps = turns * 24;
+    return marked(s, 'coil', [Array.from({ length: steps + 1 }, (_, k) => { const t = (k / 24) * 2 * Math.PI; return [cx + r * Math.cos(t), cy + r * Math.sin(t), b.min[2] + ((b.max[2] - b.min[2]) * k) / steps]; })]);
+  };
+  // Ticks on the top face: radial round its edge (a dial), or a ruler along its front edge.
+  P.ticks = (s, o = {}) => {
+    const { b, cx, cy, r } = around(s), n = o.count || 24, z = b.max[2] + 0.02, lines = [];
+    if (o.kind === 'ruler') { const len = b.max[0] - b.min[0], y = b.min[1]; for (let i = 0; i <= n; i++) { const x = b.min[0] + (len * i) / n, l = i % 5 === 0 ? (o.length || 4) : (o.length || 4) / 2; lines.push([[x, y, z], [x, y + l, z]]); } }
+    else for (let i = 0; i < n; i++) { const a = (i / n) * 2 * Math.PI, l = i % (o.every || 6) === 0 ? (o.length || r * 0.18) : (o.length || r * 0.18) / 2; lines.push([[cx + r * Math.cos(a), cy + r * Math.sin(a), z], [cx + (r - l) * Math.cos(a), cy + (r - l) * Math.sin(a), z]]); }
+    return marked(s, 'ticks', lines);
+  };
+  // A groove line inset from the edges of the top face (or every face of a box with all).
+  P.groove = (s, o = {}) => {
+    const { b } = around(s), d = o.inset || 2, lines = [];
+    const ring = (k, v) => { const [u, w] = [0, 1, 2].filter((m) => m !== k); const c = [[b.min[u] + d, b.min[w] + d], [b.max[u] - d, b.min[w] + d], [b.max[u] - d, b.max[w] - d], [b.min[u] + d, b.max[w] - d]]; return [...c, c[0]].map(([a, e]) => { const p = [0, 0, 0]; p[u] = a; p[w] = e; p[k] = v; return p; }); };
+    lines.push(ring(2, b.max[2] + 0.02));
+    if (o.all) lines.push(ring(2, b.min[2] - 0.02), ring(0, b.min[0] - 0.02), ring(0, b.max[0] + 0.02), ring(1, b.min[1] - 0.02), ring(1, b.max[1] + 0.02));
+    return marked(s, 'groove', lines);
+  };
+  // A screw seen from above: its drive as a ring and a dot.
+  const headMark = (s, r, z) => marked(s, 'screw', [Array.from({ length: 17 }, (_, i) => [r * Math.cos((i / 16) * 2 * Math.PI), r * Math.sin((i / 16) * 2 * Math.PI), z + 0.02]), Array.from({ length: 7 }, (_, i) => [r * 0.25 * Math.cos((i / 6) * 2 * Math.PI), r * 0.25 * Math.sin((i / 6) * 2 * Math.PI), z + 0.02])]);
+  const socket = P.socketScrew, button = P.buttonScrew, hexNut = P.hexNut;
+  P.socketScrew = (s, length) => { const z = size(s, 'socketScrew'); return headMark(socket(s, length), z.head[0] * 0.38, z.head[1]); };
+  P.buttonScrew = (s, length) => { const z = size(s, 'buttonScrew'); return headMark(button(s, length), z.button[0] * 0.3, z.button[1]); };
+  P.hexNut = (s) => { const z = size(s, 'hexNut'); return marked(hexNut(s), 'nut', [Array.from({ length: 25 }, (_, i) => [z.d * 0.62 * Math.cos((i / 24) * 2 * Math.PI), z.d * 0.62 * Math.sin((i / 24) * 2 * Math.PI), z.nut[1] + 0.02])]); };
+  // Every mark of a shape, in world millimetres.
+  const marksOf = (s, R = I, t = [0, 0, 0]) => {
+    const R2 = mul(R, s.R), q = app(R, s.t), t2 = [q[0] + t[0], q[1] + t[1], q[2] + t[2]];
+    const own = s.kind === 'marked' ? s.a.lines.map((line) => line.map((p) => { const w = app(R2, p); return [w[0] + t2[0], w[1] + t2[1], w[2] + t2[2]]; })) : [];
+    return [...own, ...(s.kind === 'cut' ? marksOf(s.kids[0], R2, t2) : s.kids.flatMap((k) => marksOf(k, R2, t2)))];
+  };
+  P.marks = (part) => marksOf(part.shape || part);
+  // What a part is made of, for the detail pass: whether its edges are rounded, whether it is square-edged, its marks.
+  P.describe = (part) => {
+    const kinds = new Set(), marks = new Set();
+    const walk = (s) => { kinds.add(s.kind); if (s.kind === 'marked') marks.add(s.a.kind); if (s.kind === 'box' && s.a.r > 0) kinds.add('round'); s.kids.forEach(walk); };
+    walk(part.shape || part);
+    return { rounded: ['round', 'hull', 'spin', 'ball', 'cyl', 'cone', 'tube', 'torus'].some((k) => kinds.has(k)) && !kinds.has('box') || kinds.has('round'), square: kinds.has('box') || kinds.has('extrude'), marks: [...marks] };
+  };
+  // A pipe, cable, belt or hose routed along the structure: a swept tube from a port on one part to a port on another,
+  // out from each port, past the parts it follows (clamped there), never through a part (the checks say so if it does).
+  //   P.route(from, 'right', to, 'top', { radius, via: [[part, 'top'], ...], clamps: true, gap }) -> { tube, clamps: [...] }
+  const NORMALS = { left: [-1, 0, 0], right: [1, 0, 0], front: [0, -1, 0], back: [0, 1, 0], bottom: [0, 0, -1], top: [0, 0, 1] };
+  const normalOf = (name) => { const n = [0, 0, 0]; for (const w of String(name).toLowerCase().split(/[-+\s]+/)) { const v = NORMALS[w]; if (v) for (let k = 0; k < 3; k++) n[k] += v[k]; } return Math.hypot(...n) ? unit3(n) : [0, 0, 1]; };
+  P.route = (from, fromAt, to, toAt, o = {}) => {
+    const r = pos(o.radius || 3, 'radius', 'route'), gap = o.gap ?? 2, out = r + gap + (o.reach || 6);
+    const a = anchor(from, fromAt), b = anchor(to, toAt), na = normalOf(fromAt), nb = normalOf(toAt);
+    const pts = [a, a.map((v, k) => v + na[k] * out)];
+    const clampsAt = [];
+    for (const [part, side] of [].concat(o.via || []).map((v) => (Array.isArray(v) ? v : [v, 'top']))) {
+      const p = anchor(part, side), n = normalOf(side), q = p.map((v, k) => v + n[k] * (r + gap));
+      pts.push(q); clampsAt.push({ at: q, n, part });
+    }
+    pts.push(b.map((v, k) => v + nb[k] * out), b);
+    // Corners rounded by cutting each one twice (Chaikin), ends kept.
+    let path = pts;
+    for (let pass = 0; pass < 3; pass++) { const next = [path[0]]; for (let i = 0; i + 1 < path.length; i++) { const p = path[i], q = path[i + 1]; if (i > 0) next.push(p.map((v, k) => v * 0.75 + q[k] * 0.25)); if (i + 2 < path.length) next.push(p.map((v, k) => v * 0.25 + q[k] * 0.75)); } next.push(path.at(-1)); path = next; }
+    const tube = P.sweep(P.circle(r, 20), path);
+    const clamps = o.clamps === false ? [] : clampsAt.map(({ at, n }) => {
+      const band = P.cut(P.box(r * 2 + 3, 4, r + 2 + gap + r).move(0, 0, -(r + gap)), P.cyl(r, 10).turn(90, 0, 0).move(0, 5, 0));
+      const up = n, flat = Math.abs(up[2]) > 0.9 ? band : band.turn(up[0] ? 0 : -90 * Math.sign(up[1]), up[0] ? 90 * Math.sign(up[0]) : 0, 0);
+      const i = path.reduce((best, p, k) => (Math.hypot(...sub3(p, at)) < Math.hypot(...sub3(path[best], at)) ? k : best), 0), d = sub3(path[Math.min(i + 1, path.length - 1)], path[Math.max(i - 1, 0)]);
+      return flat.turn(0, 0, (Math.atan2(d[1], d[0]) / D2R) - 90).move(at[0], at[1], at[2]);
+    });
+    return { tube, clamps, path, ends: [a, b] };
+  };
+  // A drawing sheet: the object's front, top and right side views (third angle: top above the front, side to its right),
+  // each part's outline drawn on its own so the joins show, its marks, the overall sizes, a bill of materials and a
+  // title block. Laid out once as lines and words, then written as SVG (theme colours) or PDF (black on white).
+  const turnPoint = (p, [rx, ry, rz]) => {
+    let [x, y, z] = p;
+    const a = rx * D2R, b = ry * D2R, c = rz * D2R;
+    [y, z] = [y * Math.cos(a) - z * Math.sin(a), y * Math.sin(a) + z * Math.cos(a)];
+    [x, z] = [x * Math.cos(b) + z * Math.sin(b), -x * Math.sin(b) + z * Math.cos(b)];
+    [x, y] = [x * Math.cos(c) - y * Math.sin(c), x * Math.sin(c) + y * Math.cos(c)];
+    return [x, y, z];
+  };
+  const SHEET_VIEWS = { front: [[-90, 0, 0]], top: [], side: [[0, 0, -90], [-90, 0, 0]] };
+  const sheetLayout = (parts, o = {}) => {
+    const out = projections(parts), list = [].concat(parts);
+    const markLines = Object.fromEntries(Object.entries(SHEET_VIEWS).map(([view, turns]) => [view, list.flatMap((p) => marksOf(p.shape).map((line) => line.map((q) => { let v = q; for (const t of turns) v = turnPoint(v, t); return [v[0], -v[1]]; })))]));
+    const box = (v) => { const pts = out[v].flat(2); return pts.length ? [Math.min(...pts.map((q) => q[0])), Math.min(...pts.map((q) => q[1])), Math.max(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[1]))] : [0, 0, 1, 1]; };
+    const b = { front: box('front'), top: box('top'), side: box('side') };
+    const wd = (k) => b[k][2] - b[k][0], ht = (k) => b[k][3] - b[k][1];
+    const gap = Math.max(12, 0.25 * Math.max(wd('front'), ht('front'), wd('side'))), pad = gap * 0.9;
+    const at = { top: [pad - b.top[0], pad - b.top[1]], front: [pad - b.front[0], pad + ht('top') + gap - b.front[1]], side: [pad + wd('front') + gap - b.side[0], pad + ht('top') + gap - b.side[1]] };
+    const viewsW = pad * 2 + wd('front') + gap + wd('side'), viewsH = pad * 2 + ht('top') + gap + ht('front');
+    const font = Math.max(viewsW, viewsH) / 60, sw = Math.max(viewsW, viewsH) / 500, items = [];
+    const line = (pts, w = sw, op = 1, closed = false) => items.push({ pts, w, op, closed });
+    const text = (words, x, y, o2 = {}) => items.push({ text: String(words), x, y, size: o2.size || font, anchor: o2.anchor || 'start', op: o2.op ?? 1 });
+    for (const v of ['top', 'front', 'side']) {
+      for (const polys of out[v]) for (const poly of polys) line(poly.map(([x, y]) => [x + at[v][0], y + at[v][1]]), sw, 1, true);
+      for (const m of markLines[v]) line(m.map(([x, y]) => [x + at[v][0], y + at[v][1]]), sw * 0.5, 0.7);
+    }
+    const dim = (x1, y1, x2, y2, value, side) => {
+      const hor = y1 === y2, d = font * 1.4 * side, a = hor ? [x1, y1 + d, x2, y2 + d] : [x1 + d, y1, x2 + d, y2];
+      line([[x1, y1], [a[0], a[1]]], sw * 0.5, 0.6); line([[x2, y2], [a[2], a[3]]], sw * 0.5, 0.6); line([[a[0], a[1]], [a[2], a[3]]], sw * 0.5, 0.6);
+      text(String(Math.round(value * 10) / 10), (a[0] + a[2]) / 2 + (hor ? 0 : d * 0.5), (a[1] + a[3]) / 2 + (hor ? (side > 0 ? font * 1.1 : -font * 0.4) : font * 0.35), { anchor: hor ? 'middle' : side > 0 ? 'start' : 'end' });
+    };
+    for (const [v, words] of [['top', 'Top'], ['front', 'Front'], ['side', 'Right side']]) text(words, b[v][0] + at[v][0], b[v][1] + at[v][1] - font * 0.6, { op: 0.6 });
+    const F = (k, i) => b.front[i] + at.front[k];
+    dim(F(0, 0), F(1, 3), F(0, 2), F(1, 3), wd('front'), 1);
+    dim(F(0, 0), F(1, 1), F(0, 0), F(1, 3), ht('front'), -1);
+    dim(b.side[0] + at.side[0], b.side[3] + at.side[1], b.side[2] + at.side[0], b.side[3] + at.side[1], wd('side'), 1);
+    // Bill of materials and title block, under the views.
+    let H = viewsH, W = viewsW;
+    const rows = o.bom || [];
+    const title = String(o.title || '').replace(/[<&>"]/g, '');
+    if (rows.length || title) {
+      const rowH = font * 1.6, cols = [0, 0.38, 0.5, 0.68].map((f) => pad + f * (W - 2 * pad)), top = H;
+      const head = ['Part', 'Count', 'Material', 'Size (mm)'];
+      line([[pad, top], [W - pad, top]], sw * 0.6, 0.8);
+      head.forEach((h, i) => text(h, cols[i], top + rowH * 0.75, { op: 0.6 }));
+      rows.forEach((r, k) => { const y = top + rowH * (k + 1.75); [r.name, String(r.count), r.material, r.size].forEach((cell, i) => text(clipText(cell, i === 0 ? 28 : 18), cols[i], y)); });
+      H = top + rowH * (rows.length + 2);
+      line([[pad, H], [W - pad, H]], sw * 0.6, 0.8);
+      text(title || 'Object', pad, H + font * 1.4, { size: font * 1.3 });
+      text([o.facts, 'sizes in mm', 'third angle'].filter(Boolean).join(' · '), W - pad, H + font * 1.4, { anchor: 'end', op: 0.6 });
+      H += font * 2.4;
+    }
+    return { W, H, items, font, sw };
+  };
+  const clipText = (t, n) => (String(t).length > n ? `${String(t).slice(0, n - 1)}…` : String(t));
+  const sheetSvg = (L) => {
+    const f = (n) => +n.toFixed(2), esc = (t) => t.replace(/[<&>"]/g, '');
+    const body = L.items.map((it) => (it.text !== undefined
+      ? `<text x="${f(it.x)}" y="${f(it.y)}" font-size="${f(it.size)}" text-anchor="${it.anchor}"${it.op < 1 ? ` opacity="${it.op}"` : ''}>${esc(it.text)}</text>`
+      : `<path d="M${it.pts.map(([x, y]) => `${f(x)} ${f(y)}`).join('L')}${it.closed ? 'Z' : ''}" stroke-width="${f(it.w)}"${it.op < 1 ? ` opacity="${it.op}"` : ''}/>`)).join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(L.W)} ${f(L.H)}" width="100%" style="color:var(--text-color,#222);background:var(--background-color,#fff)">` +
+      `<style>path{fill:none;stroke:currentColor;stroke-linejoin:round}text{font-family:var(--font-family,sans-serif);fill:currentColor}</style>${body}</svg>`;
+  };
+  // PDF: one A4 or A3 landscape page, the layout scaled to fit, Helvetica for the words.
+  const sheetPdf = (L) => {
+    const big = Math.max(L.W / L.H, L.H / L.W) > 1.6 || Math.max(L.W, L.H) > 600, pw = big ? 1190.55 : 841.89, ph = big ? 841.89 : 595.28, m = 28;
+    const k = Math.min((pw - 2 * m) / L.W, (ph - 2 * m) / L.H), ox = (pw - L.W * k) / 2, oy = (ph + L.H * k) / 2;
+    const X = (x) => (ox + x * k).toFixed(2), Y = (y) => (oy - y * k).toFixed(2), esc = (t) => t.replace(/[\\()]/g, (c) => `\\${c}`).replace(/[^\x20-\x7e]/g, (c) => (c === '×' ? 'x' : c === '·' ? '-' : c === '…' ? '...' : '?'));
+    const ops = ['1 J 1 j'];
+    for (const it of L.items) {
+      if (it.text !== undefined) { const size = it.size * k, w = it.text.length * size * 0.5, dx = it.anchor === 'middle' ? -w / 2 : it.anchor === 'end' ? -w : 0; ops.push(`${it.op < 1 ? '0.4 g' : '0 g'} BT /F1 ${size.toFixed(2)} Tf ${(Number(X(it.x)) + dx).toFixed(2)} ${Y(it.y)} Td (${esc(it.text)}) Tj ET`); }
+      else ops.push(`${it.op < 1 ? '0.45 G' : '0 G'} ${(it.w * k).toFixed(3)} w ${it.pts.map(([x, y], i) => `${X(x)} ${Y(y)} ${i ? 'l' : 'm'}`).join(' ')} ${it.closed ? 's' : 'S'}`);
+    }
+    const stream = ops.join('\n');
+    const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`, `<< /Length ${new TextEncoder().encode(stream).length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+    let pdf = '%PDF-1.4\n';
+    const at = [];
+    objs.forEach((o2, i) => { at.push(new TextEncoder().encode(pdf).length); pdf += `${i + 1} 0 obj\n${o2}\nendobj\n`; });
+    const xref = new TextEncoder().encode(pdf).length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return new TextEncoder().encode(pdf);
+  };
+  // The bill of materials: each part with how many pieces it is, its material and its size.
+  P.bom = (parts) => { need('bom'); const c = P.check([].concat(parts)); return c.parts.map((p) => ({ name: p.name, count: Math.max(1, p.pieces), material: p.material || 'pla', size: p.size.map((v) => Math.round(v * 10) / 10).join(' × '), mass: p.mass })); };
+  P.sheet = (parts, o = {}) => { need('sheet'); return sheetSvg(sheetLayout(parts, o)); };
+  P.sheetPdf = (parts, o = {}) => { need('sheet'); return sheetPdf(sheetLayout(parts, o)); };
+  // The parts form: an object described as steps (the shapes library's spec, with Solidline's own kinds, relations and
+  // joints), turned into parts here. Every mistake names its step, never a line.
+  //   { name, steps: [ {make, shape, ...fields, at, turn, on: {part, face, offset}, through, between},
+  //                    {do: hollow|cut|join|round|chamfer|holes|row|around|mirror|text|studs, ...},
+  //                    {joint: hinge|slide|fixed|gear|belt|screw|rack, between: [a, b], axis, origin, limits},
+  //                    {study, drive, frames}, {target, metric, min, max} ], materials: {part: {preset}} }
+  const PRESETS = { steel: 'steel', 'brushed steel': 'steel', chrome: 'steel', 'stainless steel': 'stainless', aluminium: 'aluminium', aluminum: 'aluminium', brass: 'brass', copper: 'copper', gold: 'copper', 'black plastic': 'abs', 'white plastic': 'abs', 'colored plastic': 'abs', 'coloured plastic': 'abs', plastic: 'pla', rubber: 'rubber', oak: 'wood', walnut: 'wood', pine: 'wood', bamboo: 'wood', wood: 'wood', plywood: 'plywood', mdf: 'mdf', glass: 'glass', acrylic: 'acrylic', nylon: 'nylon' };
+  const FACES = { top: ['bottom', 'top'], bottom: ['top', 'bottom'], left: ['right', 'left'], right: ['left', 'right'], front: ['back', 'front'], back: ['front', 'back'] };
+  const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+  const NOT_HERE = { surface: 'a height-map surface', organic: 'organic blobs', script: 'a build123d script', blend: 'blending parts into one smooth skin', ribs: 'ribs', seam: 'a seam' };
+  P.build = (spec) => {
+    if (!spec || typeof spec !== 'object' || !Array.isArray(spec.steps) || !spec.steps.length) fail('the form needs steps: [{make, shape, ...}, ...]');
+    const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {};
+    const at = (k) => `step ${k + 1}`;
+    spec.steps.forEach((st, k) => {
+      const here = (msg) => fail(`${at(k)}${st.make ? ` (make ${st.make})` : st.do ? ` (do ${st.do})` : st.joint ? ` (joint ${st.joint})` : ''}: ${msg}`);
+      const need = (name, fn) => (parts.has(name) ? parts.get(name) : here(`there is no part "${name}" yet${parts.size ? ` (made so far: ${[...parts.keys()].map((n) => `"${n}"`).join(', ')})` : ''}; ${fn}`));
+      const field = (key, test = (v) => typeof v === 'number' && isFinite(v) && v > 0) => (test(st[key]) ? st[key] : here(`${key} must be ${test.length && key === 'size' ? '[x, y, z]' : 'a number above 0'}, got ${JSON.stringify(st[key])}`));
+      const n3 = (v, what) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && isFinite(x)) ? Array.from(v, Number) : here(`${what} must be [x, y, z], got ${JSON.stringify(v)}`));
+      try {
+        if (st.make !== undefined) {
+          const name = String(st.make).trim();
+          if (!name) here('give the part a name');
+          if (parts.has(name)) here(`there is already a part "${name}": give every part its own name`);
+          if (NOT_HERE[st.shape]) here(`Solidline has no ${NOT_HERE[st.shape]}: use shape_build for that, or build it from simpler shapes`);
+          let s, meta = {};
+          switch (st.shape) {
+            case 'box': { const [x, y, z] = n3(st.size, 'size'); s = P.box(x, y, z, { r: st.round || 0 }); break; }
+            case 'cylinder': case 'pin': case 'rod': s = P.cyl(field('radius'), field(st.height !== undefined ? 'height' : 'length')); meta.axis = true; break;
+            case 'sphere': s = P.ball(field('radius')).move(0, 0, -st.radius); break;
+            case 'cone': s = P.cone(field('bottom', (v) => typeof v === 'number' && v >= 0), field('top', (v) => typeof v === 'number' && v >= 0), field('height')); break;
+            case 'tube': s = P.tube(field('outer'), field('inner'), field('height')); break;
+            case 'torus': s = shape('torus', { R: field('major'), r: field('minor') }); break;
+            case 'turned': s = P.spin(st.outline || here('give outline: [[r, z], ...] from bottom to top'), st.degrees || 360); break;
+            case 'extruded': s = P.extrude(P.poly(st.outline || here('give outline: [[x, y], ...]')), field('depth')); break;
+            case 'along': {
+              const sec = st.section || {}, prof = sec.circle ? P.circle(sec.circle[0] / 2) : sec.rect ? P.rect(sec.rect[0], sec.rect[1]) : sec.rounded ? P.rect(sec.rounded[0], sec.rounded[1], sec.rounded[2]) : sec.oval ? { profile: Array.from({ length: 32 }, (_, i) => [sec.oval[0] / 2 * Math.cos(i / 16 * Math.PI), sec.oval[1] / 2 * Math.sin(i / 16 * Math.PI)]) } : here('section is {circle: [d]}, {rect: [w, h]}, {oval: [w, h]} or {rounded: [w, h, r]}');
+              const path = st.path || {};
+              let pts = path.points;
+              if (path.arc) { const { from, through, to } = path.arc; pts = arcThrough(n3(from, 'arc from'), n3(through, 'arc through'), n3(to, 'arc to')); }
+              if (!Array.isArray(pts) || pts.length < 2) here('path is {points: [[x, y, z], ...]} or {arc: {from, through, to}}');
+              s = P.sweep(prof, pts); break;
+            }
+            case 'stations': {
+              const ax = st.axis || 'z', secs = st.sections || here('give sections: [{at, shape, size}, ...]');
+              const levels = secs.map((c, i) => { const [w, h] = c.size || here(`section ${i + 1} needs size`), off = c.offset || [0, 0]; const pr = c.shape === 'circle' ? P.circle(w / 2) : c.shape === 'oval' ? { profile: Array.from({ length: 32 }, (_, j) => [w / 2 * Math.cos(j / 16 * Math.PI), (h ?? w) / 2 * Math.sin(j / 16 * Math.PI)]) } : P.rect(w, h ?? w, c.shape === 'rounded' ? Math.min(w, h ?? w) * 0.2 : 0); return [{ profile: pr.profile.map(([u, v]) => [u + off[0], v + off[1]]) }, c.at]; });
+              s = P.loft(levels);
+              if (ax === 'x') s = s.turn(0, 90, 0); else if (ax === 'y') s = s.turn(-90, 0, 0);
+              break;
+            }
+            case 'gear': s = P.gear(field('teeth'), field('module'), field('thick'), { bore: st.bore, meshes: st.meshes }); meta = { teeth: st.teeth, module: st.module }; break;
+            case 'ring gear': case 'ringGear': s = P.ringGear(field('teeth'), field('module'), field('thick')); meta = { teeth: st.teeth, module: st.module, inside: true }; break;
+            case 'rack': s = P.rack(field('teeth'), field('module'), field('thick'), field('height')); meta = { module: st.module }; break;
+            case 'pulley': s = P.pulley(field('teeth'), field('width'), st.bore); meta = { teeth: st.teeth }; break;
+            case 'fork': s = P.fork(field('gap'), field('arm'), field('height'), { depth: st.depth, hole: st.hole }); meta.axle = [0, 0, (st.hole || 0) + st.arm]; meta.hole = !!st.hole; if (!st.hole) meta.axle = [0, 0, st.height / 2]; break;
+            case 'bearing': { const b = st.catalogue ? P.bearing(String(st.catalogue)) : P.bearing(field('outer'), field('inner'), field('width')); s = b.outer; meta.inner = b.inner; break; }
+            case 'bolt': s = P.bolt(field('diameter'), field('length')); meta.axis = true; break;
+            case 'nut': s = P.nut(field('diameter')); break;
+            case 'thread': s = P.thread(field('diameter'), field('length'), { inside: st.inside }); meta.axis = true; break;
+            case 'screw': s = (st.head === 'button' ? P.buttonScrew : P.socketScrew)(st.size || here("give size, such as 'M3'"), field('length')); meta.axis = true; break;
+            case 'hex nut': case 'hexNut': s = P.hexNut(st.size || here("give size, such as 'M3'")); break;
+            case 'washer': s = P.washer(st.size || here("give size, such as 'M3'")); break;
+            case 'lead screw': case 'leadScrew': s = P.leadScrew(field('length')); meta.axis = true; break;
+            case 'lead nut': case 'leadNut': s = P.leadNut(); break;
+            case 'extrusion': s = P.extrusion(field('length'), st.profile || '2020'); break;
+            case 'motor': s = P.nema(st.frame || 17, { length: st.length }); break;
+            case 'servo': s = P.servo(st.kind || 'sg90'); break;
+            case 'text': s = P.text(st.text || here('give text'), field('size'), field('depth')); break;
+            case 'route': {
+              const end = (e, what) => { const o2 = typeof e === 'string' ? { part: e } : e || {}; return [need(String(o2.part || here(`${what} needs a part`)), `make the part it ${what === 'from' ? 'starts' : 'ends'} at first`).shape, o2.at || o2.face || 'top', String(o2.part)]; };
+              const [fa, fat, fname] = end(st.from, 'from'), [ta, tat, tname] = end(st.to, 'to');
+              const via = [].concat(st.via || []).map((v) => { const o2 = typeof v === 'string' ? { part: v } : v; return [need(String(o2.part), 'make the parts it follows first').shape, o2.at || o2.face || 'top', String(o2.part)]; });
+              const r = P.route(fa, fat, ta, tat, { radius: st.radius || 3, via: via.map(([sh, side]) => [sh, side]), clamps: st.clamps !== false, gap: st.gap });
+              s = r.tube;
+              meta.route = { ends: [fname, tname], via: via.map((v) => v[2]) };
+              meta.clamps = r.clamps.map((c, i) => ({ shape: c, on: via[i][2] }));
+              break;
+            }
+            case 'link': s = P.link(n3(st.from, 'from'), n3(st.to, 'to'), field('width'), field('thickness'), { hole: st.hole }); break;
+            default: here(`shape "${st.shape}" is not known; shapes are box, cylinder, sphere, cone, tube, torus, turned, extruded, along, stations, route, pin, gear, ring gear, rack, pulley, fork, bearing, bolt, nut, thread, screw, hex nut, washer, lead screw, lead nut, extrusion, motor, servo, text, link`);
+          }
+          if (st.turn !== undefined) { const [rx, ry, rz] = n3(st.turn, 'turn'); s = s.turn(rx, ry, rz); }
+          if (st.on !== undefined) {
+            const on = typeof st.on === 'string' ? { part: st.on } : st.on, face = String(on.face || 'top').toLowerCase();
+            if (!FACES[face]) here(`face must be top, bottom, left, right, front or back, got ${on.face}`);
+            const base = need(String(on.part), 'make the part it stands on first');
+            s = P.place(s, FACES[face][0], base.shape, FACES[face][1], { shift: on.offset ? n3(on.offset, 'on offset') : [0, 0, 0] });
+            if (/^(?:screw|bolt)$/.test(String(st.shape)) && st.shape === 'screw') { const n = normalOf(face), seat = onShape(s, [0, 0, 0]), at0 = anchor(s, FACES[face][0]), d = dot3(sub3(at0, seat), n); s = s.move(n[0] * d, n[1] * d, n[2] * d); }
+            relations.push({ kind: 'on', a: name, b: String(on.part), face });
+            leave[name] = normalOf(face);
+          }
+          if (st.between !== undefined) {
+            const fork = need(String(st.between), 'make the fork first'), fi = info.get(String(st.between));
+            if (!fi.axle) here(`"${st.between}" is not a fork; between centres a part between a fork's arms`);
+            const goal = onShape(fork.shape, fi.axle), mid = anchor(s, 'center');
+            s = s.move(goal[0] - mid[0], goal[1] - mid[1], goal[2] - mid[2]);
+            relations.push({ kind: 'between', a: name, b: String(st.between) });
+            leave[name] = scale3(unit3(sub3(onShape(fork.shape, [0, 0, 0]), onShape(fork.shape, [0, 0, 1]))), 1);
+          }
+          if (st.at !== undefined) { const [x, y, z] = n3(st.at, 'at'); s = s.move(x, y, z); }
+          parts.set(name, { name, shape: s });
+          info.set(name, { ...meta, step: st, k });
+          if (meta.axis && /^(?:pin|rod|bolt|thread|screw|lead screw|leadScrew)$/.test(String(st.shape))) leave[name] = unit3(sub3(onShape(s, [0, 0, 1]), onShape(s, [0, 0, 0])));
+          if (meta.clamps) meta.clamps.forEach((c, i) => { const cn = `${name} clamp ${i + 1}`; parts.set(cn, { name: cn, shape: c.shape }); info.set(cn, { k }); relations.push({ kind: 'on', a: cn, b: c.on }); });
+          if (meta.route) relations.push({ kind: 'route', a: name, ends: meta.route.ends, via: [...meta.route.via, ...(meta.clamps || []).map((_, i) => `${name} clamp ${i + 1}`)] });
+          if (meta.inner) { const inner = `${name} inner`; parts.set(inner, { name: inner, shape: moveLike(meta.inner, s) }); info.set(inner, { k }); relations.push({ kind: 'on', a: inner, b: name }); }
+          if (st.through !== undefined) {
+            const list = [].concat(st.through).map(String);
+            for (const t of list) { need(t, 'make the parts it goes through first'); throughs.push({ pin: name, part: t, k }); relations.push({ kind: 'through', a: name, b: t }); }
+          }
+        } else if (st.do !== undefined) {
+          const op = String(st.do);
+          if (NOT_HERE[op]) here(`Solidline has no ${NOT_HERE[op]}: use shape_build for that`);
+          const one = (key = 'part') => need(String(st[key]), 'make it first');
+          const swap = (name, s) => parts.set(name, { ...parts.get(name), shape: s });
+          switch (op) {
+            case 'hollow': { const p = one(), open = [].concat(st.open || []).map((f) => String(f).toLowerCase()); if (open.some((f) => !['top', 'bottom'].includes(f)) || open.length > 1) here('Solidline opens a hollow part at its top or its bottom, one of them'); swap(p.name, P.shell(p.shape, field('wall'), { open: open[0] })); break; }
+            case 'cut': { const p = one('from'), w = [].concat(st.with || here('give with: [parts to cut away]')).map((n) => need(String(n), 'make it first')); swap(p.name, P.cut(p.shape, ...w.map((x) => { const c = moved(x.shape, I, [0, 0, 0]); c.label = x.name; return c; }))); for (const x of w) parts.delete(x.name); break; }
+            case 'join': { const list = [].concat(st.parts || here('give parts: [...] to join')).map((n) => need(String(n), 'make it first')), into = String(st.into || list[0].name); for (const x of list) parts.delete(x.name); parts.set(into, { name: into, shape: P.join(...list.map((x) => x.shape)) }); info.set(into, info.get(list[0].name) || { k }); for (const r of relations) { if (list.some((x) => x.name === r.a)) r.a = into; if (list.some((x) => x.name === r.b)) r.b = into; } break; }
+            case 'round': case 'chamfer': { const p = one(); if (st.where && st.where !== 'all') here(`Solidline ${op === 'round' ? 'rounds' : 'bevels'} every outside edge: give where "all" or leave it out`); swap(p.name, op === 'round' ? P.fillet(p.shape, field('radius')) : P.chamfer(p.shape, field('size'))); break; }
+            case 'holes': {
+              const p = one(), b = boundsOf(p.shape), face = String(st.face || 'top').toLowerCase(), d = field('diameter');
+              if (!FACES[face]) here('face must be top, bottom, left, right, front or back');
+              const spots = st.at ? st.at : st.grid ? Array.from({ length: st.grid.count[0] * st.grid.count[1] }, (_, i) => [((i % st.grid.count[0]) - (st.grid.count[0] - 1) / 2) * st.grid.spacing[0], (Math.floor(i / st.grid.count[0]) - (st.grid.count[1] - 1) / 2) * st.grid.spacing[1]]) : st.around ? Array.from({ length: st.around.count }, (_, i) => [st.around.radius * Math.cos(i / st.around.count * 2 * Math.PI), st.around.radius * Math.sin(i / st.around.count * 2 * Math.PI)]) : [[0, 0]];
+              const k = { top: 2, bottom: 2, left: 0, right: 0, front: 1, back: 1 }[face], sign = ['top', 'right', 'back'].includes(face) ? 1 : -1;
+              const deep = st.depth === 'through' || st.depth === undefined ? b.max[k] - b.min[k] + 2 : field('depth');
+              const [u, v] = [0, 1, 2].filter((m) => m !== k), mid = b.min.map((x, m) => (x + b.max[m]) / 2);
+              const cutters = spots.map(([du, dv]) => { const c = mid.slice(); c[u] += du; c[v] += dv; c[k] = sign > 0 ? b.max[k] + 1 - deep : b.min[k] - 1; const cyl = P.cyl(d / 2, deep + 1); return (k === 2 ? cyl : k === 0 ? cyl.turn(0, 90, 0) : cyl.turn(-90, 0, 0)).move(c[0], c[1], c[2]); });
+              swap(p.name, P.cut(p.shape, ...cutters)); break;
+            }
+            case 'row': { const p = one(), sp = n3(st.spacing, 'spacing'); if (st.separate) { for (let i = 1; i < field('count'); i++) parts.set(`${p.name}_${i + 1}`, { name: `${p.name}_${i + 1}`, shape: p.shape.move(sp[0] * i, sp[1] * i, sp[2] * i) }); } else swap(p.name, P.row(p.shape, field('count'), sp)); break; }
+            case 'around': { const p = one(); if ((st.axis || 'z') !== 'z') here('Solidline copies around the z axis'); swap(p.name, P.ring(p.shape, field('count'), st.radius || 0)); break; }
+            case 'mirror': { const p = one(), pl = String(st.plane || 'yz').toLowerCase(), axis = { yz: 'x', xz: 'y', xy: 'z' }[pl] || here('plane is yz, xz or xy'); const m = P.mirror(p.shape, axis); if (st.separate) parts.set(`${p.name}_2`, { name: `${p.name}_2`, shape: m }); else swap(p.name, st.keep === false ? m : P.join(p.shape, m)); break; }
+            case 'text': { const p = one(), b = boundsOf(p.shape); if ((st.face || 'top') !== 'top') here('Solidline writes on the top face'); const t = P.text(String(st.text || here('give text')), field('size'), field('depth')), tb = boundsOf(t), mid = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2]; const placed = t.move(mid[0] - (tb.min[0] + tb.max[0]) / 2, mid[1] - (tb.min[1] + tb.max[1]) / 2, st.raised === false ? b.max[2] - st.depth : b.max[2]); swap(p.name, st.raised === false ? P.cut(p.shape, placed.move(0, 0, 0.01)) : P.join(p.shape, placed)); break; }
+            case 'pocket': {
+              const p = one(), b = boundsOf(p.shape), face = String(st.face || 'top').toLowerCase(), k = { top: 2, bottom: 2, left: 0, right: 0, front: 1, back: 1 }[face];
+              if (k === undefined) here('face must be top, bottom, left, right, front or back');
+              const deep = field('depth'), sign = ['top', 'right', 'back'].includes(face) ? 1 : -1, [u, v] = [0, 1, 2].filter((m) => m !== k), [du, dv] = st.at || [0, 0];
+              const tool = st.diameter ? P.cyl(st.diameter / 2, deep + 1) : P.box(...(Array.isArray(st.size) && st.size.length === 2 ? [st.size[0], st.size[1]] : here('give size [w, d] or diameter')), deep + 1, { r: st.round || 0 });
+              const c = b.min.map((x, m) => (x + b.max[m]) / 2); c[u] += du; c[v] += dv; c[k] = sign > 0 ? b.max[k] - deep : b.min[k] - 1;
+              const placed = (k === 2 ? tool : k === 0 ? tool.turn(0, 90, 0) : tool.turn(-90, 0, 0)).move(c[0], c[1], c[2]);
+              if (st.name) placed.label = String(st.name);
+              swap(p.name, P.cut(p.shape, placed)); break;
+            }
+            case 'knurl': case 'coil': case 'ticks': case 'groove': { const p = one(); swap(p.name, P[op](p.shape, st)); break; }
+            case 'studs': { const p = one(), b = boundsOf(p.shape), g = st.grid || { count: [1, 1], spacing: [0, 0] }, stud = P.cyl(field('diameter') / 2, field('height')); swap(p.name, P.join(p.shape, P.grid(stud, g.count[0], g.count[1], g.spacing[0], g.spacing[1]).move((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, b.max[2]))); break; }
+            default: here(`operation "${op}" is not known; Solidline does hollow, cut, join, round, chamfer, holes, pocket, row, around, mirror, text, studs, knurl, coil, ticks and groove`);
+          }
+        } else if (st.joint !== undefined) jointSteps.push({ st, k, here });
+        else if (st.study !== undefined) P.study(String(st.study), st.drive, { frames: st.frames, loop: st.loop });
+        else if (st.target !== undefined) P.target(String(st.target), String(st.metric || here('give metric')), { min: st.min, max: st.max });
+        else here('a step is {make: ...}, {do: ...}, {joint: ...}, {study: ...} or {target: ...}');
+      } catch (e) { if (/^step \d+/.test(e.message)) throw e; here(e.message); }
+    });
+
+    // Joints: hinges and slides between two parts (parent first); a hinge with no origin turns about the pin that goes
+    // through both. Couplings name the two parts and find their joints.
+    const jointOf = new Map();
+    const pinBetween = (a, b) => throughs.map((t) => t.pin).find((p) => throughs.some((t) => t.pin === p && t.part === a) && throughs.some((t) => t.pin === p && t.part === b)) || [a, b].find((p) => throughs.some((t) => t.pin === p && t.part === (p === a ? b : a)));
+    for (const { st, k, here } of jointSteps) {
+      try {
+        const kind = String(st.joint).toLowerCase(), pair = Array.isArray(st.between) && st.between.length === 2 ? st.between.map(String) : here('between is [first part, second part]');
+        for (const n of pair) if (!parts.has(n)) here(`there is no part "${n}" (the parts are ${[...parts.keys()].map((x) => `"${x}"`).join(', ')})`);
+        if (kind === 'hinge' || kind === 'slide') {
+          const pin = pinBetween(pair[0], pair[1]);
+          let axis = typeof st.axis === 'string' ? AXES[st.axis.toLowerCase()] || here('axis is x, y, z or [x, y, z]') : st.axis;
+          let origin = st.origin || st.at;
+          if (pin && (!axis || !origin)) { const s = parts.get(pin).shape, lo = onShape(s, [0, 0, 0]), hi = onShape(s, [0, 0, 1]); axis = axis || unit3(sub3(hi, lo)); if (!origin) { const b = boundsOf(s); origin = b.min.map((v, m) => (v + b.max[m]) / 2); } }
+          if (kind === 'hinge' && !origin) here('give origin, the point the hinge turns about, or a pin with through both parts');
+          const name = String(st.name || pair[1]);
+          // A pin through both: it turns with neither, so it is fixed to the first part.
+          joint(kind, name, pair[0], pair[1], { at: origin || [0, 0, 0], axis: axis || [0, 0, 1], limits: st.limits, home: st.home });
+          jointOf.set(pair[1], name);
+          if (pin && pin !== pair[0] && pin !== pair[1] && !motion.joints.some((j) => j.child === pin)) joint('fix', `fix ${pin}`, pair[0], pin, {});
+        } else if (kind === 'fixed') { joint('fix', `fix ${pair[1]}`, pair[0], pair[1], {}); }
+        else if (['gear', 'belt', 'screw', 'rack'].includes(kind)) {
+          const [ja, jb] = pair.map((n) => jointOf.get(n) || here(`"${n}" turns on no hinge or slide yet: give its joint before the ${kind}`));
+          const ia = info.get(pair[0]) || {}, ib = info.get(pair[1]) || {};
+          if (kind === 'gear') P.gears(ja, jb, st.teeth?.[0] || ia.teeth || here('give teeth: [first, second]'), st.teeth?.[1] || ib.teeth || here('give teeth: [first, second]'), { inside: !!(ia.inside || ib.inside) });
+          else if (kind === 'belt') P.belt(ja, jb, st.teeth?.[0] || ia.teeth || here('give teeth: [first, second]'), st.teeth?.[1] || ib.teeth || here('give teeth: [first, second]'));
+          else if (kind === 'screw') P.screwDrive(ja, jb, st.lead || P.LEAD);
+          else P.rackDrive(ja, jb, st.radius || (ia.teeth && ia.module ? (ia.teeth * ia.module) / 2 : here('give radius, the gear\'s pitch radius')));
+        } else here('joint is hinge, slide, fixed, gear, belt, screw or rack');
+      } catch (e) { if (/^step \d+/.test(e.message)) throw e; here(e.message); }
+    }
+    // A part made on another moves with it, unless a joint already moves it (or it carries the other).
+    const parentOf = (n) => motion.joints.find((j) => j.child === n)?.parent;
+    const above = (a, b) => { for (let at = parentOf(b), guard = 0; at && guard < 99; at = parentOf(at), guard++) if (at === a) return true; return false; };
+    for (const r of relations) if ((r.kind === 'on' || r.kind === 'between') && parts.has(r.a) && parts.has(r.b) && !parentOf(r.a) && !above(r.a, r.b) && r.a !== r.b) joint('fix', `fix ${r.a}`, r.b, r.a, {});
+    // Holes for what goes through: a part that turns on the pin gets a running gap, one fixed to it a tight fit.
+    for (const { pin, part, k } of throughs) {
+      const pi = info.get(pin), loose = jointOf.has(part) || jointOf.has(pin);
+      let cutter = parts.get(pin).shape;
+      if (loose && pi?.axis) cutter = pinCutter(pi.step, cutter) || cutter;
+      cutter = moved(cutter, I, [0, 0, 0]); cutter.label = pin; cutter.through = true;
+      parts.set(part, { ...parts.get(part), shape: P.cut(parts.get(part).shape, cutter) });
+    }
+    const materials = spec.materials || {};
+    const list = [...parts.values()].map((p) => { const m = materials[p.name] || {}, preset = String(m.preset || '').toLowerCase(), mat = PRESETS[preset] || (P.MATERIALS[preset] ? preset : ''); return P.part(p.name, p.shape, { material: mat || undefined, colour: m.color }); });
+    list.relations = relations;
+    list.leave = leave;
+    list.order = spec.steps.filter((st) => st.make !== undefined).map((st) => String(st.make)).flatMap((n) => [n, ...[...parts.keys()].filter((x) => x.startsWith(`${n} `))]).filter((n, i, all) => parts.has(n) && all.indexOf(n) === i);
+    return list;
+  };
+  // The same pin made a running gap larger, wherever it was placed, to cut the hole it turns in.
+  const pinCutter = (st, pin) => {
+    const own = st.radius || (st.diameter ? st.diameter / 2 : 0) || (st.size && SIZES[String(st.size).toUpperCase()] ? SIZES[String(st.size).toUpperCase()].d / 2 : 0), r = own + P.CLEAR, h = (st.height ?? st.length ?? 0) + 2;
+    if (!own || !h) return null;
+    const c = P.cyl(r, h), q = app(pin.R, [0, 0, /screw/.test(String(st.shape)) ? -(h - 1) : -1]);
+    c.R = pin.R; c.t = [pin.t[0] + q[0], pin.t[1] + q[1], pin.t[2] + q[2]];
+    return c;
+  };
+  const onShape = (s, p) => { const q = app(s.R, p); return [q[0] + s.t[0], q[1] + s.t[1], q[2] + s.t[2]]; };
+  const moveLike = (inner, outer) => { const n = shape(inner.kind, inner.a, inner.kids); n.R = outer.R; n.t = outer.t.slice(); return n; };
+  const arcThrough = (a, b, c) => {
+    const ab = sub3(b, a), ac = sub3(c, a), nrm = cross3(ab, ac), n2 = dot3(nrm, nrm);
+    if (n2 < 1e-12) return [a, b, c];
+    const centre = a.map((v, m) => v + (cross3(nrm, ab)[m] * dot3(ac, ac) + cross3(ac, nrm)[m] * dot3(ab, ab)) / (2 * n2));
+    const r = Math.hypot(...sub3(a, centre)), u = unit3(sub3(a, centre)), w = unit3(cross3(unit3(nrm), u));
+    const ang = (p) => { const d = sub3(p, centre); let t = Math.atan2(dot3(d, w), dot3(d, u)); if (t < 0) t += 2 * Math.PI; return t; };
+    const tb = ang(b), tc = ang(c), end = tb <= tc ? tc : tc - 2 * Math.PI, n = Math.max(8, Math.ceil(Math.abs(end) / (Math.PI / 30)));
+    return Array.from({ length: n + 1 }, (_, i) => { const t = (end * i) / n; return centre.map((v, m) => v + r * (Math.cos(t) * u[m] + Math.sin(t) * w[m])); });
   };
   return P;
 }

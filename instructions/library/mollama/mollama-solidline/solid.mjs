@@ -1,0 +1,353 @@
+#!/usr/bin/env node
+// Solidline's engine: builds an object from a script or a parts form on the kit, checks it, and writes its files.
+//   node solid.mjs build <object.js | object.json> [--name x] [--plan plan.json] [--size "w x d x h"] [--parts "plan lines"]
+//                        [--out output] [--preview solid-preview.obj]
+// Prints the report, then one line, SOLID {json}, for programs that read it. Needs Node 18 or later and nothing else.
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const read = (file) => fs.readFileSync(path.join(HERE, file), 'utf8');
+const round = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
+const clip = (text, most) => (String(text).length > most ? `${String(text).slice(0, most - 1)}…` : String(text));
+
+// The kit, in this program's own context (manifold takes only arrays made here).
+export const loadKit = async () => {
+  const S = new Function(`${read('kit/solid.js')}\nreturn SolidKit;`)()({ mk: () => ({}), disposer: () => ({}) });
+  const { ModelKit, PartKit } = new Function(`${read('kit/model.js')}\nreturn { ModelKit, PartKit };`)();
+  const { default: Module } = await import(pathToFileURL(path.join(HERE, 'kit', 'manifold.mjs')).href);
+  const wasm = await Module(); wasm.setup();
+  return { S, P: PartKit(S, { model: ModelKit(wasm) }) };
+};
+
+// A script that cannot be read says where before anything runs. A script ending too soon names the bracket left open.
+export const writingFault = (code) => {
+  const lines = String(code).split('\n');
+  try {
+    new vm.Script(`(function (P) {\n${code}\n})`, { filename: 'object.js' });
+    return null;
+  } catch (error) {
+    let at = (Number((String(error.stack || '').match(/^object\.js:(\d+)/) || [])[1]) || 0) - 1;
+    let open = '';
+    if (/end of input/i.test(error.message)) {
+      const stack = [], pairs = { ')': '(', ']': '[', '}': '{' };
+      lines.forEach((line, n) => {
+        const bare = line.replace(/\/\/.*$/, '').replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
+        for (const ch of bare) { if ('([{'.includes(ch)) stack.push([ch, n + 1]); else if (pairs[ch] && stack.length && stack.at(-1)[0] === pairs[ch]) stack.pop(); }
+      });
+      if (stack.length) { at = stack.at(-1)[1]; open = ` The ${stack.at(-1)[0]} on line ${at} is never closed: close it, or the script was cut off and its end must be sent with solid_change add.`; }
+    }
+    if (at < 1 || at > lines.length) at = Math.min(Math.max(at, 0), lines.length);
+    const near = at > 0 ? `\n${lines.slice(Math.max(0, at - 3), at + 2).map((text, index) => `${String(Math.max(1, at - 2) + index).padStart(4)}: ${clip(text, 200)}`).join('\n')}` : '';
+    return `The script cannot be read: ${error.message}${at > 0 ? ` (line ${at}; the mistake may be on a line just above it)` : ''}.${open}${near}`;
+  }
+};
+
+// Two slips a change leaves behind, mended before the script runs: a one-line declaration written again keeps only its
+// last version, and a second list of parts after the returned one is taken out.
+export const slips = (source) => {
+  let lines = String(source).split('\n');
+  const said = [], at = new Map();
+  lines.forEach((line, n) => { const m = /^(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=.*;\s*(?:\/\/.*)?$/.exec(line); if (m) at.set(m[1], [...(at.get(m[1]) || []), n]); });
+  const drop = new Set();
+  for (const [name, places] of at) if (places.length > 1) { places.slice(0, -1).forEach((n) => drop.add(n)); said.push(name); }
+  if (drop.size) lines = lines.filter((_, n) => !drop.has(n));
+  const start = lines.findIndex((line) => /^\s*return\s*\[/.test(line));
+  const end = start >= 0 ? lines.findIndex((line, n) => n > start && /^\s*\];?\s*$/.test(line)) : -1;
+  let tail = false;
+  if (end >= 0 && end < lines.length - 1 && lines.slice(end + 1).some((line) => line.trim()) && lines.slice(end + 1).every((line) => !line.trim() || /^\s*(?:P\.part\(.*\),?|\];?)\s*$/.test(line))) { lines = lines.slice(0, end + 1); tail = true; }
+  return { code: lines.join('\n'), said, tail };
+};
+
+export const planSize = (text) => {
+  const numbers = (String(text || '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter((one) => one > 0);
+  return numbers.length >= 3 ? numbers.slice(0, 3) : null;
+};
+
+// The plan against the object built: its overall size side by side (x, y, z, not sorted, so a wheel lying flat that
+// should stand is found), every part the plan names among the parts built, and a part named as a shell that is solid.
+const HOLLOW_NAME = /\b(?:shade|cup|mug|bowl|pot|vase|bucket|tube|pipe|hood|housing|shell|funnel)s?\b|(?<=_)(?:shade|cup|bowl|pot|tube|pipe|hood|housing|shell)\b/i;
+export const planFaults = (input, facts) => {
+  const faults = [];
+  const plan = String(input?.parts ?? '').trim(), planned = planSize(input?.size), measured = facts?.size;
+  if ((!plan || !planned) && !input?.form) faults.push('Give the plan with the build: parts (one line a part: name, size in mm, where it sits, what it joins) and size (the whole object, width × depth × height in mm), so it can be checked against what you meant.');
+  if (planned && Array.isArray(measured) && measured.length === 3) {
+    const names = ['wide (x)', 'deep (y)', 'tall (z)'];
+    const off = [0, 1, 2].filter((k) => planned[k] > 0 && (measured[k] < planned[k] * 0.6 || measured[k] > planned[k] * 1.6));
+    const upright = measured[2] > planned[2] * 1.25 && (measured[0] < planned[0] * 0.75 || measured[1] < planned[1] * 0.75)
+      ? (facts?.parts || []).filter((one) => Array.isArray(one.size) && one.size[2] >= 2.5 * Math.max(one.size[0], one.size[1])).map((one) => `${one.name} (${one.size.map((v) => Math.round(v)).join(' × ')} mm)`) : [];
+    if (upright.length) faults.push(`${upright.join(', ')} ${upright.length === 1 ? 'stands' : 'stand'} straight up, which makes the object too tall and too narrow. A part that should reach out sideways or lean is turned before it is placed: .turn(0, 90, 0) lays it along x, .turn(0, 60, 0) leans it 60 degrees.`);
+    if (off.length) faults.push(`It is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, but the plan says ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}. Every shape starts standing upright: a part that should lie on its side (a wheel on its rim, an axle across, an arm reaching out) needs .turn(...), such as P.cyl(r, w).turn(90, 0, 0) for a wheel. Compare the views below with the object.`);
+  }
+  for (const one of facts?.parts || []) {
+    const box = Array.isArray(one.size) ? one.size.reduce((a, b) => a * b, 1) : 0;
+    if (HOLLOW_NAME.test(String(one.name)) && box > 0 && Number(one.volume) > box * 0.2) faults.push(`${one.name} is solid all through, but a ${String(one.name).match(HOLLOW_NAME)[0].toLowerCase()} is a thin shell. Hollow it: P.tube(outer, inner, h) for a straight one, or cut a slightly smaller copy out of it, such as P.cut(P.cone(r1, r2, h), P.cone(r1 - 2, r2 - 2, h + 2).move(0, 0, -1)).`);
+  }
+  const built = (facts?.parts || []).map((one) => String(one.name).toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const missing = plan.split(/\r?\n/).map((line) => line.replace(/^[\s*\-\d.)]+/, '').split(/[:–]| - /)[0].trim()).filter((name) => name.length >= 3)
+    .filter((name) => { const key = name.toLowerCase().replace(/[^a-z0-9]/g, ''); return key && !built.some((one) => one.includes(key) || key.includes(one)); });
+  if (missing.length) faults.push(`The plan names ${missing.join(', ')}, but no part is called that. Build each as its own part, or take it out of the plan.`);
+  return faults;
+};
+
+// The plan's joins against what the solids really touch: a part joined to none of the parts its plan line names,
+// directly or through one piece between (a pin, a bolt), is placed wrong. Words that also say where (base, top) are left.
+const PLAN_COMMON = new Set(['base', 'body', 'side', 'sides', 'front', 'back', 'face', 'edge', 'head', 'ring', 'plate', 'frame', 'shell', 'main', 'center', 'centre', 'bottom', 'cover', 'stand', 'core', 'case']);
+export const joinFaults = (plan, parts, pairs) => {
+  const squash = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const names = parts.map((p) => p.name), keyOf = new Map(names.map((name) => [name, squash(name)])), touching = new Map(names.map((name) => [name, new Set()]));
+  for (const pair of pairs) if (pair.is !== 'NEAR_GAP') { touching.get(pair.a)?.add(pair.b); touching.get(pair.b)?.add(pair.a); }
+  const faults = [];
+  for (const line of String(plan || '').split(/\r?\n/)) {
+    const [head, ...rest] = line.split(/[:–]| - /);
+    const own = names.filter((name) => keyOf.get(name).length >= 3 && squash(head) === keyOf.get(name));
+    if (own.length !== 1) continue;
+    const self = own[0], text = squash(rest.join(' '));
+    const named = names.filter((name) => name !== self && keyOf.get(name).length >= 4 && !PLAN_COMMON.has(keyOf.get(name)) && text.includes(keyOf.get(name)));
+    if (!named.length) continue;
+    const near = touching.get(self) || new Set();
+    const between = (mid) => /pin|bolt|screw|axle|hinge|shaft|nut|washer|rivet|dowel|fork|clevis|bracket|joint|bearing|spacer|collar|clip/i.test(mid);
+    const reached = named.some((other) => near.has(other) || [...near].some((mid) => between(mid) && touching.get(mid)?.has(other)));
+    if (!reached) faults.push(`${self} should join ${named.join(' and ')} by the plan, but it touches ${near.size ? [...near].join(', ') : 'nothing'}. Place it with P.place against ${named[0]}.`);
+  }
+  return faults;
+};
+
+// A part a form puts on another must touch it, and a pin must touch (or run a gap of P.CLEAR in) what it goes through.
+export const formFaults = (relations, pairs) => {
+  const near = (a, b) => (pairs || []).find((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a));
+  const faults = [];
+  for (const r of relations || []) {
+    const pair = near(r.a, r.b);
+    if (r.kind === 'on' && !(pair && pair.is !== 'NEAR_GAP')) faults.push(`${r.a} is on ${r.b} by the form, but they do not touch${pair ? ` (${pair.gap} mm apart)` : ''}. A step after it changed one of them: give ${r.a} its on again, or set its offset.`);
+    if (r.kind === 'through' && !(pair && (pair.is !== 'NEAR_GAP' || pair.gap <= 0.35))) faults.push(`${r.a} goes through ${r.b} by the form, but it does not reach it. Give ${r.a} the same between, or place it on the line through ${r.b}.`);
+    if (r.kind === 'route') {
+      for (const end of r.ends) { const p = near(r.a, end); if (!(p && (p.is !== 'NEAR_GAP' || p.gap <= 0.35))) faults.push(`${r.a} should start or end at ${end}, but it does not reach it: give the port as the face of ${end} it leaves from (at).`); }
+      const allowed = new Set([...r.ends, ...r.via]);
+      for (const p of pairs || []) if (p.is === 'CROSSING' && (p.a === r.a || p.b === r.a)) { const other = p.a === r.a ? p.b : p.a; if (!allowed.has(other)) faults.push(`${r.a} passes through ${other} (${round(p.overlap)} mm³): route it past ${other} with via, on the side it should run along.`); }
+    }
+  }
+  return faults;
+};
+
+// What the motion study found, in words, and what a viewer needs to play it. A motion that cannot run, a collision, a
+// loop that cannot close, a joint off its parts and a missed target are faults; the rest are notes.
+export const motionReport = (m) => {
+  const empty = { faults: [], notes: [], lines: [], play: null };
+  if (!m) return empty;
+  if (m.problems?.length) return { ...empty, faults: [`The parts cannot move: ${m.problems.join('; ')}.`] };
+  const unit = (j) => (m.joints.find((x) => x.name === j)?.kind === 'slide' ? ' mm' : '°');
+  const lines = [`Motion: ${m.joints.map((j) => (j.kind === 'fix' ? `${j.child} fixed to ${j.parent}` : `${j.name} (${j.kind}, ${j.child} on ${j.parent}${j.limits ? `, ${j.limits.map(round).join(' to ')}${unit(j.name)}` : ''})`)).join('; ')}${m.couplings.length ? `; ${m.couplings.map((c) => `${c.driven} driven by ${c.driver} (${c.kind}, ${Number(c.ratio).toLocaleString('en-GB', { maximumSignificantDigits: 3 })})`).join('; ')}` : ''}.`];
+  for (const st of m.studies) lines.push(`Study "${st.name}", ${st.frames.length} positions: ${Object.entries(st.ranges).filter(([, [a, b]]) => b - a > 1e-6).map(([j, [a, b]]) => `${j} ${round(a)} to ${round(b)}${unit(j)}`).join(', ') || 'nothing moved'}; ${st.hits.length ? `${st.hits.length} ${st.hits.length === 1 ? 'collision' : 'collisions'}` : 'no part passes into another'}.`);
+  for (const t of m.targets || []) if (t.value !== undefined) lines.push(`Target "${t.label}": ${t.metric} = ${round(t.value)}, ${t.met ? 'met' : 'missed'}.`);
+  const name = (n) => String(n).replace(/\s+/g, '_');
+  const play = m.studies.length ? { joints: m.joints.map((j) => ({ ...j, parent: name(j.parent), child: name(j.child) })), couplings: m.couplings, studies: m.studies.map((st) => ({ name: st.name, drive: Object.keys(st.drive), frames: st.frames })) } : null;
+  return { faults: m.issues.filter((i) => i.fault).map((i) => i.text), notes: m.issues.filter((i) => !i.fault).map((i) => `Note: ${i.text}`), lines, play };
+};
+
+// The engineering plan, checked: every motion has a joint; every joint and every join the assembly names is held by a
+// fastener, a fit or a joint; the fasteners named exist; every part reaches the base through what holds it; the sizes
+// match the real numbers the plan rests on (within 15%).
+export const ROLES = ['base', 'structure', 'mechanism', 'controls', 'subject', 'housing', 'fasteners'];
+const HOLDS = /\b(?:screw|bolt|pin|axle|rivet|nail|dowel|fit|press|glue|weld|snap|clip|joint|hinge|thread|magnet|tape|key)\b/i;
+export const engineeringFaults = (plan, facts, motion) => {
+  if (!plan || typeof plan !== 'object') return [];
+  const faults = [], names = (facts.parts || []).map((p) => p.name), has = new Set(names), joints = motion?.joints || [];
+  const roles = plan.parts && typeof plan.parts === 'object' ? plan.parts : {};
+  const listed = Object.entries(roles).flatMap(([role, list]) => [].concat(list || []).map((n) => [role, String(n)]));
+  const unknownRoles = Object.keys(roles).filter((role) => !ROLES.includes(role));
+  if (unknownRoles.length) faults.push(`The plan's parts are grouped by role: ${ROLES.join(', ')}; ${unknownRoles.join(', ')} ${unknownRoles.length === 1 ? 'is' : 'are'} not one.`);
+  const absent = listed.filter(([, n]) => !has.has(n)).map(([, n]) => n);
+  if (absent.length) faults.push(`The plan lists ${absent.join(', ')}, but no part is called that${names.length ? ` (the parts are ${names.join(', ')})` : ''}.`);
+  for (const m of [].concat(plan.moves || [])) {
+    const what = String(m?.joint || m?.part || m?.what || '');
+    if (what && !joints.some((j) => j.kind !== 'fix' && (j.name === what || j.child === what))) faults.push(`The plan says ${what} moves${m.range ? ` (${JSON.stringify(m.range)})` : ''}, but no joint moves it: give it a hinge or a slide.`);
+  }
+  const assembly = [].concat(plan.assembly || []);
+  const joined = (a, b) => assembly.find((s) => Array.isArray(s?.join) && s.join.map(String).includes(a) && s.join.map(String).includes(b));
+  for (const j of joints) if (j.kind === 'hinge' || j.kind === 'slide') { const s = joined(j.parent, j.child); if (!s || !HOLDS.test(String(s.by || ''))) faults.push(`Joint ${j.name} (${j.parent} to ${j.child}) is not held in the plan's assembly: add {"join": ["${j.parent}", "${j.child}"], "by": "pin" (or a screw, a fit...)}.`); }
+  for (const s of assembly) {
+    if (!Array.isArray(s?.join) || s.join.length !== 2) continue;
+    const [a, b] = s.join.map(String);
+    for (const n of [a, b]) if (!has.has(n)) faults.push(`The assembly joins ${a} and ${b}, but there is no part ${n}.`);
+    if (!HOLDS.test(String(s.by || ''))) faults.push(`The assembly joins ${a} and ${b} by ${s.by ? `"${s.by}"` : 'nothing'}: say what holds them (a screw, a pin, a fit, glue, a snap).`);
+    if (s.fastener && !has.has(String(s.fastener))) faults.push(`The assembly fastens ${a} and ${b} with ${s.fastener}, but there is no part ${s.fastener}: build it, or name the part that does.`);
+  }
+  for (const f of [].concat(roles.fasteners || [])) if (has.has(String(f)) && !assembly.some((s) => String(s?.fastener) === String(f) || (Array.isArray(s?.join) && s.join.map(String).includes(String(f))))) faults.push(`${f} is a fastener in the plan, but the assembly does not say what it holds.`);
+  // The load path: from the base, through touching parts, joints and fixings, every part must be reached.
+  const edges = new Map(names.map((n) => [n, new Set()]));
+  const link = (a, b) => { edges.get(a)?.add(b); edges.get(b)?.add(a); };
+  for (const p of facts.pairs || []) if (p.is !== 'NEAR_GAP' || p.gap <= 0.35) link(p.a, p.b);
+  for (const j of joints) link(j.parent, j.child);
+  const base = [].concat(roles.base || []).map(String).filter((n) => has.has(n));
+  const start = base.length ? base : [...(facts.parts || [])].sort((a, b) => a.min[2] - b.min[2]).slice(0, 1).map((p) => p.name);
+  const seen = new Set(start), todo = [...start];
+  while (todo.length) for (const next of edges.get(todo.pop()) || []) if (!seen.has(next)) { seen.add(next); todo.push(next); }
+  const loose = names.filter((n) => !seen.has(n));
+  if (loose.length && names.length > 1) faults.push(`${loose.join(', ')} ${loose.length === 1 ? 'is' : 'are'} held by nothing that reaches the base (${start.join(', ')}): ${loose.length === 1 ? 'it rests' : 'they rest'} only on each other, or on nothing.`);
+  for (const t of [].concat(plan.truth || [])) {
+    const part = (facts.parts || []).find((p) => p.name === String(t?.part));
+    if (!t || typeof t.value !== 'number') continue;
+    if (!part) { if (t.part) faults.push(`The plan's truth is about ${t.part}, but there is no part ${t.part}.`); continue; }
+    const s = part.size, sorted = [...s].sort((a, b) => b - a), measure = String(t.measure || 'size').toLowerCase();
+    const got = { width: s[0], depth: s[1], height: s[2], diameter: sorted[0], length: sorted[0], size: sorted[0], thickness: sorted[2] }[measure];
+    if (got === undefined) { faults.push(`The plan's truth measures ${t.part} by ${measure}; use width, depth, height, diameter, length or thickness.`); continue; }
+    if (Math.abs(got - t.value) > Math.max(0.15 * t.value, 0.5)) faults.push(`${t.part} is ${round(got)} mm in ${measure}, but the plan's truth says ${round(t.value)} mm${t.source ? ` (${t.source})` : ''}.`);
+  }
+  return faults;
+};
+
+// After a clean build: the real details the object has that the build lacks. Said once, never a reason to fail.
+export const detailNotes = (plan, facts, described) => {
+  const out = [], names = (facts.parts || []).map((p) => p.name), roleOf = new Map();
+  for (const [role, list] of Object.entries(plan?.parts || {})) for (const n of [].concat(list || [])) roleOf.set(String(n), role);
+  for (const p of facts.parts || []) {
+    const d = described[p.name] || {}, role = roleOf.get(p.name) || '', big = Math.max(...p.size) >= 30;
+    if (big && !d.rounded && ['base', 'structure', 'housing', ''].includes(role) && d.square) out.push(`${p.name} has sharp edges all round: real ones are rounded or chamfered (do round / P.fillet, or chamfer).`);
+    if (/base|plate|bracket|mount|foot|feet/i.test(p.name) && p.genus === 0) out.push(`${p.name} has no holes: what fixes it down or holds the parts on it (holes, with screws)?`);
+    if (/knob|dial|handle|grip|wheel nut|thumb/i.test(p.name) && !(d.marks || []).includes('knurl')) out.push(`${p.name} is gripped: a real one is knurled or ribbed (P.knurl).`);
+    if (/spring/i.test(p.name) && !(d.marks || []).includes('coil')) out.push(`${p.name} should show its coils (P.coil).`);
+    if (/scale|ruler|gauge|dial/i.test(p.name) && !(d.marks || []).includes('ticks')) out.push(`${p.name} reads a value: give it its ticks (P.ticks).`);
+  }
+  const fasteners = names.filter((n) => /screw|bolt|pin|rivet|nut|dowel/i.test(n) || roleOf.get(n) === 'fasteners');
+  if (names.length >= 3 && !fasteners.length) out.push('Nothing holds the parts together: the real object has screws, pins, a fit or glue at its joins. Add them as parts (screw, pin, bolt) and say so in the assembly.');
+  if (fasteners.some((n) => /screw|bolt/i.test(n)) && !names.some((n) => /washer/i.test(n))) out.push('A screw or bolt usually has a washer under its head (washer).');
+  return out.slice(0, 8);
+};
+
+export const CRITIC = 'Before you say it is done, compare the three views (and the photograph\'s outline, if you looked the object up) with your plan, and say in one line what still differs.';
+
+const VIEW_ORDER = ['front', 'side', 'top'];
+// Runs a script or a form, checks it, writes its files. Returns everything a caller needs to report it.
+export const build = async ({ source, form = null, name = 'object', plan = null, size = '', parts = '', out = 'output', preview = null, page = true }) => {
+  const { P } = await loadKit();
+  let given;
+  try {
+    if (form) given = P.build(form);
+    else {
+      const unreadable = writingFault(source);
+      if (unreadable) return { error: unreadable, unreadable: true };
+      const made = [], part = P.part;
+      P.part = (...a) => { const p = part(...a); made.push(p); return p; };
+      try {
+        const fn = vm.runInNewContext(`(function (P) {\n${source}\n})`, { Math, console }, { filename: `${name}.js`, lineOffset: -1 });
+        given = fn(P);
+      } catch (e) {
+        const at = String(e && e.stack || '').match(new RegExp(`${name.replace(/[^\w]/g, '\\$&')}\\.js:(\\d+)`));
+        return { error: String(e && e.message || e), line: at ? Number(at[1]) : null };
+      }
+      if (!(Array.isArray(given) && given.length)) given = made;
+    }
+  } catch (e) { return { error: String(e && e.message || e) }; }
+  const relations = Array.isArray(given) && Array.isArray(given.relations) ? given.relations : null;
+  const list = (Array.isArray(given) ? given.flat(3) : []).filter(Boolean);
+  if (!list.length || list.some((p) => !p || !p.shape)) return { error: 'the script gave no parts: end it with return [P.part(name, shape), ...], one part for each piece' };
+  const seen = new Set();
+  for (const p of list) { if (seen.has(p.name)) return { error: `two parts are both called "${p.name}": give every part its own name` }; seen.add(p.name); }
+  let check;
+  try { check = P.check(list); } catch (e) { return { error: `the parts could not be made into solids: ${String(e && e.message || e)}` }; }
+  fs.mkdirSync(out, { recursive: true });
+  const files = [];
+  const write = (file, data) => { fs.writeFileSync(path.join(out, file), data); files.push(file); };
+  write(`${name}.stl`, Buffer.from(P.files(list, 'stl')));
+  write(`${name}.glb`, Buffer.from(P.files(list, 'glb')));
+  write(`${name}.3mf`, Buffer.from(P.files(list, '3mf')));
+  write(form ? `${name}.json` : `${name}.js`, form ? JSON.stringify(form, null, 1) : source);
+  const obj = P.files(list, 'obj', { plain: true });
+  if (preview) fs.writeFileSync(preview, obj);
+  const lo = [0, 1, 2].map((k) => Math.min(...check.parts.map((p) => p.min[k]))), hi = [0, 1, 2].map((k) => Math.max(...check.parts.map((p) => p.min[k] + p.size[k])));
+  let views = null;
+  try { views = P.views(list, { cols: 36, rows: 18 }); } catch { views = null; }
+  let motion = null;
+  if (P.motionGiven()) { try { motion = P.moveThrough(list); } catch (e) { motion = { ok: false, problems: [String(e && e.message || e)] }; } }
+  const facts = { views, parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)), motion, relations };
+  const described = Object.fromEntries(list.map((p) => [p.name, P.describe ? P.describe(p) : {}]));
+  const report = reportOf({ facts, plan, size, parts, form: !!form, described });
+  report.scene = sceneOf({ name, facts, plan, play: report.play, order: given.order, leave: given.leave });
+  try { const bom = check.parts.map((p) => ({ name: p.name, count: Math.max(1, p.pieces), material: p.material || 'pla', size: p.size.map((v) => Math.round(v * 10) / 10).join(' × ') })); const o2 = { title: name, bom, facts: `${check.parts.length} parts · ${round(report.scene.info.mass)} g` }; write(`${name}-drawing.svg`, P.sheet(list, o2)); write(`${name}-drawing.pdf`, Buffer.from(P.sheetPdf(list, o2))); } catch { /* the 3D files still stand */ }
+  if (page) { try { write(`${name}.html`, pageOf(obj, report.scene, name)); } catch { /* the page is extra */ } }
+  return { name, facts, report, files };
+};
+
+// What the viewer draws besides the parts: the joints and studies to play, each part's role (one accent: the subject),
+// the order it goes together in and the way each part leaves, the housings Open fades, and the frame's title and facts.
+const FASTENER = /screw|bolt|nut|washer|pin|rivet|dowel|clamp/i, HOUSING = /housing|shell|cover|casing|case|hood|lid|enclosure/i;
+export const sceneOf = ({ name, facts, plan, play, order, leave }) => {
+  const names = facts.parts.map((p) => p.name), roles = {};
+  for (const role of ROLES) for (const n of [].concat(plan?.parts?.[role] || [])) if (names.includes(String(n)) && !roles[String(n)]) roles[String(n)] = role;
+  if (Object.keys(roles).length) for (const n of names) if (!roles[n]) roles[n] = FASTENER.test(n) ? 'fasteners' : 'structure';
+  const assembled = [].concat(plan?.assembly || []).flatMap((s) => (Array.isArray(s?.join) ? s.join.map(String) : [])).concat(order || []).filter((n, i, all) => names.includes(n) && all.indexOf(n) === i);
+  const shells = names.filter((n) => [].concat(plan?.parts?.housing || []).map(String).includes(n) || HOUSING.test(n));
+  const way = { ...(leave || {}) };
+  const tidy = (n) => String(n).replace(/\s+/g, '_');
+  for (const j of play?.joints || []) { const raw = names.find((n) => tidy(n) === j.child); if (j.kind === 'slide' && raw && !way[raw]) way[raw] = j.axis; }
+  return { joints: [], couplings: [], studies: [], ...(play || {}), roles: Object.fromEntries(Object.entries(roles).map(([k, v]) => [tidy(k), v])), order: (assembled.length ? assembled : names).map(tidy), leave: Object.fromEntries(Object.entries(way).filter(([k]) => names.includes(k)).map(([k, v]) => [tidy(k), v])), shells: shells.map(tidy), info: { title: name, size: facts.size, mass: +facts.parts.reduce((t, p) => t + (p.mass || 0), 0).toFixed(1) } };
+};
+
+// The view page with the object in it: the same page the app frames, opening anywhere with readable theme colours.
+export const pageOf = (obj, play, name) => {
+  let page = read('view.html');
+  page = page.replace('/*PARTS*/', () => `\n${obj.replace(/`/g, '')}\n`);
+  if (play) page = page.replace('/*JOINTS*/', () => `\n${Buffer.from(JSON.stringify(play)).toString('base64')}\n`);
+  return page.replace('<title>Solidline</title>', () => `<title>${String(name).replace(/[<&>"]/g, '')}</title>`);
+};
+
+// Everything the report says, sorted: faults always sent back, faults sent back once (a caller may repeat them as notes),
+// notes, the measurements and views, and, after a clean build, the details and the critic's question.
+export const reportOf = ({ facts, plan, size, parts, form, described = {} }) => {
+  const n = round;
+  const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³${p.mass ? `, ${n(p.mass)} g of ${p.material}` : ''}` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}${p.cuts ? `; cut: ${p.cuts}` : ''}`);
+  const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
+  const motion = motionReport(facts.motion);
+  const planned = planFaults({ parts, size, form }, facts);
+  const shell = planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`);
+  const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault)), ...motion.faults, ...engineeringFaults(plan, facts, facts.motion)];
+  const always = [
+    ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
+    ...facts.floating.map((name) => { const near = facts.near?.[name]; return near && near.gap > 0 ? `${name} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
+  ];
+  const notes = [...motion.notes, ...shell, ...facts.parts.filter((p) => p.missed).map((p) => `Note: a cut in ${p.name} removed nothing: its cutter misses the part, usually because it was placed (moved or turned) differently from the part. Place the cutter where the hole should be.`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
+  const looks = facts.views ? ['How it looks (# is solid; compare it with the object asked for and its photograph, if one was looked up):', ...VIEW_ORDER.filter((one) => facts.views[one]).map((one) => `${one[0].toUpperCase()}${one.slice(1)}, ${n(facts.views[one].width)} × ${n(facts.views[one].height)} mm:\n${facts.views[one].grid}`)] : [];
+  const head = `Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`;
+  const details = always.length || once.length ? [] : detailNotes(plan, facts, described);
+  return { always, once, notes, head, measured, motionLines: motion.lines, looks, details, critic: CRITIC, play: motion.play };
+};
+
+// The report as one text, for an agent reading the command's output.
+export const reportText = (result) => {
+  if (result.error) return `Nothing was built: ${result.error}${result.line ? ` (line ${result.line})` : ''}`;
+  const r = result.report, faults = [...r.always, ...r.once];
+  return [
+    faults.length ? `Not built right yet. ${faults.length} to fix in ${result.name}:` : `Built ${result.name}; files in ${result.out || 'output'}: ${result.files.join(', ')}.`,
+    ...faults, r.head, ...r.measured, ...r.motionLines, ...r.notes, ...r.looks,
+    ...(r.details.length ? ['Details the real object has that this lacks (add the ones that matter):', ...r.details.map((d) => `- ${d}`)] : []),
+    ...(faults.length ? ['Fix these, run it again, and read the report again.'] : [r.critic])
+  ].join('\n');
+};
+
+const argsOf = (argv) => {
+  const o = { _: [] };
+  for (let i = 0; i < argv.length; i++) { const a = argv[i]; if (a.startsWith('--')) o[a.slice(2)] = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true; else o._.push(a); }
+  return o;
+};
+export const main = async (argv = process.argv.slice(2)) => {
+  const o = argsOf(argv);
+  const [command, file] = o._;
+  if (command !== 'build' || !file) { console.log('Usage: node solid.mjs build <object.js | object.json> [--name x] [--plan plan.json] [--size "w x d x h"] [--parts "lines"] [--out output]'); return 2; }
+  const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  let form = null, plan = null;
+  if (/\.json$/i.test(file) || /^\s*\{/.test(text)) { try { form = JSON.parse(text); } catch (e) { console.log(`Nothing was built: the form is not JSON (${e.message}).`); console.log(`SOLID ${JSON.stringify({ error: `the form is not JSON (${e.message})` })}`); return 1; } }
+  if (o.plan) { try { plan = JSON.parse(fs.readFileSync(o.plan, 'utf8')); } catch (e) { console.log(`The plan is not JSON (${e.message}); building without it.`); } }
+  if (form?.plan && !plan) plan = form.plan;
+  const name = String(o.name || form?.name || path.basename(file).replace(/\.\w+$/, '')).replace(/[^\w.-]+/g, '_');
+  const source = form ? null : slips(text).code;
+  const planned = plan?.parts && typeof plan.parts === 'object' ? Object.values(plan.parts).flat().map(String).join('\n') : '';
+  const result = await build({ source, form, name, plan, size: o.size || form?.size || plan?.size || '', parts: o.parts || planned, out: o.out || 'output', preview: o.preview || null });
+  result.out = o.out || 'output';
+  console.log(reportText(result));
+  console.log(`SOLID ${JSON.stringify(result.error ? { error: result.error, line: result.line ?? null, unreadable: !!result.unreadable } : { name: result.name, files: result.files, size: result.facts.size, parts: result.facts.parts, report: { ...result.report, play: undefined } })}`);
+  return result.error ? 1 : 0;
+};
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().then((code) => process.exit(code), (e) => { console.log(`SOLID ${JSON.stringify({ error: String(e && e.message || e) })}`); process.exit(1); });

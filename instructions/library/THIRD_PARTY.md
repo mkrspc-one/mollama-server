@@ -90,8 +90,8 @@ Taken from `.claude/skills` at commit 00c334dd4202, each page unchanged. Beside 
 
 The Solidline skill (`mollama/mollama-solidline`, Mollama's own) builds its solids with manifold-3d 4.0.0
 (https://github.com/elalish/manifold), Copyright the Manifold authors, under the Apache License 2.0 below. Its
-`manifold.js` and `manifold.wasm` are kept unchanged in `server/templates/solidline/` with its licence beside them
-(`MANIFOLD-LICENSE`) and are run only inside a sandbox.
+`manifold.js` (named `manifold.mjs`) and `manifold.wasm` are kept unchanged in `mollama/mollama-solidline/kit/` with its licence beside them
+(`MANIFOLD-LICENSE`), run by the skill's own command: in Mollama only inside a sandbox.
 
 ## MIT License
 
