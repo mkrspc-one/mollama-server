@@ -108,8 +108,14 @@ const chatAssetSchema = new mongoose.Schema({
     owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     name: { type: String, maxlength: 200 },
     kind: { type: String, maxlength: 20 },
-    data: { type: Buffer, required: true }
+    data: { type: Buffer, required: true },
+    // A file a reply made and offered: its offer and place in it, and when it is taken away (the database removes it
+    // then by itself). Specialist models have no until and stay with their chat.
+    save: { type: String, maxlength: 32, index: true },
+    index: { type: Number },
+    until: { type: Date }
 }, { timestamps: true });
+chatAssetSchema.index({ until: 1 }, { expireAfterSeconds: 0 });
 export const ChatAsset = mongoose.models.ChatAsset || mongoose.model('ChatAsset', chatAssetSchema);
 
 // The model guide from public benchmarks, one record, rebuilt weekly. Mollama's own.

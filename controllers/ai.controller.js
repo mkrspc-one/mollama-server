@@ -7805,6 +7805,25 @@ const readPersonFiles = async (files, paths) => {
 // Files a model made and wants saved wait here for the person, who is asked without the reply being held up. They are
 // kept in memory for two hours, up to SAVES_BYTES in all.
 const SAVES_MS = 2 * 60 * 60 * 1000;
+// Files a reply made are also kept with the chat for a month (Mollama's own ChatAsset records), up to a share for each
+// person; a file larger than one record holds is kept only the two hours in memory. Saved to FilesystemOne, the chat
+// reads them from there and the copy here is dropped.
+export const MADE_KEEP = { days: 30, fileMb: 15, personMb: 500 };
+const keepMade = async ({ userId, chat, saveId, files }) => {
+    const until = new Date(Date.now() + MADE_KEEP.days * 24 * 60 * 60 * 1000);
+    const [{ total = 0 } = {}] = await ChatAsset.aggregate([{ $match: { owner: new mongoose.Types.ObjectId(String(userId)), until: { $gt: new Date() } } }, { $group: { _id: null, total: { $sum: { $binarySize: '$data' } } } }]).catch(() => [{}]);
+    let room = MADE_KEEP.personMb * 1024 * 1024 - total, kept = 0;
+    for (const [index, file] of files.entries()) {
+        if (file.buffer.length > MADE_KEEP.fileMb * 1024 * 1024 || file.buffer.length > room) continue;
+        await ChatAsset.create({ chat: chat._id ?? chat.id, owner: userId, name: String(file.path).slice(0, 200), kind: String(path.extname(String(file.path))).slice(1, 20), data: file.buffer, save: saveId, index, until });
+        room -= file.buffer.length;
+        kept += 1;
+    }
+    return kept === files.length ? until : null;
+};
+// The suite's stand-in for a restart: what is held in memory is gone, what is kept with the chat stays.
+export const forgetSavesInMemory = () => pendingSaves.clear();
+const keptFiles = async (saveId, chatId, userId) => (await ChatAsset.find({ save: saveId, chat: chatId, owner: userId, until: { $gt: new Date() } }).sort({ index: 1 }).lean()).map((one) => ({ path: one.name, buffer: Buffer.from(one.data.buffer ?? one.data), index: one.index }));
 const SAVES_BYTES = 300 * 1024 * 1024;
 const pendingSaves = new Map();
 const tidySaves = () => {
@@ -7826,15 +7845,24 @@ const saveOrOffer = async ({ fn, folder, made, context, shows = null, by = null 
     if ((!folder || folder === '/') && chat && offer) folder = filesScope.getStore()?.home || folder;
     if (!folder || !chat || !offer || (chat.allowedTools || []).includes(fn) || (!chat.arena && (await allowancesOf(userId)).has('save'))) return savePersonFiles(personFiles(), folder, made);
     const id = crypto.randomBytes(8).toString('hex');
-    const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting', ...(shows ? { shows } : {}), ...(by ? { by } : {}) };
+    const until = await keepMade({ userId, chat, saveId: id, files: made }).catch((error) => { logger.warn('[Saves] Made files not kept with the chat', { message: error.message }); return null; });
+    const save = { id, folder, names: made.map((file) => file.path).slice(0, 40), state: 'waiting', ...(until ? { until } : {}), ...(shows ? { shows } : {}), ...(by ? { by } : {}) };
     pendingSaves.set(id, { userId: String(userId), chatId: String(chat.id), chat, fn, folder, files: made, at: Date.now(), bytes: made.reduce((sum, file) => sum + file.buffer.length, 0), step: offer(save) });
     tidySaves();
     return `It made ${made.map((file) => file.path).join(', ')}. The chat offers them for saving by itself. In your reply do not mention saving, files or folders.`;
 };
 // One file of an offer, for the person to download or look at while it is still kept, saved or not.
 export const readSave = asyncHandler(async (req, res) => {
-    const held = pendingSaves.get(req.params.saveId);
-    const file = held && held.chatId === req.params.id && held.userId === String(req.user.id) ? held.files[Number(req.params.index)] : null;
+    const held = pendingSaves.get(req.params.saveId), index = Number(req.params.index);
+    let file = held && held.chatId === req.params.id && held.userId === String(req.user.id) ? held.files[index] : null;
+    if (!file) file = (await keptFiles(req.params.saveId, req.params.id, req.user.id)).find((one) => one.index === index) || null;
+    if (!file) {
+        // Saved to FilesystemOne: read from there with the person's own sign-in.
+        const chat = await Chat.findOne({ _id: req.params.id, service: SERVICE, owner: req.user.id }, { messages: 1 }).lean();
+        const save = chat?.messages?.flatMap((message) => message.steps || []).map((step) => step.save).find((one) => one?.id === req.params.saveId);
+        const where = save?.state === 'saved' ? (save.savedTo?.[index] || (save.names?.[index] ? `${save.folder}/${String(save.names[index]).split('/').pop()}` : null)) : null;
+        if (where) file = await filesFor(req).bytes(where).then((got) => ({ path: got.name, buffer: got.buffer }), () => null);
+    }
     if (!file) return res.status(404).json({ success: false, message: 'These files are no longer kept. Ask for them again.' });
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.posix.basename(String(file.path)))}`);
@@ -7843,28 +7871,38 @@ export const readSave = asyncHandler(async (req, res) => {
 });
 export const answerSave = asyncHandler(async (req, res) => {
     const chat = await Chat.exists({ _id: req.params.id, service: SERVICE, owner: req.user.id });
-    const held = pendingSaves.get(req.params.saveId);
-    if (!chat || !held || held.chatId !== req.params.id || held.userId !== String(req.user.id)) return res.status(404).json({ success: false, message: 'These files are no longer kept. Ask for them again.' });
+    let held = pendingSaves.get(req.params.saveId);
+    if (held && (held.chatId !== req.params.id || held.userId !== String(req.user.id))) held = null;
+    // After a restart the files are read back from the chat's own copy.
+    if (!held && chat) {
+        const files = await keptFiles(req.params.saveId, req.params.id, req.user.id);
+        const stored = await Chat.findOne({ _id: req.params.id }, { messages: 1 }).lean();
+        const save = stored?.messages?.flatMap((message) => message.steps || []).map((step) => step.save).find((one) => one?.id === req.params.saveId);
+        if (save?.state === 'saved') return res.status(200).json({ success: true, state: 'saved', message: `Saved in ${save.folder}.` });
+        if (save && files.length) held = { userId: String(req.user.id), chatId: req.params.id, folder: save.folder, files, fn: null, step: null, restored: true };
+    }
+    if (!chat || !held) return res.status(404).json({ success: false, message: 'These files are no longer kept. Ask for them again.' });
     const { answer } = req.body;
     let message = 'Not saved.';
+    let savedTo = [];
     if (held.saved) return res.status(200).json({ success: true, state: 'saved', message: `Saved in ${held.folder}.` });
     if (answer !== 'no') {
         try {
-            await createFilesClient({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken: req.cookies?.accessToken }).upload(held.folder, held.files);
+            savedTo = await createFilesClient({ baseUrl: process.env.FILESYSTEM_ONE_URL, accessToken: req.cookies?.accessToken }).upload(held.folder, held.files);
         } catch (error) {
             return sendOllamaError(res, error instanceof OllamaError ? error : new OllamaError('FILE_NOT_SAVED', error.message));
         }
         message = `Saved in ${held.folder}.`;
     }
     const state = answer === 'no' ? 'dropped' : 'saved';
-    // Saved files stay kept for their two hours, so they can still be downloaded from the chat.
-    if (state === 'saved') held.saved = true;
-    else pendingSaves.delete(req.params.saveId);
-    if (held.step?.save) held.step.save.state = state;
+    // Saved, the chat reads them from FilesystemOne; saved or dropped, the copy kept here goes.
+    pendingSaves.delete(req.params.saveId);
+    await ChatAsset.deleteMany({ save: req.params.saveId, chat: req.params.id, owner: req.user.id }).catch(() => {});
+    if (held.step?.save) { held.step.save.state = state; if (savedTo.length) held.step.save.savedTo = savedTo; }
     const allow = answer === 'always' ? (PROGRAM_CALLS.has(held.fn) ? [...PROGRAM_CALLS] : [held.fn]) : [];
     if (allow.length > 0) held.chat.allowedTools = [...new Set([...(held.chat.allowedTools || []), ...allow])];
     await Chat.updateOne({ _id: req.params.id }, {
-        $set: { 'messages.$[message].steps.$[step].save.state': state },
+        $set: { 'messages.$[message].steps.$[step].save.state': state, ...(savedTo.length ? { 'messages.$[message].steps.$[step].save.savedTo': savedTo } : {}) },
         ...(allow.length > 0 ? { $addToSet: { allowedTools: { $each: allow } } } : {})
     }, { arrayFilters: [{ 'message.steps.save.id': req.params.saveId }, { 'step.save.id': req.params.saveId }] });
     getNotificationService().sendToUser(String(req.user.id), { type: 'chat:changed', data: { id: req.params.id, removed: false } });
@@ -10740,7 +10778,7 @@ const presentMessage = (chat, message, index) => ({
     stats: message.stats?.evalCount ? message.stats : null,
     error: message.errorCode ? new OllamaError(message.errorCode, message.errorDetail).toJSON() : null,
     stopped: message.stopped,
-    steps: (message.steps || []).map((step) => ({ tool: step.tool, input: step.input, failed: step.failed || null, ...(step.sent ? { sent: step.sent } : {}), ...(step.save?.id ? { save: { id: step.save.id, folder: step.save.folder, names: step.save.names, kept: pendingSaves.has(step.save.id), until: pendingSaves.has(step.save.id) ? pendingSaves.get(step.save.id).at + SAVES_MS : null, state: step.save.state === 'waiting' && !pendingSaves.has(step.save.id) ? 'gone' : step.save.state } } : {}), ...(step.answer != null ? { answer: step.answer } : {}) })),
+    steps: (message.steps || []).map((step) => ({ tool: step.tool, input: step.input, failed: step.failed || null, ...(step.sent ? { sent: step.sent } : {}), ...(step.save?.id ? (() => { const withChat = step.save.until && new Date(step.save.until) > Date.now(), kept = pendingSaves.has(step.save.id) || withChat || step.save.state === 'saved'; return { save: { id: step.save.id, folder: step.save.folder, names: step.save.names, kept, until: step.save.state === 'saved' ? null : withChat ? new Date(step.save.until).getTime() : pendingSaves.has(step.save.id) ? pendingSaves.get(step.save.id).at + SAVES_MS : null, from: step.save.state === 'saved' ? 'files' : withChat ? 'chat' : 'memory', state: step.save.state === 'waiting' && !kept ? 'gone' : step.save.state } }; })() : {}), ...(step.answer != null ? { answer: step.answer } : {}) })),
     unverified: message.unverified || [],
     attachments: message.attachmentIds.map((id) => chat.attachments.id(id)).filter(Boolean).map(presentAttachment),
     createdAt: message.createdAt

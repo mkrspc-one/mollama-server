@@ -1872,7 +1872,9 @@ export const createFilesClient = ({ baseUrl, accessToken }) => {
             form.append('relativePaths', JSON.stringify(entries.map((entry) => entry.path)));
             form.append('basePath', folder);
             form.append('onConflict', 'rename');
-            await call(`${root}/upload`, { method: 'POST', body: form }, 'FILE_NOT_SAVED');
+            const response = await call(`${root}/upload`, { method: 'POST', body: form }, 'FILE_NOT_SAVED');
+            const answer = await response.json().catch(() => null);
+            return Array.isArray(answer?.files) ? answer.files.map((file) => file.filePath).filter(Boolean) : [];
         },
 
         // A folder that is not there yet is made, level by level below the top (FilesystemOne makes none at the root),
