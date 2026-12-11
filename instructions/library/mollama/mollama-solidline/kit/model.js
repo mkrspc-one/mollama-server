@@ -519,6 +519,12 @@ function PartKit(S, opt) {
   P.cut = (...s) => many('cut', s);
   P.hull = (...s) => many('hull', s);
   P.place = (s, mine, on, theirs, o = {}) => {
+    if (!on || typeof on !== 'object' || Array.isArray(on) || !on.kind) {
+      const at = pointOf(mine), turn = pointOf(on);
+      if (on === null || on === undefined) return s;
+      if (at) return (turn ? s.turn(...turn) : s).move(...at);
+      fail(`P.place(s, mine, on, theirs): on must be a part made with P; to put a shape at a point, use s.move(x, y, z)`);
+    }
     const a = anchor(s, mine), b = anchor(on, theirs), g = o.gap || 0, sh = o.shift || [0, 0, 0];
     const n = String(theirs).toLowerCase(), dir = [0, 0, 0];
     for (const w of n.split(/[-+\s]+/)) { const k = WORDS[w]; if (k) dir[k[0]] = k[1]; }
@@ -1415,9 +1421,11 @@ function PartKit(S, opt) {
             const on = typeof st.on === 'string' ? { part: st.on } : st.on, face = String(on.face || 'top').toLowerCase();
             if (!FACES[face]) here(`face must be top, bottom, left, right, front or back, got ${on.face}`);
             const base = need(String(on.part), 'make the part it stands on first');
-            s = P.place(s, FACES[face][0], base.shape, FACES[face][1], { shift: on.offset ? n3(on.offset, 'on offset') : [0, 0, 0] });
+            // A gear or pulley is centred by its axis, not its outline (an odd number of teeth is lopsided).
+            const axisOff = /gear|pulley/i.test(String(st.shape)) ? (() => { const b0 = boundsOf(s), c = b0.min.map((v, m) => (v + b0.max[m]) / 2), o = onShape(s, [0, 0, 0]), nf = normalOf(face), d = sub3(c, o); return sub3(d, nf.map((v) => v * dot3(d, nf))); })() : [0, 0, 0];
+            s = P.place(s, FACES[face][0], base.shape, FACES[face][1], { shift: on.offset ? n3(on.offset, 'on offset') : [0, 0, 0] }).move(...axisOff);
             if (/^(?:screw|bolt)$/.test(String(st.shape)) && st.shape === 'screw') { const n = normalOf(face), seat = onShape(s, [0, 0, 0]), at0 = anchor(s, FACES[face][0]), d = dot3(sub3(at0, seat), n); s = s.move(n[0] * d, n[1] * d, n[2] * d); }
-            relations.push({ kind: 'on', a: name, b: String(on.part), face });
+            relations.push({ kind: 'on', a: name, b: String(on.part), face, lift: on.offset ? Math.max(0, dot3(n3(on.offset, 'on offset'), normalOf(face))) : 0 });
             leave[name] = normalOf(face);
           }
           if (st.between !== undefined) {
@@ -1533,8 +1541,34 @@ function PartKit(S, opt) {
           if (pin && pin !== pair[0] && pin !== pair[1] && !motion.joints.some((j) => j.child === pin)) joint('fix', `fix ${pin}`, pair[0], pin, {});
         } else if (kind === 'fixed') { joint('fix', `fix ${pair[1]}`, pair[0], pair[1], {}); }
         else if (['gear', 'belt', 'screw', 'rack'].includes(kind)) {
-          const [ja, jb] = pair.map((n) => jointOf.get(n) || here(`"${n}" turns on no hinge or slide yet: give its joint before the ${kind}`));
+          // A gear made on a shaft turns with the shaft: it takes the joint of the part it rides on.
+          const ridden = (n) => {
+            const up = (m) => motion.joints.find((j) => j.kind === 'fix' && j.child === m)?.parent ?? placedBy.get(m)?.on;
+            for (let m = n, hop = 0; m && hop < 8; m = up(m), hop += 1) if (jointOf.has(m)) { if (m !== n) assumed.push(`${at(k)} (${kind}): ${n} turns with ${m}, the part it is on`); return jointOf.get(m); }
+            // Else it turns with the hinged part it sits round: the same axis, through the same point.
+            const sh = parts.get(n)?.shape; if (!sh) return null;
+            const lo = onShape(sh, [0, 0, 0]), ax = unit3(sub3(onShape(sh, [0, 0, 1]), lo));
+            for (const [child, name] of jointOf) { const j = motion.joints.find((x) => x.name === name); if (!j?.at || !j.axis || j.kind !== 'hinge') continue; const a = unit3(j.axis), d = sub3(lo, j.at), off = Math.hypot(...sub3(d, a.map((v) => v * dot3(d, a)))); if (Math.abs(dot3(a, ax)) > 0.99 && off < 1) { assumed.push(`${at(k)} (${kind}): ${n} turns with ${child}, on the same axis`); return name; } }
+            return null;
+          };
+          const [ja, jb] = pair.map((n) => ridden(n) || here(`"${n}" turns on no hinge or slide yet: give it a hinge, or make it on a part that has one`));
           const ia = info.get(pair[0]) || {}, ib = info.get(pair[1]) || {};
+          if (kind === 'gear' && !(ia.inside || ib.inside)) {
+            // Two upright gears side by side: the second turns so its gaps take the first one's teeth.
+            const A = parts.get(pair[0]).shape, B = parts.get(pair[1]).shape, za = Number(st.teeth?.[0] || ia.teeth), zb = Number(st.teeth?.[1] || ib.teeth);
+            const ca = onShape(A, [0, 0, 0]), cb = onShape(B, [0, 0, 0]), ua = sub3(onShape(A, [0, 0, 1]), ca), ub = sub3(onShape(B, [0, 0, 1]), cb);
+            if (za > 0 && zb > 0 && Math.abs(unit3(ua)[2]) > 0.99 && Math.abs(unit3(ub)[2]) > 0.99) {
+              const sa = Math.sign(ua[2]), sb = Math.sign(ub[2]), xa = sub3(onShape(A, [1, 0, 0]), ca), xb = sub3(onShape(B, [1, 0, 0]), cb);
+              // A gear made with meshes already turns its teeth half a tooth inside its own frame.
+              const half = (inf, z) => (inf.step?.meshes && z % 2 === 0 ? Math.PI / z : 0);
+              const toB = Math.atan2(cb[1] - ca[1], cb[0] - ca[0]), alpha = za * (sa * (toB - Math.atan2(xa[1], xa[0])) - half(ia, za));
+              const now = zb * (sb * (toB + Math.PI - Math.atan2(xb[1], xb[0])) - half(ib, zb)), pitch = 2 * Math.PI / zb;
+              let turn = (sb * (now - (Math.PI - alpha)) / zb) % pitch; if (turn > pitch / 2) turn -= pitch; if (turn < -pitch / 2) turn += pitch;
+              const m = Number(ia.module || ib.module), apart = Math.hypot(cb[0] - ca[0], cb[1] - ca[1]), want = m * (za + zb) / 2 + P.CLEAR;
+              if (m > 0 && Math.abs(apart - want) > 0.05 && Math.abs(apart - want) < m * 2) assumed.push(`${at(k)} (gear): ${pair[0]} and ${pair[1]} are ${+apart.toFixed(2)} mm apart, centre to centre; gears of module ${m} with ${za} and ${zb} teeth run at ${+want.toFixed(2)} (with ${P.CLEAR} mm of play): move ${pair[1]}${placedBy.has(pair[1]) || motion.joints.some((j) => j.child === pair[1]) ? ' and the shaft it is on' : ''} ${+(want - apart).toFixed(2)} mm ${want > apart ? 'farther from' : 'closer to'} ${pair[0]}`);
+              if (Math.abs(turn) > 1e-4) { parts.get(pair[1]).shape = B.turn(0, 0, turn * 180 / Math.PI); assumed.push(`${at(k)} (gear): ${pair[1]} turned ${(turn * 180 / Math.PI).toFixed(1)}° so its teeth mesh with ${pair[0]}'s`); }
+            }
+          }
           if (kind === 'gear') P.gears(ja, jb, st.teeth?.[0] || ia.teeth || here('give teeth: [first, second]'), st.teeth?.[1] || ib.teeth || here('give teeth: [first, second]'), { inside: !!(ia.inside || ib.inside) });
           else if (kind === 'belt') P.belt(ja, jb, st.teeth?.[0] || ia.teeth || here('give teeth: [first, second]'), st.teeth?.[1] || ib.teeth || here('give teeth: [first, second]'));
           else if (kind === 'screw') P.screwDrive(ja, jb, st.lead || P.LEAD);

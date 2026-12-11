@@ -142,7 +142,7 @@ export const formFaults = (relations, pairs) => {
   const faults = [];
   for (const r of relations || []) {
     const pair = near(r.a, r.b);
-    if (r.kind === 'on' && !(pair && pair.is !== 'NEAR_GAP')) faults.push(`${r.a} is on ${r.b} by the form, but they do not touch${pair ? ` (${pair.gap} mm apart)` : ''}. A step after it changed one of them: give ${r.a} its on again, or set its offset.`);
+    if (r.kind === 'on' && !(pair && pair.is !== 'NEAR_GAP') && !(r.lift > 0 && pair && pair.gap <= r.lift + 0.3)) faults.push(`${r.a} is on ${r.b} by the form, but they do not touch${pair ? ` (${pair.gap} mm apart)` : ''}. A step after it changed one of them: give ${r.a} its on again, or set its offset.`);
     if (r.kind === 'through' && !(pair && (pair.is !== 'NEAR_GAP' || pair.gap <= 0.35))) faults.push(`${r.a} goes through ${r.b} by the form, but it does not reach it. Give ${r.a} the same between, or place it on the line through ${r.b}.`);
     if (r.kind === 'route') {
       for (const end of r.ends) { const p = near(r.a, end); if (!(p && (p.is !== 'NEAR_GAP' || p.gap <= 0.35))) faults.push(`${r.a} should start or end at ${end}, but it does not reach it: give the port as the face of ${end} it leaves from (at).`); }
@@ -188,12 +188,12 @@ export const engineeringFaults = (plan, facts, motion) => {
   }
   const assembly = [].concat(plan.assembly || []);
   const joined = (a, b) => assembly.find((s) => Array.isArray(s?.join) && s.join.map(String).includes(a) && s.join.map(String).includes(b));
-  if (assembly.length) for (const j of joints) if (j.kind === 'hinge' || j.kind === 'slide') { const s = joined(j.parent, j.child); if (!s || !HOLDS.test(String(s.by || ''))) faults.push(`Joint ${j.name} (${j.parent} to ${j.child}) is not held in the plan's assembly: add {"join": ["${j.parent}", "${j.child}"], "by": "pin" (or a screw, a fit...)}.`); }
+  if (assembly.length) for (const j of joints) if (j.kind === 'hinge' || j.kind === 'slide') { const s = joined(j.parent, j.child); if (!s || !HOLDS.test(String(s.by || '').replace(/[_-]+/g, ' '))) faults.push(`Joint ${j.name} (${j.parent} to ${j.child}) is not held in the plan's assembly: add {"join": ["${j.parent}", "${j.child}"], "by": "pin" (or a screw, a fit...)}.`); }
   for (const s of assembly) {
     if (!Array.isArray(s?.join) || s.join.length !== 2) continue;
     const [a, b] = s.join.map(String);
     for (const n of [a, b]) if (!has.has(n)) faults.push(`The assembly joins ${a} and ${b}, but there is no part ${n}.`);
-    if (!HOLDS.test(String(s.by || ''))) faults.push(`The assembly joins ${a} and ${b} by ${s.by ? `"${s.by}"` : 'nothing'}: say what holds them (a screw, a pin, a fit, glue, a snap).`);
+    if (!HOLDS.test(String(s.by || '').replace(/[_-]+/g, ' '))) faults.push(`The assembly joins ${a} and ${b} by ${s.by ? `"${s.by}"` : 'nothing'}: say what holds them (a screw, a pin, a fit, glue, a snap).`);
     if (s.fastener && !has.has(String(s.fastener))) faults.push(`The assembly fastens ${a} and ${b} with ${s.fastener}, but there is no part ${s.fastener}: build it, or name the part that does.`);
   }
   for (const f of [].concat(roles.fasteners || [])) if (has.has(String(f)) && !assembly.some((s) => String(s?.fastener) === String(f) || (Array.isArray(s?.join) && s.join.map(String).includes(String(f))))) faults.push(`${f} is a fastener in the plan, but the assembly does not say what it holds.`);
@@ -323,6 +323,10 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   const n = round;
   const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³${p.mass ? `, ${n(p.mass)} g of ${p.material}` : ''}` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}${p.cuts ? `; cut: ${p.cuts}` : ''}`);
   const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
+  // A part wholly within another's outline (a bulb in a shade, a motor in a housing) needs that one hollow round it.
+  const byName = (name) => (facts.parts || []).find((q) => q.name === name);
+  const within = (X, Y) => X && Y && [0, 1, 2].every((k) => X.min[k] >= Y.min[k] - 0.5 && X.min[k] + X.size[k] <= Y.min[k] + Y.size[k] + 0.5);
+  const insideOf = (p) => (within(byName(p.a), byName(p.b)) ? [p.a, p.b] : within(byName(p.b), byName(p.a)) ? [p.b, p.a] : null);
   const motion = motionReport(facts.motion);
   const planned = planFaults({ parts, size, form }, facts);
   const shell = [...engineeringFaults(plan, facts, facts.motion).filter((fault) => /^Note: /.test(fault)), ...planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`), ...planned.filter((fault) => /^Note: /.test(fault)), ...(assumed || []).map((one) => `Assumed: ${one}.`)];
@@ -330,9 +334,10 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault) && !/^Note: /.test(fault)), ...motion.faults, ...engineered.filter((fault) => !/^Note: /.test(fault))];
   const always = [
     ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
+    ...crossing.filter(insideOf).map((p) => { const [inner, outer] = insideOf(p); return `${inner} sits inside ${outer}, which is solid there (${n(p.overlap)} mm³ shared): make ${outer} hollow round it ({"do": "hollow", "part": "${outer}", "wall": 2, "open": "bottom"}, or P.shell in a script), or cut ${inner}'s space out of ${outer}, so ${inner} has room.`; }),
     ...facts.floating.map((name) => { const near = facts.near?.[name]; return near && near.gap > 0 ? `${name} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
   ];
-  const notes = [...motion.notes, ...shell, ...facts.parts.filter((p) => p.missed).map((p) => `Note: a cut in ${p.name} removed nothing: its cutter misses the part, usually because it was placed (moved or turned) differently from the part. Place the cutter where the hole should be.`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
+  const notes = [...motion.notes, ...shell, ...facts.parts.filter((p) => p.missed).map((p) => `Note: a cut in ${p.name} removed nothing: its cutter misses the part, usually because it was placed (moved or turned) differently from the part. Place the cutter where the hole should be.`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.filter((p) => !insideOf(p)).map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
   const looks = facts.views ? ['How it looks (# is solid; compare it with the object asked for and its photograph, if one was looked up):', ...VIEW_ORDER.filter((one) => facts.views[one]).map((one) => `${one[0].toUpperCase()}${one.slice(1)}, ${n(facts.views[one].width)} × ${n(facts.views[one].height)} mm:\n${facts.views[one].grid}`)] : [];
   const head = `Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`;
   const details = always.length || once.length ? [] : detailNotes(plan, facts, described);

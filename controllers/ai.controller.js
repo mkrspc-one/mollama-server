@@ -5252,7 +5252,7 @@ export const editForm = (spec, input) => {
     const makes = () => next.steps.filter((st) => st.make !== undefined).map((st) => String(st.make));
     const sets = input?.set && typeof input.set === 'object' ? Object.entries(input.set) : [];
     const adds = Array.isArray(input?.steps) ? input.steps : typeof input?.steps === 'string' ? (() => { try { return [].concat(JSON.parse(input.steps)); } catch { return null; } })() : [];
-    const removes = [].concat(input?.remove ?? []).map(String);
+    const removes = [].concat(input?.remove ?? []).map((one) => (one && typeof one === 'object' ? one.part ?? one.name ?? one.make ?? one.step ?? '' : one)).map(String);
     if (adds === null) return { problem: 'steps must be a list of steps, such as [{"make": "lid", "shape": "box", "size": [80, 60, 4], "on": {"part": "box"}}].' };
     if (!sets.length && !adds.length && !removes.length && !input?.plan) return { problem: 'Give set, steps or remove. This object is a form: it is changed by part name, never by line numbers.' };
     // A step is found by its part's name, a joint by the part it moves ("lid.joint.origin", "joint lid.origin"), any
@@ -5301,6 +5301,16 @@ const solidFormOf = (input) => {
     const materials = jsonOf(input?.materials);
     return { spec: { name: String(input?.name || 'object'), steps, ...(materials && typeof materials === 'object' ? { materials } : {}) } };
 };
+// The parts a request names ("a hinge pin, and a cone shade with a bulb inside"), each by its last word: a build must have
+// a part for each, so a model cannot leave out the bulb it was asked for. The first phrase is the object itself.
+const ASKED_SKIP = new Set(['assembly', 'size', 'object', 'model', 'script', 'way', 'part', 'parts', 'thing', 'top', 'bottom', 'side', 'sides', 'end', 'ends', 'centre', 'center', 'middle', 'front', 'back', 'inside', 'outside', 'drawing', 'figure', 'form', 'plan', 'mm', 'cm', 'wide', 'tall', 'high', 'deep', 'long', 'lot', 'bit', 'little', 'pair', 'set', 'kind', 'shape', 'look', 'motion', 'joint', 'diameter', 'height', 'width', 'depth', 'length', 'thickness', 'radius', 'hole', 'slot', 'groove', 'chamfer', 'fillet', 'knurl', 'tooth', 'teeth', 'thread', 'edge', 'corner', 'face', 'surface', 'gap', 'angle', 'turn', 'way', 'room', 'clearance', 'finish', 'colour', 'color', 'material']);
+export const askedParts = (request, names) => {
+    const one = (w) => w.toLowerCase().replace(/(?:ies)$/, 'y').replace(/(?<=[^s])s$/, '');
+    const heads = [...String(request || '').matchAll(/\b(?:a|an|the|two|three|four|its|one|each)\s+((?:[a-z-]+\s+){0,3}?[a-z-]+?)(?=\s*(?:[,.;:!?()]|\b(?:and|with|joined|inside|on|that|which|to|by|in|for|of|at|from|through|under|over|above|below|between)\b|$))/gi)].map((m) => one(m[1].trim().split(/\s+/).pop()));
+    const have = names.map((n) => String(n).toLowerCase().replace(/[_-]+/g, ' ').split(/\s+/).map(one).join(' '));
+    return [...new Set(heads.slice(1))].filter((w) => w.length > 2 && !ASKED_SKIP.has(w) && !have.some((n) => n.split(' ').includes(w)));
+};
+
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5343,10 +5353,21 @@ const buildSolid = async (given, input, context) => {
     // A fault the command marks as once (a join, the plan, the motion) is sent back once; said again, the object is shown
     // with it as a note, so a model that cannot mend it does not try forever. Details are said once and never hold it.
     const joinsSaid = kept?.get('solidJoins') || new Set();
-    const joinsNew = report.once.filter((fault) => !joinsSaid.has(fault));
+    // A mechanism that cannot move is never shown as done: motion faults hold every time, not once.
+    const MOVES = /cannot move|no joint moves it|turns on no hinge|no hinge or slide called|mesh/i;
+    const joinsNew = report.once.filter((fault) => !joinsSaid.has(fault) || MOVES.test(fault));
     report.once.forEach((fault) => joinsSaid.add(fault));
     kept?.set('solidJoins', joinsSaid);
-    const faults = [...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
+    const request = [...(chat?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+    const lacking = askedParts(request, (result.parts || []).map((p) => p.name)), lackSaid = kept?.get('solidAsked') || new Set();
+    const lackNew = lacking.filter((w) => !lackSaid.has(w));
+    lacking.forEach((w) => lackSaid.add(w));
+    kept?.set('solidAsked', lackSaid);
+    const gearCount = form ? (form.steps || []).filter((st) => /^gear$|spur/i.test(String(st?.shape || ''))).length : (code.match(/\bP\.gear\s*\(/g) || []).length;
+    const geared = form ? (form.steps || []).some((st) => /gear/i.test(String(st?.joint || ''))) : /\bP\.gears\s*\(/.test(code);
+    const unmeshed = gearCount >= 2 && !geared ? [`There are ${gearCount} gears but no gear joint, so they do not drive each other: give each gear a hinge (or make it on a shaft that has one) and join them with ${form ? '{"joint": "gear", "between": ["first gear", "second gear"]}' : 'P.gears(first hinge, second hinge, teeth1, teeth2)'}; their centres must be module × (teeth1 + teeth2) / 2 + ${0.25} mm apart.`] : [];
+    const asked = lackNew.length ? [`The request names ${lackNew.map((w) => `a ${w}`).join(', ')}, but no part is called ${lackNew.length > 1 ? 'any of these' : 'that'}: build ${lackNew.length > 1 ? 'each' : 'it'} as its own part, where it really sits and held as it really is (a part inside another needs that part hollow).`] : [];
+    const faults = [...asked, ...unmeshed, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
     const notes = [...report.notes, ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
     const preview = (answer.files || []).find((one) => one.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((one) => /^output\//.test(one.path)).map((one) => ({ path: one.path.replace(/^output\//, ''), buffer: one.buffer }));
@@ -13306,6 +13327,8 @@ const REPLY_SENT_CHARS = 160000;
 const sentText = (given) => [
     typeof given?.code === 'string' && given.code,
     typeof given?.page === 'string' && given.page,
+    Array.isArray(given?.steps) && JSON.stringify({ steps: given.steps, ...(given.plan ? { plan: given.plan } : {}) }, null, 1),
+    (given?.set || given?.remove) && JSON.stringify({ set: given.set, remove: given.remove }),
     ...(Array.isArray(given?.change) ? given.change : []).filter((one) => one && typeof one === 'object').map((one) => (one.lines ? `Replace lines ${one.lines} with:\n${one.replace ?? ''}` : `Replace:\n${one.find ?? ''}\n\nWith:\n${one.replace ?? ''}`)),
     typeof given?.add === 'string' && given.add && `Add at the end:\n${given.add}`,
     given?.show && `Show lines ${given.show}`,
