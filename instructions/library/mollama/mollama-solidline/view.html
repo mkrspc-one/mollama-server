@@ -301,9 +301,17 @@ const planeAt = () => { const k = section.axis, edge = (hi[k] - lo[k]) * 0.03 + 
 const removed = (c) => section.on && (section.flip ? c < planeAt() : c > planeAt());
 // Whether a screen point at a depth (in screen pixels) is in view: no surface at that point of the depth picture is
 // clearly in front of it. An edge lies on its own faces, so the margin covers the slope of a face seen at a slant.
+// A point is hidden only when something stands in front of it across the small patch of pixels around it: a part in
+// front covers the whole patch, while a surface curving away at an outline covers only one side, so outlines stay
+// whole however the object is turned.
 const seen = (x, y, z, bias) => {
-  const px = Math.min(DW - 1, Math.max(0, Math.floor(x * dpr))), py = Math.min(DH - 1, Math.max(0, Math.floor(y * dpr)));
-  return z >= D[py * DW + px] - bias;
+  const cx = Math.floor(x * dpr), cy = Math.floor(y * dpr), r = Math.max(2, Math.round(2 * dpr));
+  let front = Infinity;
+  for (let j = -r; j <= r; j++) {
+    const py = cy + j; if (py < 0 || py >= DH) continue;
+    for (let i = -r; i <= r; i++) { const px = cx + i; if (px < 0 || px >= DW) continue; const d = D[py * DW + px]; if (d < front) front = d; }
+  }
+  return front === Infinity || z >= front - bias;
 };
 function draw() {
   const project = frame();
