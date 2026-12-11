@@ -334,6 +334,156 @@ export const pageOf = (obj, play, name) => {
 
 // Everything the report says, sorted: faults always sent back, faults sent back once (a caller may repeat them as notes),
 // notes, the measurements and views, and, after a clean build, the details and the critic's question.
+// Physics: the plan's loads say what each part carries; the numbers are worked out here, from the part as measured and
+// its material, never by the model. Units inside are mm, N, MPa (N/mm²) and N·mm. Each check gives the stress, the
+// material's limit and the factor of safety; under 2 is a fault with the size that would pass, under 1 it breaks.
+// Yield (or working) strength in MPa and stiffness E in MPa. Printed plastics are weaker across their layers: their
+// strength here is already about two thirds of the moulded figure.
+export const STRENGTH = {
+  pla: [35, 3500], petg: [33, 2100], abs: [27, 2200], asa: [30, 2100], tpu: [6, 30], nylon: [40, 1800], pa12: [32, 1700], resin: [40, 2500], pom: [60, 2900], acrylic: [60, 3200],
+  plastic: [35, 2400], polycarbonate: [60, 2400], pvc: [45, 3000], aluminum: [200, 69000], aluminium: [200, 69000], aluminum_6061: [275, 69000], steel: [250, 200000],
+  stainless: [215, 193000], stainless_304: [215, 193000], brass: [200, 100000], copper: [70, 117000], iron: [200, 170000], cast_iron: [150, 100000], titanium: [880, 114000],
+  zinc: [150, 100000], plywood: [30, 8000], mdf: [15, 3000], wood: [40, 10000], oak: [50, 12000], pine: [35, 9000], beech: [50, 14000], walnut: [45, 11000],
+  carbon_fiber: [600, 70000], rubber: [15, 10], silicone: [6, 5], glass: [30, 70000], ceramic: [100, 300000], felt: [1, 1], cork: [1, 20], leather: [10, 100]
+};
+export const PRINTED = new Set(['pla', 'petg', 'abs', 'asa', 'tpu', 'nylon', 'pa12', 'resin']);
+const FLUIDS = { water: [1000, 0.001], air: [1.2, 1.8e-5], oil: [870, 0.03], petrol: [740, 0.0006], milk: [1030, 0.002], blood: [1060, 0.0035] };
+const G = 9.81;
+
+// A quantity as given ("20 kg", "5 bar", "3 N·m", "12 L/min", or a plain number in the unit of its kind) in the
+// engine's units.
+export const quantity = (v, kind) => {
+  if (typeof v === 'number') return kind === 'torque' ? v * 1000 : kind === 'pressure' ? v * 0.1 : v;
+  const m = /^\s*(-?[\d.]+)\s*([a-zA-Z/·.³0-9 ]*)\s*$/.exec(String(v ?? ''));
+  if (!m) return NaN;
+  const x = Number(m[1]), u = m[2].toLowerCase().replace(/\s+/g, '').replace('·', '').replace('.', '');
+  const units = {
+    n: 1, kn: 1000, kg: G, g: G / 1000, lb: 4.448, lbs: 4.448, kgf: G, t: G * 1000,
+    mpa: 1, kpa: 0.001, pa: 1e-6, bar: 0.1, mbar: 1e-4, psi: 0.006895, atm: 0.1013,
+    nm: 1000, nmm: 1, kgm: G * 1000, kgcm: G * 10, lbft: 1356,
+    'l/min': 1, 'lmin': 1, 'l/s': 60, 'ml/s': 0.06, 'ml/min': 0.001, 'm3/h': 1000 / 60, 'm³/h': 1000 / 60, gpm: 3.785, 'l/h': 1 / 60
+  };
+  return u === '' ? quantity(x, kind) : units[u] !== undefined ? x * units[u] : NaN;
+};
+
+const roundOf = (s) => {
+  const pairs = [[0, 1, 2], [0, 2, 1], [1, 2, 0]].map(([i, j, k]) => ({ i, j, k, off: Math.abs(s[i] - s[j]) / Math.max(s[i], s[j]) })).sort((a, b) => a.off - b.off);
+  return pairs[0].off < 0.08 ? { d: (s[pairs[0].i] + s[pairs[0].j]) / 2, along: pairs[0].k, across: [pairs[0].i, pairs[0].j] } : null;
+};
+const AXIS = { x: 0, y: 1, z: 2, down: 2, up: 2, sideways: 0, across: 0, left: 0, right: 0, front: 1, back: 1 };
+const fmt = (v, d = 2) => (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-GB') : +v.toPrecision(3)).toString().replace(/^(-?\d+\.\d{0,})$/, (x) => (+(+x).toFixed(d)).toString());
+
+// One load on one part: the check, its numbers and what would pass.
+export const strengthOf = (load, part) => {
+  const mat = STRENGTH[String(part.material || 'pla').toLowerCase()] || STRENGTH.pla, [yieldS, E] = mat;
+  const s = part.size, rd = roundOf(s), name = part.name;
+  const given = (k) => load[k] !== undefined && load[k] !== null && load[k] !== '';
+  const force = given('force') ? quantity(load.force, 'force') : given('mass') ? quantity(typeof load.mass === 'number' ? `${load.mass} kg` : load.mass, 'force') : given('weight') ? quantity(typeof load.weight === 'number' ? `${load.weight} kg` : load.weight, 'force') : NaN;
+  const pressure = given('pressure') ? quantity(load.pressure, 'pressure') : NaN, torque = given('torque') ? quantity(load.torque, 'torque') : NaN, flow = given('flow') ? quantity(load.flow, 'flow') : NaN;
+  let kind = String(load.kind || load.check || '').toLowerCase();
+  const k = AXIS[String(load.direction || 'down').toLowerCase()] ?? 2;
+  const lengthOf = (axis) => (given('span') ? Number(load.span) : s[axis]);
+  // The axis it reaches or carries the load along: given, or its longest side across the load (bend) or its longest (compress, pull).
+  const alongGiven = given('along') ? AXIS[String(load.along).toLowerCase()] : undefined;
+  if (!kind) kind = !isNaN(flow) ? 'flow' : !isNaN(pressure) ? 'pressure' : !isNaN(torque) ? 'torque' : /pin|bolt|screw|axle|rivet|dowel/i.test(name) ? 'shear' : ([0, 1, 2].indexOf(Math.max(...s)) === k || s[k] === Math.max(...s)) ? 'compress' : 'bend';
+  kind = { bending: 'bend', beam: 'bend', cantilever: 'bend', compression: 'compress', column: 'compress', buckling: 'compress', tension: 'pull', pulling: 'pull', twist: 'torque', torsion: 'torque', fluid: 'flow' }[kind] || kind;
+  const need = (what) => ({ kind, text: `${name}: give ${what} for a ${kind} check (such as ${{ force: '"force": "200 N" or "mass": "5 kg"', pressure: '"pressure": "6 bar"', torque: '"torque": "2 N·m"', flow: '"flow": "8 L/min"' }[what]}).`, sf: null });
+  const result = (text, stress, limit, scaled) => { const sf = stress > 0 ? limit / stress : Infinity; return { kind, sf, text: `${text}; factor of safety ${fmt(sf)}${sf < 2 && scaled ? `: ${scaled(sf)}` : ''}.` }; };
+  const sizeUp = (dim, label, power) => (sf) => `make ${label} about ${fmt(dim * Math.pow(2 / sf, 1 / power))} mm (now ${fmt(dim)}) or use a stronger material`;
+  // The part's real cross-section along an axis: its volume over its length, so holes and hollows count.
+  const areaAlong = (axis) => part.volume / s[axis];
+  const tubeOf = (d, A) => { const ri2 = Math.max(0, d * d / 4 - A / Math.PI); return { ro: d / 2, ri: Math.sqrt(ri2) }; };
+  if (kind === 'bend') {
+    if (isNaN(force)) return need('force');
+    const L0 = alongGiven !== undefined && alongGiven !== k ? alongGiven : [0, 1, 2].filter((a) => a !== k).sort((a, b) => s[b] - s[a])[0], j = 3 - k - L0, L = lengthOf(L0);
+    const ends = /both|two|supported|simply/i.test(String(load.held || load.ends || '')), at = String(load.at || 'end').toLowerCase(), spread = /spread|even|uniform|along/.test(at);
+    let I, c, dimLabel, dim, power;
+    if (rd && rd.along === L0) { const t = tubeOf(rd.d, areaAlong(L0)); I = Math.PI * (t.ro ** 4 - t.ri ** 4) / 4; c = t.ro; dim = rd.d; dimLabel = `${name}'s diameter`; power = 3; }
+    // A section counts as a plate as wide as the part and as thick as its real area allows: exact for plates and solid bars, safe for ribbed ones.
+    else { const b = s[j], h = Math.min(s[k], areaAlong(L0) / b); I = b * h ** 3 / 12; c = h / 2; dim = h; dimLabel = `${name} ${['wider', 'deeper', 'thicker'][k]} in the load's direction`; power = 2; }
+    const M = ends ? (spread ? force * L / 8 : force * L / 4) : (spread ? force * L / 2 : force * L);
+    const defl = ends ? (spread ? 5 * force * L ** 3 / (384 * E * I) : force * L ** 3 / (48 * E * I)) : (spread ? force * L ** 3 / (8 * E * I) : force * L ** 3 / (3 * E * I));
+    const sigma = M * c / I, out = result(`${name} bends under ${fmt(force)} N ${spread ? 'spread along' : ends ? 'at the middle of' : 'at the end of'} its ${fmt(L)} mm ${ends ? 'span, held at both ends' : 'reach, held at one end'}: ${fmt(sigma)} MPa against ${fmt(yieldS)} MPa for ${part.material || 'pla'}, and it sags ${fmt(defl)} mm`, sigma, yieldS, sizeUp(dim, dimLabel, power));
+    if (defl > L / 100) out.text += ` It sags more than ${fmt(L / 100)} mm (a hundredth of its length), which shows: a deeper section stiffens it most.`;
+    return out;
+  }
+  if (kind === 'compress' || kind === 'pull') {
+    if (isNaN(force)) return need('force');
+    const ax = alongGiven !== undefined ? alongGiven : [0, 1, 2].sort((a, b) => s[b] - s[a])[0], L = lengthOf(ax), A = areaAlong(ax), sigma = force / A;
+    if (kind === 'pull') return result(`${name} is pulled by ${fmt(force)} N through ${fmt(A)} mm² of section: ${fmt(sigma)} MPa against ${fmt(yieldS)} MPa`, sigma, yieldS, (sf) => `give it about ${fmt(A * 2 / sf)} mm² of section`);
+    let I, dim, label;
+    if (rd && rd.along === ax) { const t = tubeOf(rd.d, A); I = Math.PI * (t.ro ** 4 - t.ri ** 4) / 4; dim = rd.d; label = `${name}'s diameter`; }
+    else { const w = Math.max(...[0, 1, 2].filter((x) => x !== ax).map((x) => s[x])), t = Math.min(A / w, Math.min(...[0, 1, 2].filter((x) => x !== ax).map((x) => s[x]))); I = w * t ** 3 / 12; dim = t; label = `${name}'s thinner side`; }
+    const K = { fixed: 0.5, both: 1, pinned: 1, free: 2, one: 2 }[String(load.ends || load.held || 'free').toLowerCase().split(/\s+/)[0]] ?? 2;
+    const crit = Math.PI ** 2 * E * I / (K * L) ** 2, crush = result(`${name} carries ${fmt(force)} N down its ${fmt(L)} mm length: ${fmt(sigma)} MPa against ${fmt(yieldS)} MPa`, sigma, yieldS, (sf) => `give it about ${fmt(A * 2 / sf)} mm² of section`);
+    const sfB = crit / force, buckle = `; it buckles at ${fmt(crit)} N (Euler, ${K === 2 ? 'free at the top' : K === 1 ? 'pinned at both ends' : 'fixed at both ends'}), factor ${fmt(sfB)}${sfB < 2 ? `: make ${label} about ${fmt(dim * Math.pow(2 / sfB, 0.25))} mm (now ${fmt(dim)})` : ''}`;
+    return { kind, sf: Math.min(crush.sf, sfB), text: crush.text.replace(/\.$/, buckle + '.') };
+  }
+  if (kind === 'shear') {
+    if (isNaN(force)) return need('force');
+    // A pin's working diameter is its shank's, from its section, not its heads'.
+    const d = rd ? Math.min(rd.d, Math.sqrt(4 * areaAlong(rd.along) / Math.PI)) : Math.min(...s), planes = /double|two|clevis|fork/i.test(String(load.planes || load.shear || '')) || Number(load.planes) === 2 ? 2 : 1, A = Math.PI * d * d / 4, tau = force / (planes * A), limit = 0.577 * yieldS;
+    return result(`${name} (Ø${fmt(d)} mm) is sheared by ${fmt(force)} N across ${planes === 2 ? 'two faces (in a clevis)' : 'one face'}: ${fmt(tau)} MPa against ${fmt(limit)} MPa in shear`, tau, limit, sizeUp(d, `${name}'s diameter`, 2));
+  }
+  if (kind === 'torque') {
+    if (isNaN(torque)) return need('torque');
+    const limit = 0.577 * yieldS;
+    if (rd) { const t = tubeOf(rd.d, areaAlong(rd.along)), J = Math.PI * (t.ro ** 4 - t.ri ** 4) / 2, tau = torque * t.ro / J; return result(`${name} (Ø${fmt(rd.d)} mm${t.ri > 0.5 ? `, bore ${fmt(2 * t.ri)} mm` : ''}) is twisted by ${fmt(torque / 1000)} N·m: ${fmt(tau)} MPa against ${fmt(limit)} MPa in shear`, tau, limit, sizeUp(rd.d, `${name}'s diameter`, 3)); }
+    const [b, h] = [...s].sort((x, y) => x - y), tau = torque * (3 + 1.8 * b / h) / (h * b * b);
+    return result(`${name} (${fmt(b)} × ${fmt(h)} mm section) is twisted by ${fmt(torque / 1000)} N·m: ${fmt(tau)} MPa against ${fmt(limit)} MPa in shear`, tau, limit, sizeUp(b, `${name}'s thinner side`, 3));
+  }
+  if (kind === 'pressure') {
+    if (isNaN(pressure)) return need('pressure');
+    if (!rd) return { kind, sf: null, text: `${name}: a pressure check needs a round part (a pipe, tube, tank or cylinder); this one is ${s.map((v) => fmt(v)).join(' × ')} mm.` };
+    const t0 = tubeOf(rd.d, areaAlong(rd.along)), ri = given('wall') ? t0.ro - Number(load.wall) : t0.ri, ro = t0.ro, wall = ro - ri;
+    if (wall >= ro - 0.01 || ri < 0.5) return { kind, sf: 0, text: `${name} holds pressure but has no bore: a pipe or vessel is hollow. Cut its bore (a tube, or P.shell), then check again.` };
+    const sigma = pressure * (ro * ro + ri * ri) / (ro * ro - ri * ri), wallFor = (sf) => { const need2 = pressure * 2 / yieldS; return `give it a wall of about ${fmt(Math.max(wall * 2 / sf, ri * need2 / (1 - need2 > 0 ? 1 - need2 : 0.01)))} mm (now ${fmt(wall)})`; };
+    return result(`${name} holds ${fmt(pressure * 10)} bar in a Ø${fmt(2 * ri)} mm bore with a ${fmt(wall)} mm wall: hoop stress ${fmt(sigma)} MPa against ${fmt(yieldS)} MPa`, sigma, yieldS, wallFor);
+  }
+  if (kind === 'flow') {
+    if (isNaN(flow)) return need('flow');
+    const [rho, mu] = FLUIDS[String(load.fluid || 'water').toLowerCase()] || FLUIDS.water;
+    if (!rd) return { kind, sf: null, text: `${name}: a flow check needs a round bore (a pipe, tube or nozzle).` };
+    const t = tubeOf(rd.d, areaAlong(rd.along)), D = given('bore') ? Number(load.bore) : 2 * t.ri;
+    if (D < 0.5) return { kind, sf: 0, text: `${name} carries ${load.fluid || 'water'} but has no bore: make it a tube.` };
+    const L = given('length') ? Number(load.length) : s[rd.along], Q = flow / 60000 * 1e9, A = Math.PI * D * D / 4, v = Q / A / 1000, Re = rho * v * (D / 1000) / mu;
+    const eps = /steel|iron|zinc/.test(String(part.material)) ? 0.045 : 0.0015, f = Re < 2300 ? 64 / Re : Math.pow(-1.8 * Math.log10(Math.pow(eps / D / 3.7, 1.11) + 6.9 / Re), -2);
+    const dp = f * (L / D) * rho * v * v / 2, fast = (load.fluid || 'water') === 'air' ? 15 : 2, Dfor = Math.sqrt(4 * (Q / 1e9) / (Math.PI * fast * 0.75)) * 1000;
+    return { kind, sf: null, text: `${name} carries ${fmt(flow)} L/min of ${load.fluid || 'water'} through a Ø${fmt(D)} mm bore: ${fmt(v)} m/s, Reynolds ${fmt(Re)} (${Re < 2300 ? 'laminar' : Re < 4000 ? 'between laminar and turbulent' : 'turbulent'}), losing ${fmt(dp / 1000)} kPa over its ${fmt(L)} mm${v > fast ? `. ${fmt(v)} m/s is fast for ${load.fluid || 'water'} (noise, wear and loss grow with speed squared): a bore of about ${fmt(Dfor)} mm brings it to ${fmt(fast * 0.75)} m/s` : ''}.`, slow: v > fast };
+  }
+  return { kind, sf: null, text: `${name}: "${load.kind}" is not a check Solidline makes; use bend, compress, pull, shear, torque, pressure or flow.` };
+};
+
+// Whether it stands: the centre of mass over the footprint of the parts on the ground, and how far it tips first.
+export const stabilityOf = (facts) => {
+  const parts = (facts.parts || []).filter((p) => p.mass > 0 && p.size && p.min);
+  if (parts.length < 2) return null;
+  const low = Math.min(...parts.map((p) => p.min[2])), feet = parts.filter((p) => p.min[2] <= low + 1);
+  const m = parts.reduce((t, p) => t + p.mass, 0), com = [0, 1, 2].map((k) => parts.reduce((t, p) => t + p.mass * (p.min[k] + p.size[k] / 2), 0) / m);
+  const lo = [0, 1].map((k) => Math.min(...feet.map((p) => p.min[k]))), hi = [0, 1].map((k) => Math.max(...feet.map((p) => p.min[k] + p.size[k])));
+  const margin = Math.min(com[0] - lo[0], hi[0] - com[0], com[1] - lo[1], hi[1] - com[1]), height = com[2] - low;
+  if (margin <= 0) return { tips: true, text: `It falls over: its centre of mass, at [${com.map((v) => fmt(v)).join(', ')}], is outside the footprint of the parts it stands on (${fmt(hi[0] - lo[0])} × ${fmt(hi[1] - lo[1])} mm). Widen or weight the base, or move the heavy parts over it.` };
+  const angle = Math.atan2(margin, height) * 180 / Math.PI;
+  return { tips: false, angle, text: `It stands: centre of mass ${fmt(height)} mm up, ${fmt(margin)} mm inside the edge of its footprint, so it tips only past ${fmt(angle)}°${angle < 10 ? ' (easily knocked over: widen or weight the base)' : ''}.` };
+};
+
+// The plan's loads checked, as report lines, faults (factor under 2) and breaks (under 1).
+export const physicsOf = (plan, facts) => {
+  const loads = [].concat(plan?.loads || []).filter((l) => l && typeof l === 'object');
+  const lines = [], faults = [], breaks = [];
+  for (const load of loads) {
+    const part = (facts.parts || []).find((p) => p.name === String(load.part));
+    if (!part) { faults.push(`The plan's load is on ${load.part}, but there is no part ${load.part}.`); continue; }
+    const r = strengthOf(load, part);
+    lines.push(`Strength: ${r.text}`);
+    if (r.sf !== null && r.sf < 1) breaks.push(`Breaks: ${r.text}`);
+    else if (r.sf !== null && r.sf < 2) faults.push(`Too weak: ${r.text}`);
+  }
+  const stand = plan && (loads.length || plan.works) ? stabilityOf(facts) : null;
+  if (stand) { lines.push(stand.text); if (stand.tips) faults.push(stand.text); }
+  return { lines, faults, breaks };
+};
+
 export const reportOf = ({ facts, plan, size, parts, form, described = {}, assumed = [] }) => {
   const n = round;
   const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³${p.mass ? `, ${n(p.mass)} g of ${p.material}` : ''}` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}${p.cuts ? `; cut: ${p.cuts}` : ''}`);
@@ -349,9 +499,11 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   const planned = planFaults({ parts, size, form }, facts);
   const shell = [...engineeringFaults(plan, facts, facts.motion).filter((fault) => /^Note: /.test(fault)), ...planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`), ...planned.filter((fault) => /^Note: /.test(fault)), ...(assumed || []).map((one) => `Assumed: ${one}.`)];
   const engineered = engineeringFaults(plan, facts, facts.motion);
-  const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault) && !/^Note: /.test(fault)), ...motion.faults, ...engineered.filter((fault) => !/^Note: /.test(fault))];
+  const physics = physicsOf(plan, facts);
+  const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault) && !/^Note: /.test(fault)), ...motion.faults, ...engineered.filter((fault) => !/^Note: /.test(fault)), ...physics.faults];
   const always = [
     ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
+    ...physics.breaks,
     ...crossing.filter(insideOf).map((p) => { const [inner, outer] = insideOf(p); return `${inner} sits inside ${outer}, which is solid there (${n(p.overlap)} mm³ shared): make ${outer} hollow round it ({"do": "hollow", "part": "${outer}", "wall": 2, "open": "bottom"}, or P.shell in a script), or cut ${inner}'s space out of ${outer}, so ${inner} has room.`; }),
     ...facts.floating.map((name) => { const near = facts.near?.[name]; return near && near.gap > 0 ? `${name} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
   ];
@@ -359,7 +511,7 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   const looks = facts.views ? ['How it looks (# is solid; compare it with the object asked for and its photograph, if one was looked up):', ...VIEW_ORDER.filter((one) => facts.views[one]).map((one) => `${one[0].toUpperCase()}${one.slice(1)}, ${n(facts.views[one].width)} × ${n(facts.views[one].height)} mm:\n${facts.views[one].grid}`)] : [];
   const head = `Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`;
   const details = always.length || once.length ? [] : detailNotes(plan, facts, described);
-  return { always, once, notes, head, measured, motionLines: motion.lines, looks, details, critic: CRITIC, play: motion.play };
+  return { always, once, notes, head, measured, motionLines: [...motion.lines, ...physics.lines], looks, details, critic: CRITIC, play: motion.play };
 };
 
 // The report as one text, for an agent reading the command's output.

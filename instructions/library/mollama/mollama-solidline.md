@@ -32,6 +32,7 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | Plan field | Says |
 |---|---|
 | `does` | what it is for and how it works, in a line or two |
+| `loads` | what each part carries: `[{"part": "shelf", "mass": "8 kg", "at": "spread", "held": "both ends"}]`, or a `pressure`, `torque` or `flow`; Solidline works out stress, sag, buckling, pressure and flow and the factor of safety (under 2 is a fault); `reference/loads.md` |
 | `works` | each job it does for the person, the parts that do it and how: `[{"job": "sets the angle", "parts": ["leg", "notches"], "how": "the leg's foot drops into one of three notches; the top's weight holds it there"}]` |
 | `truth` | the real numbers it rests on: `[{"part": "wheel", "measure": "diameter", "value": 60, "source": "608 bearing catalogue"}]` (width, depth, height, diameter, length, thickness; within 15%) |
 | `load` | what carries what down to the base |
@@ -50,7 +51,8 @@ the parts that do it, at the sizes that make the physics work. A laptop stand is
 with a lip so the laptop cannot slide off, a back hinge with its pin, a leg on its own hinge whose foot drops into
 notches for each angle, rubber feet so it grips, an open back for air. A lamp needs its bulb and socket inside a
 hollow shade, a cable path, and a pivot that holds its angle. Parts that move against each other get a running gap
-(P.CLEAR); parts that are fixed say what fixes them. Say each job in the plan's `works`; a job with no part is a fault.
+(P.CLEAR); parts that are fixed say what fixes them. Say what each part carries in `loads` and let Solidline check it
+will hold. Say each job in the plan's `works`; a job with no part is a fault.
 
 ## The parts form
 
@@ -114,6 +116,7 @@ Read the one a build needs with open_skill_file, before building that part; each
 | Page | Open it when |
 |---|---|
 | `reference/functions.md` | writing a script: every kit function and what it takes |
+| `reference/loads.md` | anything carries weight, force, pressure, twist or flow: the checks and how to design by them |
 | `reference/motion.md` | anything moves: wheels, hinges, gears, slides, joints, studies, Play |
 | `reference/catalogue.md` | using ready-made parts (bearings, screws, motors, extrusions), fits and hole sizes, fillets, chamfers, loft, sweep, shell |
 | `reference/joins.md` | parts are held together: screws, pins, threads, snaps, dovetails, glue |
