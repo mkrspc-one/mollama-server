@@ -1347,7 +1347,7 @@ function PartKit(S, opt) {
   const neededOrder = (steps) => {
     const nameOf = (st) => (st && typeof st === 'object' ? st.make ?? ((st.shape !== undefined || st.type !== undefined) ? st.part ?? st.name : undefined) : undefined);
     const made = new Set(steps.map(nameOf).filter((n) => n !== undefined).map(String));
-    const needs = (st) => { if (!st || typeof st !== 'object') return []; const on = st.on === undefined ? [] : [typeof st.on === 'string' ? st.on : st.on?.part]; return [...on, ...[].concat(st.between || []), ...[].concat(st.through || []), ...(st.do !== undefined || (st.make !== undefined && DO_WORDS.includes(String(st.make).toLowerCase())) ? [st.part] : [])].filter((n) => n !== undefined && made.has(String(n))).map(String); };
+    const needs = (st) => { if (!st || typeof st !== 'object') return []; const on = st.on === undefined ? [] : [typeof st.on === 'string' ? st.on : st.on?.part]; return [...on, ...[].concat(st.between || []), ...(st.do !== undefined || (st.make !== undefined && DO_WORDS.includes(String(st.make).toLowerCase())) ? [st.part] : [])].filter((n) => n !== undefined && made.has(String(n))).map(String); };
     const out = [], done = new Set(), left = [...steps];
     while (left.length) {
       const i = left.findIndex((st) => needs(st).every((n) => done.has(n) || n === String(nameOf(st))));
@@ -1386,6 +1386,8 @@ function PartKit(S, opt) {
     spec.steps.forEach((given, k) => {
       const said = [], read = stepOf(given, said);
       if (said.length) assumed.push(`${at(k)}: ${said.join(', ')}`);
+      // A part with no shape is the shape its fields describe: radius and height a cylinder, outer and inner a tube, size a box.
+      if (read && read.make !== undefined && read.shape === undefined && read.do === undefined) { const f = read; const guess = f.teeth !== undefined ? 'gear' : (f.outer !== undefined && f.inner !== undefined) ? 'tube' : (f.bottom !== undefined && f.top !== undefined) ? 'cone' : (f.radius ?? f.r ?? f.diameter ?? f.d) !== undefined && (f.height ?? f.h ?? f.length ?? f.width) !== undefined ? 'cylinder' : (f.radius ?? f.r) !== undefined ? 'sphere' : f.size !== undefined ? 'box' : null; if (guess) { read.shape = guess; assumed.push(`${at(k)} (make ${read.make}): no shape given, read as a ${guess} from its fields`); } }
       if (read && read.make !== undefined && read.shape !== undefined) { const shape = shapeName(read.shape); if (shape !== read.shape) { assumed.push(`${at(k)} (make ${read.make}): shape "${read.shape}" read as ${shape}`); read.shape = shape; } }
       const raw = read;
       const st = raw && raw.make !== undefined ? fieldsOf(raw, assumed, `${at(k)} (make ${raw.make})`) : raw || {};
@@ -1405,6 +1407,7 @@ function PartKit(S, opt) {
           // A round part given only its radius is as tall as it is wide, a usual proportion, and said.
           if (['cylinder', 'cone', 'tube'].includes(st.shape) && st.height === undefined && typeof (st.radius ?? st.outer ?? st.bottom) === 'number') { st.height = +((st.radius ?? st.outer ?? st.bottom) * 2).toFixed(1); usual.push(`height ${st.height} (as tall as it is wide)`); }
           if (st.shape === 'pin' && st.length === undefined && typeof st.radius === 'number') { st.length = +(st.radius * 8).toFixed(1); usual.push(`length ${st.length} (eight times its radius)`); }
+          if (['bolt', 'thread'].includes(st.shape) && st.diameter === undefined && st.size === undefined && typeof st.d !== 'number') { const bolt = [...info.values()].reverse().find((x) => x.step && ['bolt', 'thread', 'screw'].includes(x.step.shape) && typeof x.step.diameter === 'number'); st.diameter = bolt ? bolt.step.diameter : 6; usual.push(`diameter ${st.diameter} (${bolt ? `as ${bolt.step.make}` : 'M6, a usual size'})`); }
           if ((st.shape === 'gear' || st.shape === 'ring gear') && st.thick === undefined && st.module > 0) { st.thick = 5 * st.module; usual.push(`thick ${st.thick} (5 × module)`); }
           if (st.shape === 'fork' && st.height > 0) {
             if (st.gap === undefined) { const held = spec.steps.slice(k + 1).map((x) => stepOf(x, [])).find((x) => x && x.between !== undefined && names(x.between).includes(name)); const width = held ? (held.height ?? held.h ?? held.width ?? (Array.isArray(held.size) ? held.size[0] : undefined)) : undefined; st.gap = width > 0 ? width + 2 * P.CLEAR : st.height / 3; usual.push(`gap ${+st.gap.toFixed(2)} (${width > 0 ? `${held.make}'s width and a running gap each side` : 'a third of its height'})`); }
@@ -1473,6 +1476,14 @@ function PartKit(S, opt) {
           if (typeof st.on === 'string' && !parts.has(st.on) && names(st.on).length > 1) { assumed.push(`${at(k)} (make ${name}): on "${st.on}" read as on ${names(st.on)[0]}`); st.on = names(st.on)[0]; }
           // On a ground that was never made (base, floor, table): it stands on z = 0.
           { const ground = st.on === undefined ? null : String(typeof st.on === 'string' ? st.on : st.on.part); if (ground && !parts.has(ground) && /^(?:base|ground|floor|table|desk|world|origin)$/i.test(ground)) { assumed.push(`${at(k)} (make ${name}): there is no part ${ground}, so it stands on the ground`); delete st.on; } }
+          // A face named by its axis (-x, +z, negative-y) is that face; "center" means centred on the part, as between.
+          if (st.on !== undefined && typeof st.on === 'object' && st.on.face !== undefined) {
+            const f0 = String(st.on.face).toLowerCase().replace(/\s+/g, ''), axisFace = { '-x': 'left', '+x': 'right', '-y': 'front', '+y': 'back', '-z': 'bottom', '+z': 'top', x: 'right', y: 'back', z: 'top' };
+            const m = /^(negative|minus|neg|-)?-?(positive|plus|pos|\+)?-?([xyz])(-|\+)?$/.exec(f0);
+            const mapped = m ? axisFace[`${m[1] || m[4] === '-' ? '-' : '+'}${m[3]}`] : { up: 'top', down: 'bottom', above: 'top', below: 'bottom', under: 'bottom', side: 'right', inside: 'center', middle: 'center', centre: 'center' }[f0];
+            if (mapped && mapped !== 'center') { assumed.push(`${at(k)} (make ${name}): face "${st.on.face}" read as ${mapped}`); st.on = { ...st.on, face: mapped }; }
+            else if (f0 === 'center' || mapped === 'center') { assumed.push(`${at(k)} (make ${name}): on ${st.on.part}'s centre read as centred on it`); st.between = st.on.part; delete st.on; }
+          }
           if (st.on !== undefined) {
             const on = typeof st.on === 'string' ? { part: st.on } : st.on, face = String(on.face || 'top').toLowerCase();
             if (!FACES[face]) here(`face must be top, bottom, left, right, front or back, got ${on.face}`);
@@ -1533,7 +1544,8 @@ function PartKit(S, opt) {
           if (meta.inner) { const inner = `${name} inner`; parts.set(inner, { name: inner, shape: moveLike(meta.inner, s) }); info.set(inner, { k }); relations.push({ kind: 'on', a: inner, b: name }); }
           if (st.through !== undefined) {
             const list = names(st.through);
-            for (const t of list) { need(t, 'make the parts it goes through first'); throughs.push({ pin: name, part: t, k }); relations.push({ kind: 'through', a: name, b: t }); }
+            // A part made later may be named: holes are cut once every part is made.
+            for (const t of list) { if (!spec.steps.some((x) => x && String(x.make) === t)) need(t, 'make the parts it goes through first'); throughs.push({ pin: name, part: t, k }); relations.push({ kind: 'through', a: name, b: t }); }
           }
         } else if (st.do !== undefined) {
           const op = String(st.do);
@@ -1592,8 +1604,9 @@ function PartKit(S, opt) {
         const A = gears[a], B = gears[b];
         if (Number(A.i.module) !== Number(B.i.module) || Math.abs(dot3(A.ax, B.ax)) < 0.99) continue;
         const d = sub3(B.c, A.c), along = dot3(d, A.ax), apart = Math.hypot(...sub3(d, A.ax.map((v) => v * along))), want = Number(A.i.module) * (Number(A.i.teeth) + Number(B.i.teeth)) / 2;
-        if (Math.abs(along) < Math.max(Number(A.i.step?.thick) || 0, 5) && Math.abs(apart - want) < Number(A.i.module) * 0.6) {
-          const k = spec.steps.length; assumed.push(`${A.n} and ${B.n} sit where they mesh, so they are joined as gears`);
+        const onlyPair = gears.length === 2;
+        if ((Math.abs(along) < Math.max(Number(A.i.step?.thick) || 0, 5) && Math.abs(apart - want) < Number(A.i.module) * 0.6) || onlyPair) {
+          const k = spec.steps.length; assumed.push(Math.abs(apart - want) < Number(A.i.module) * 0.6 ? `${A.n} and ${B.n} sit where they mesh, so they are joined as gears` : `${A.n} and ${B.n} are the only gears, so they are joined as gears; they are ${+apart.toFixed(1)} mm apart and mesh at ${+want.toFixed(1)}, so move one`);
           jointSteps.push({ st: { joint: 'gear', between: [A.n, B.n] }, k, here: (m) => fail(`gears ${A.n} and ${B.n}: ${m}`) });
         }
       }

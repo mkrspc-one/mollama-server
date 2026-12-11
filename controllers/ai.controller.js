@@ -5307,12 +5307,14 @@ const solidFormOf = (input) => {
 };
 // The parts a request names ("a hinge pin, and a cone shade with a bulb inside"), each by its last word: a build must have
 // a part for each, so a model cannot leave out the bulb it was asked for. The first phrase is the object itself.
+// Things whose names end like a doing-word.
+const THING_ING = new Set(['bearing', 'spring', 'ring', 'string', 'housing', 'casing', 'bushing', 'coupling', 'fitting', 'railing', 'ceiling', 'opening', 'wing', 'swing', 'awning', 'building', 'stuffing', 'packing', 'lining', 'shelving', 'tubing', 'piping', 'wiring', 'sling', 'shed', 'bed', 'sled', 'reed', 'seed', 'bead', 'head', 'thread', 'tread', 'pad', 'lid', 'rod', 'shield']);
 const LOOSE = new Set(['open', 'closed', 'down', 'up', 'out', 'off', 'away', 'together', 'apart', 'upright', 'inside', 'outside', 'round', 'square', 'flat', 'hollow', 'solid', 'held']);
 const ASKED_SKIP = new Set(['assembly', 'size', 'object', 'model', 'script', 'way', 'part', 'parts', 'thing', 'top', 'bottom', 'side', 'sides', 'end', 'ends', 'centre', 'center', 'middle', 'front', 'back', 'inside', 'outside', 'drawing', 'figure', 'form', 'plan', 'mm', 'cm', 'wide', 'tall', 'high', 'deep', 'long', 'lot', 'bit', 'little', 'pair', 'set', 'kind', 'shape', 'look', 'motion', 'joint', 'diameter', 'height', 'width', 'depth', 'length', 'thickness', 'radius', 'hole', 'slot', 'groove', 'chamfer', 'fillet', 'knurl', 'tooth', 'teeth', 'thread', 'edge', 'corner', 'face', 'surface', 'gap', 'angle', 'turn', 'way', 'room', 'clearance', 'finish', 'colour', 'color', 'material']);
 export const askedParts = (request, names) => {
     const one = (w) => w.toLowerCase().replace(/(?:ies)$/, 'y').replace(/(?<=[^s])s$/, '');
     // Words that say what a part does ("each held on its shaft", "joined", "turning") are not parts.
-    const doing = (w) => /(?:ed|ing|ly)$/.test(w) || LOOSE.has(w) || ['held', 'made', 'built', 'set', 'put', 'sent', 'shown', 'kept', 'cut', 'spun', 'hung', 'stood', 'fit', 'run', 'own', 'other', 'same', 'small', 'large', 'big', 'little', 'heavy', 'light'].includes(w);
+    const doing = (w) => (/(?:ed|ing|ly)$/.test(w) && !THING_ING.has(w)) || LOOSE.has(w) || ['held', 'made', 'built', 'set', 'put', 'sent', 'shown', 'kept', 'cut', 'spun', 'hung', 'stood', 'fit', 'run', 'own', 'other', 'same', 'small', 'large', 'big', 'little', 'heavy', 'light'].includes(w);
     // Each phrase gives its last two words that name things ("crank handle" is met by a part called crank or handle).
     const phrases = [...String(request || '').matchAll(/\b(?:a|an|the|two|three|four|its|one|each)\s+((?:[a-z-]+\s+){0,3}?[a-z-]+?)(?=\s*(?:[,.;:!?()]|\b(?:and|with|joined|inside|on|that|which|to|by|in|for|of|at|from|through|under|over|above|below|between)\b|$))/gi)]
         .map((m) => { const all = m[1].trim().split(/\s+/).map(one); const head = all.filter((w) => !doing(w)).at(-1); return { all, ws: ASKED_SKIP.has(head) ? [] : all.filter((w) => w.length > 2 && !doing(w) && !ASKED_SKIP.has(w)).slice(-2) }; }).filter((p) => p.ws.length);
@@ -11704,7 +11706,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     }
                     // A small model sometimes writes a function call that Ollama cannot read, which ends the reply with
                     // an error. It is asked once more, as a second attempt usually comes out right.
-                    if (gone || reasked >= 3 || functions.length === 0 || !UNREADABLE_CALL.test(String(error?.error || error?.message || ''))) throw error;
+                    if (gone || reasked >= 3 || !UNREADABLE_CALL.test(String(error?.error || error?.message || ''))) throw error;
                     unread = true;
                 }
                 if (unread) {
@@ -11713,7 +11715,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     write({ type: 'replace', text: reply.content });
                     write({ type: 'note', text: 'The model wrote a function call that could not be read. Asking again…' });
                     // Asked again up to three times; from the second, it is told why, so it writes the call whole and plain.
-                    if (reasked >= 2) messages.push({ role: 'user', content: 'Your last function call could not be read: its input was not valid JSON. Call the function again with the whole input as one valid JSON object, nothing before or after it, and no comments inside it.' });
+                    // With no functions offered in this step, it was a call that cannot be made: it is asked for words.
+                    if (functions.length === 0) messages.push({ role: 'user', content: 'No function can be called in this step. Write your answer to the person in words now.' });
+                    else if (reasked >= 2) messages.push({ role: 'user', content: 'Your last function call could not be read: its input was not valid JSON. Call the function again with the whole input as one valid JSON object, nothing before or after it, and no comments inside it.' });
                     correcting = true;
                     continue;
                 }
