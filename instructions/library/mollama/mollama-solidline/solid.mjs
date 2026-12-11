@@ -47,9 +47,13 @@ export const writingFault = (code) => {
 
 // Two slips a change leaves behind, mended before the script runs: a one-line declaration written again keeps only its
 // last version, and a second list of parts after the returned one is taken out.
+const MAKES_P = /^\s*(?:(?:const|let|var)\s+(?:P|\{[^}]*\bP\b[^}]*\})\s*=|import\s.*\bfrom\s|import\s*['"]|(?:const|let|var)\s+(?:\w+|\{[^}]*\})\s*=\s*require\s*\()/;
 export const slips = (source) => {
   let lines = String(source).split('\n');
   const said = [], at = new Map();
+  const before = lines.length;
+  lines = lines.filter((line) => !MAKES_P.test(line));
+  const stripped = before - lines.length;
   lines.forEach((line, n) => { const m = /^(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=.*;\s*(?:\/\/.*)?$/.exec(line); if (m) at.set(m[1], [...(at.get(m[1]) || []), n]); });
   const drop = new Set();
   for (const [name, places] of at) if (places.length > 1) { places.slice(0, -1).forEach((n) => drop.add(n)); said.push(name); }
@@ -58,12 +62,23 @@ export const slips = (source) => {
   const end = start >= 0 ? lines.findIndex((line, n) => n > start && /^\s*\];?\s*$/.test(line)) : -1;
   let tail = false;
   if (end >= 0 && end < lines.length - 1 && lines.slice(end + 1).some((line) => line.trim()) && lines.slice(end + 1).every((line) => !line.trim() || /^\s*(?:P\.part\(.*\),?|\];?)\s*$/.test(line))) { lines = lines.slice(0, end + 1); tail = true; }
-  return { code: lines.join('\n'), said, tail };
+  return { code: lines.join('\n'), said, tail, stripped };
 };
 
 export const planSize = (text) => {
-  const numbers = (String(text || '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter((one) => one > 0);
-  return numbers.length >= 3 ? numbers.slice(0, 3) : null;
+  const said = String(text || '');
+  const numbers = (said.match(/\d+(?:\.\d+)?/g) || []).map(Number).filter((one) => one > 0);
+  if (numbers.length >= 3 && !/[a-z]{3,}/i.test(said.replace(/\bmm\b|\bx\b|×/gi, ''))) return numbers.slice(0, 3);
+  const out = [null, null, null];
+  const find = (words) => { const m = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(?:mm)?\\s*(?:${words})|(?:${words})\\s*(?:of\\s*)?(\\d+(?:\\.\\d+)?)`, 'i').exec(said); return m ? Number(m[1] || m[2]) : null; };
+  const across = find('Ø|diameter|across|round');
+  if (across) { out[0] = across; out[1] = across; }
+  out[0] = find('wide|width|long|length') ?? out[0];
+  out[1] = find('deep|depth') ?? out[1];
+  out[2] = find('tall|high|height') ?? out[2];
+  if (out.every((v) => v === null) && numbers.length >= 3) return numbers.slice(0, 3);
+  if (out.every((v) => v === null) && /Ø/.test(said) && numbers.length === 2) return [numbers[0], numbers[0], numbers[1]];
+  return out.some((v) => v !== null) ? out : null;
 };
 
 // The plan against the object built: its overall size side by side (x, y, z, not sorted, so a wheel lying flat that
@@ -75,8 +90,14 @@ export const planFaults = (input, facts) => {
   if ((!plan || !planned) && !input?.form) faults.push('Give the plan with the build: parts (one line a part: name, size in mm, where it sits, what it joins) and size (the whole object, width × depth × height in mm), so it can be checked against what you meant.');
   if (planned && Array.isArray(measured) && measured.length === 3) {
     const names = ['wide (x)', 'deep (y)', 'tall (z)'];
-    const off = [0, 1, 2].filter((k) => planned[k] > 0 && (measured[k] < planned[k] * 0.6 || measured[k] > planned[k] * 1.6));
-    const upright = measured[2] > planned[2] * 1.25 && (measured[0] < planned[0] * 0.75 || measured[1] < planned[1] * 0.75)
+    let off = [0, 1, 2].filter((k) => planned[k] > 0 && (measured[k] < planned[k] * 0.6 || measured[k] > planned[k] * 1.6));
+    // Numbers of the request that cannot all hold (a round base 230 wide cannot be 130 deep) are said, not failed.
+    const round = Math.abs(measured[0] - measured[1]) < 0.04 * Math.max(measured[0], measured[1]);
+    if (round && planned[0] > 0 && planned[1] > 0 && Math.abs(planned[0] - planned[1]) > 0.25 * Math.max(planned[0], planned[1]) && off.some((k) => k < 2) && off.filter((k) => k < 2).length < 2) {
+      faults.push(`Note: the plan's ${Math.round(planned[0])} mm wide and ${Math.round(planned[1])} mm deep cannot both hold for a round object; it is ${Math.round(measured[0])} × ${Math.round(measured[1])} mm.`);
+      off = off.filter((k) => k === 2);
+    }
+    const upright = planned[2] > 0 && planned[0] > 0 && planned[1] > 0 && measured[2] > planned[2] * 1.25 && (measured[0] < planned[0] * 0.75 || measured[1] < planned[1] * 0.75)
       ? (facts?.parts || []).filter((one) => Array.isArray(one.size) && one.size[2] >= 2.5 * Math.max(one.size[0], one.size[1])).map((one) => `${one.name} (${one.size.map((v) => Math.round(v)).join(' × ')} mm)`) : [];
     if (upright.length) faults.push(`${upright.join(', ')} ${upright.length === 1 ? 'stands' : 'stand'} straight up, which makes the object too tall and too narrow. A part that should reach out sideways or lean is turned before it is placed: .turn(0, 90, 0) lays it along x, .turn(0, 60, 0) leans it 60 degrees.`);
     if (off.length) faults.push(`It is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, but the plan says ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}. Every shape starts standing upright: a part that should lie on its side (a wheel on its rim, an axle across, an arm reaching out) needs .turn(...), such as P.cyl(r, w).turn(90, 0, 0) for a wheel. Compare the views below with the object.`);
@@ -88,7 +109,7 @@ export const planFaults = (input, facts) => {
   const built = (facts?.parts || []).map((one) => String(one.name).toLowerCase().replace(/[^a-z0-9]/g, ''));
   const missing = plan.split(/\r?\n/).map((line) => line.replace(/^[\s*\-\d.)]+/, '').split(/[:–]| - /)[0].trim()).filter((name) => name.length >= 3)
     .filter((name) => { const key = name.toLowerCase().replace(/[^a-z0-9]/g, ''); return key && !built.some((one) => one.includes(key) || key.includes(one)); });
-  if (missing.length) faults.push(`The plan names ${missing.join(', ')}, but no part is called that. Build each as its own part, or take it out of the plan.`);
+  if (missing.length) faults.push(`Note: the plan names ${missing.join(', ')}, but no part is called that. Build each as its own part, or take it out of the plan.`);
   return faults;
 };
 
@@ -144,7 +165,7 @@ export const motionReport = (m) => {
   for (const t of m.targets || []) if (t.value !== undefined) lines.push(`Target "${t.label}": ${t.metric} = ${round(t.value)}, ${t.met ? 'met' : 'missed'}.`);
   const name = (n) => String(n).replace(/\s+/g, '_');
   const play = m.studies.length ? { joints: m.joints.map((j) => ({ ...j, parent: name(j.parent), child: name(j.child) })), couplings: m.couplings, studies: m.studies.map((st) => ({ name: st.name, drive: Object.keys(st.drive), frames: st.frames })) } : null;
-  return { faults: m.issues.filter((i) => i.fault).map((i) => i.text), notes: m.issues.filter((i) => !i.fault).map((i) => `Note: ${i.text}`), lines, play };
+  return { faults: m.issues.filter((i) => i.fault).map((i) => i.text), notes: m.issues.filter((i) => !i.fault).map((i) => (/^Assumed: /.test(i.text) ? i.text : `Note: ${i.text}`)), lines, play };
 };
 
 // The engineering plan, checked: every motion has a joint; every joint and every join the assembly names is held by a
@@ -160,14 +181,14 @@ export const engineeringFaults = (plan, facts, motion) => {
   const unknownRoles = Object.keys(roles).filter((role) => !ROLES.includes(role));
   if (unknownRoles.length) faults.push(`The plan's parts are grouped by role: ${ROLES.join(', ')}; ${unknownRoles.join(', ')} ${unknownRoles.length === 1 ? 'is' : 'are'} not one.`);
   const absent = listed.filter(([, n]) => !has.has(n)).map(([, n]) => n);
-  if (absent.length) faults.push(`The plan lists ${absent.join(', ')}, but no part is called that${names.length ? ` (the parts are ${names.join(', ')})` : ''}.`);
+  if (absent.length) faults.push(`Note: the plan lists ${absent.join(', ')}, but no part is called that${names.length ? ` (the parts are ${names.join(', ')})` : ''}.`);
   for (const m of [].concat(plan.moves || [])) {
     const what = String(m?.joint || m?.part || m?.what || '');
     if (what && !joints.some((j) => j.kind !== 'fix' && (j.name === what || j.child === what))) faults.push(`The plan says ${what} moves${m.range ? ` (${JSON.stringify(m.range)})` : ''}, but no joint moves it: give it a hinge or a slide.`);
   }
   const assembly = [].concat(plan.assembly || []);
   const joined = (a, b) => assembly.find((s) => Array.isArray(s?.join) && s.join.map(String).includes(a) && s.join.map(String).includes(b));
-  for (const j of joints) if (j.kind === 'hinge' || j.kind === 'slide') { const s = joined(j.parent, j.child); if (!s || !HOLDS.test(String(s.by || ''))) faults.push(`Joint ${j.name} (${j.parent} to ${j.child}) is not held in the plan's assembly: add {"join": ["${j.parent}", "${j.child}"], "by": "pin" (or a screw, a fit...)}.`); }
+  if (assembly.length) for (const j of joints) if (j.kind === 'hinge' || j.kind === 'slide') { const s = joined(j.parent, j.child); if (!s || !HOLDS.test(String(s.by || ''))) faults.push(`Joint ${j.name} (${j.parent} to ${j.child}) is not held in the plan's assembly: add {"join": ["${j.parent}", "${j.child}"], "by": "pin" (or a screw, a fit...)}.`); }
   for (const s of assembly) {
     if (!Array.isArray(s?.join) || s.join.length !== 2) continue;
     const [a, b] = s.join.map(String);
@@ -221,7 +242,7 @@ export const CRITIC = 'Before you say it is done, compare the three views (and t
 
 const VIEW_ORDER = ['front', 'side', 'top'];
 // Runs a script or a form, checks it, writes its files. Returns everything a caller needs to report it.
-export const build = async ({ source, form = null, name = 'object', plan = null, size = '', parts = '', out = 'output', preview = null, page = true }) => {
+export const build = async ({ source, form = null, name = 'object', plan = null, size = '', parts = '', out = 'output', preview = null, page = true, stripped = 0 }) => {
   const { P } = await loadKit();
   let given;
   try {
@@ -264,7 +285,7 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
   if (P.motionGiven()) { try { motion = P.moveThrough(list); } catch (e) { motion = { ok: false, problems: [String(e && e.message || e)] }; } }
   const facts = { views, parts: check.parts, pairs: check.pairs, floating: check.floating, near: check.near, size: hi.map((v, k) => +(v - lo[k]).toFixed(1)), motion, relations };
   const described = Object.fromEntries(list.map((p) => [p.name, P.describe ? P.describe(p) : {}]));
-  const report = reportOf({ facts, plan, size, parts, form: !!form, described });
+  const report = reportOf({ facts, plan, size, parts, form: !!form, described, assumed: [...(stripped ? ['the lines that made P were taken out: P is given'] : []), ...(given.assumed || [])] });
   report.scene = sceneOf({ name, facts, plan, play: report.play, order: given.order, leave: given.leave });
   try { const bom = check.parts.map((p) => ({ name: p.name, count: Math.max(1, p.pieces), material: p.material || 'pla', size: p.size.map((v) => Math.round(v * 10) / 10).join(' × ') })); const o2 = { title: name, bom, facts: `${check.parts.length} parts · ${round(report.scene.info.mass)} g` }; write(`${name}-drawing.svg`, P.sheet(list, o2)); write(`${name}-drawing.pdf`, Buffer.from(P.sheetPdf(list, o2))); } catch { /* the 3D files still stand */ }
   if (page) { try { write(`${name}.html`, pageOf(obj, report.scene, name)); } catch { /* the page is extra */ } }
@@ -298,14 +319,15 @@ export const pageOf = (obj, play, name) => {
 
 // Everything the report says, sorted: faults always sent back, faults sent back once (a caller may repeat them as notes),
 // notes, the measurements and views, and, after a clean build, the details and the critic's question.
-export const reportOf = ({ facts, plan, size, parts, form, described = {} }) => {
+export const reportOf = ({ facts, plan, size, parts, form, described = {}, assumed = [] }) => {
   const n = round;
   const measured = facts.parts.map((p) => `${p.name}: ${p.size.map(n).join(' × ')} mm, ${p.watertight ? `watertight, ${n(p.volume)} mm³${p.mass ? `, ${n(p.mass)} g of ${p.material}` : ''}` : 'NOT watertight'}${p.pieces > 1 ? `, ${p.pieces} separate pieces` : ''}${p.genus > 0 ? `, ${p.genus} ${p.genus === 1 ? 'hole' : 'holes'} through` : ''}${p.cuts ? `; cut: ${p.cuts}` : ''}`);
   const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
   const motion = motionReport(facts.motion);
   const planned = planFaults({ parts, size, form }, facts);
-  const shell = planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`);
-  const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault)), ...motion.faults, ...engineeringFaults(plan, facts, facts.motion)];
+  const shell = [...engineeringFaults(plan, facts, facts.motion).filter((fault) => /^Note: /.test(fault)), ...planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`), ...planned.filter((fault) => /^Note: /.test(fault)), ...(assumed || []).map((one) => `Assumed: ${one}.`)];
+  const engineered = engineeringFaults(plan, facts, facts.motion);
+  const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault) && !/^Note: /.test(fault)), ...motion.faults, ...engineered.filter((fault) => !/^Note: /.test(fault))];
   const always = [
     ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
     ...facts.floating.map((name) => { const near = facts.near?.[name]; return near && near.gap > 0 ? `${name} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
@@ -344,9 +366,9 @@ export const main = async (argv = process.argv.slice(2)) => {
   if (o.plan) { try { plan = JSON.parse(fs.readFileSync(o.plan, 'utf8')); } catch (e) { console.log(`The plan is not JSON (${e.message}); building without it.`); } }
   if (form?.plan && !plan) plan = form.plan;
   const name = String(o.name || form?.name || path.basename(file).replace(/\.\w+$/, '')).replace(/[^\w.-]+/g, '_');
-  const source = form ? null : slips(text).code;
+  const slipped = form ? null : slips(text), source = slipped ? slipped.code : null;
   const planned = plan?.parts && typeof plan.parts === 'object' ? Object.values(plan.parts).flat().map(String).join('\n') : '';
-  const result = await build({ source, form, name, plan, size: o.size || form?.size || plan?.size || '', parts: o.parts || planned, out: o.out || 'output', preview: o.preview || null });
+  const result = await build({ source, form, name, plan, size: o.size || form?.size || plan?.size || '', parts: o.parts || planned, out: o.out || 'output', preview: o.preview || null, stripped: slipped?.stripped || Number(o.stripped) || 0 });
   result.out = o.out || 'output';
   console.log(reportText(result));
   console.log(`SOLID ${JSON.stringify(result.error ? { error: result.error, line: result.line ?? null, unreadable: !!result.unreadable } : { name: result.name, files: result.files, size: result.facts.size, parts: result.facts.parts, report: { ...result.report, play: undefined } })}`);

@@ -189,6 +189,9 @@ function PartKit(S, opt) {
     s.move = (x = 0, y = 0, z = 0) => moved(s, I, [num(x, 'x', 'move'), num(y, 'y', 'move'), num(z, 'z', 'move')]);
     s.turn = (rx = 0, ry = 0, rz = 0) => moved(s, rot(num(rx, 'rx', 'turn'), num(ry, 'ry', 'turn'), num(rz, 'rz', 'turn')), [0, 0, 0]);
     s.at = (name) => anchor(s, name);
+    s.place = (mine, on, theirs, o) => P.place(s, mine, on, theirs, o);
+    s.cut = (...k) => P.cut(s, ...k);
+    s.join = (...k) => P.join(s, ...k);
     return s;
   };
   // move shifts the shape; turn spins it in place, about the point it was moved to.
@@ -224,7 +227,14 @@ function PartKit(S, opt) {
     return { min, max };
   };
   const WORDS = { left: [0, -1], right: [0, 1], front: [1, -1], back: [1, 1], bottom: [2, -1], top: [2, 1], center: null };
+  const pointOf = (v) => {
+    const list = Array.isArray(v) ? v : typeof v === 'string' && /^\s*\[?\s*-?[\d.]+\s*,\s*-?[\d.]+\s*,\s*-?[\d.]+\s*\]?\s*$/.test(v) ? v.replace(/[[\]\s]/g, '').split(',') : null;
+    return list && list.length === 3 && list.every((n) => isFinite(Number(n))) ? Array.from(list, Number) : null;
+  };
+  P.pointOf = pointOf;
   function anchor(s, name) {
+    const given = pointOf(name);
+    if (given) return given;
     const b = boundsOf(s), p = b.min.map((v, k) => (v + b.max[k]) / 2);
     for (const w of String(name || 'center').toLowerCase().split(/[-+\s]+/).filter(Boolean)) {
       if (!(w in WORDS)) fail(`anchor "${name}": use center, top, bottom, left, right, front, back, or joined like top-front`);
@@ -775,7 +785,8 @@ function PartKit(S, opt) {
   //   P.loop(name, a, b, { at, axis })           closes a loop: point at stays on both a and b (axis: a hinge pin)
   //   P.study(name, { joint: [from, to] }, { frames, loop })      a motion run through its positions
   //   P.touch(a, b, { depth })  P.probe(name, part, point)  P.target(label, metric, { min, max })  P.clearance (0.3 mm)
-  const motion = { joints: [], couplings: [], loops: [], studies: [], touches: [], probes: [], targets: [] };
+  const motion = { joints: [], couplings: [], loops: [], studies: [], touches: [], probes: [], targets: [], assumed: [] };
+  const AXIS_WORDS = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], '-x': [-1, 0, 0], '-y': [0, -1, 0], '-z': [0, 0, -1] };
   P.clearance = 0.3;
   const named = (x, what, fn) => (typeof x === 'string' && x ? x : x && typeof x.name === 'string' ? x.name : fail(`${fn}: ${what} must be a part or its name`));
   const vec = (v, what, fn, dflt) => (v === undefined || v === null ? dflt : Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && isFinite(n)) ? Array.from(v, Number) : fail(`${fn}: ${what} must be [x, y, z], got ${JSON.stringify(v)}`));
@@ -783,11 +794,12 @@ function PartKit(S, opt) {
     const fn = kind === 'fix' ? 'fix' : kind;
     if (typeof name !== 'string' || !name) fail(`${fn}: give the joint a name first, such as P.${fn}('elbow', 'upper arm', 'forearm', { at: [0, 0, 100] })`);
     if (motion.joints.some((j) => j.name === name)) fail(`${fn}: there is already a joint called "${name}"`);
-    const axis = vec(o.axis, 'axis', fn, [0, 0, 1]);
+    const axis = typeof o.axis === 'string' && AXIS_WORDS[o.axis.trim().toLowerCase()] ? AXIS_WORDS[o.axis.trim().toLowerCase()] : vec(o.axis, 'axis', fn, [0, 0, 1]);
     if (!Math.hypot(...axis)) fail(`${fn}: axis cannot be [0, 0, 0]`);
     const limits = o.limits === undefined || o.limits === null ? null : Array.isArray(o.limits) && o.limits.length === 2 ? [num(o.limits[0], 'limits[0]', fn), num(o.limits[1], 'limits[1]', fn)] : fail(`${fn}: limits are [lowest, highest]`);
     if (limits && limits[0] >= limits[1]) fail(`${fn}: limits must go from the lower to the higher, got ${JSON.stringify(limits)}`);
-    motion.joints.push({ name, kind, parent: named(parent, 'the parent', fn), child: named(child, 'the child', fn), at: vec(o.at, 'at', fn, [0, 0, 0]), axis: unit3(axis), limits, home: o.home === undefined ? 0 : num(o.home, 'home', fn) });
+    const at = o.at === undefined || o.at === null ? null : pointOf(o.at) || vec(o.at, 'at', fn);
+    motion.joints.push({ name, kind, parent: named(parent, 'the parent', fn), child: named(child, 'the child', fn), at: at || [0, 0, 0], axis: unit3(axis), limits, home: o.home === undefined ? 0 : num(o.home, 'home', fn), guessAt: !at && kind !== 'fix', guessAxis: (o.axis === undefined || o.axis === null) && kind !== 'fix' });
     return name;
   };
   P.hinge = (name, parent, child, o) => joint('hinge', name, parent, child, o);
@@ -853,6 +865,25 @@ function PartKit(S, opt) {
     for (const n of names) { const seen = new Set([n]); let at = childOf.get(n); while (at) { if (seen.has(at.parent)) { problems.push(`the joints go round in a circle at "${n}": close loops with P.loop`); break; } seen.add(at.parent); at = childOf.get(at.parent); } }
     for (const s of motion.studies) for (const j of Object.keys(s.drive)) { if (!byName.has(j) || byName.get(j).kind === 'fix') problems.push(`study "${s.name}": there is no hinge or slide called "${j}"`); else if (driven.has(j)) problems.push(`study "${s.name}" drives "${j}", which "${driven.get(j).driver}" already drives: drive "${driven.get(j).driver}" instead`); }
     if (problems.length) return { ok: false, problems };
+    const boxOf = new Map(parts.map((p) => [p.name, boundsOf(p.shape)]));
+    const where = (v) => `(${v.map((x) => +x.toFixed(1)).join(', ')})`;
+    for (const j of joints) {
+      if (!j.guessAt && !j.guessAxis) continue;
+      const a = boxOf.get(j.parent), b = boxOf.get(j.child);
+      const lo = [0, 1, 2].map((k) => Math.max(a.min[k], b.min[k])), hi = [0, 1, 2].map((k) => Math.min(a.max[k], b.max[k]));
+      const meet = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = [0, 1, 2].map((k) => Math.max(0, hi[k] - lo[k]));
+      if (j.guessAxis) {
+        const size = [0, 1, 2].map((k) => b.max[k] - b.min[k]), pairs = [[0, 1, 2], [0, 2, 1], [1, 2, 0]];
+        const round = pairs.find(([u, v]) => Math.abs(size[u] - size[v]) < 0.04 * Math.max(size[u], size[v]) && size[u] > size[pairs.find((q) => q[0] === u && q[1] === v)[2]] * 0.6);
+        const parentSize = [0, 1, 2].map((k) => a.max[k] - a.min[k]);
+        const flat = span.findIndex((v) => v < 0.05);
+        const k = j.kind === 'slide' ? parentSize.indexOf(Math.max(...parentSize)) : round ? round[2] : flat >= 0 ? flat : span.indexOf(Math.max(...span));
+        j.axis = [0, 0, 0]; j.axis[k] = 1;
+      }
+      if (j.guessAt) j.at = meet;
+      motion.assumed.push(`${j.name} ${j.kind === 'slide' ? 'slides along' : 'turns about'} ${'xyz'[j.axis.findIndex((v) => Math.abs(v) > 0.9)] || 'its axis'}${j.kind === 'slide' ? '' : ` through ${where(j.at)}`}, where ${j.child} meets ${j.parent}; give ${[j.guessAt && 'origin', j.guessAxis && 'axis'].filter(Boolean).join(' and ')} to change it`);
+      j.guessAt = false; j.guessAxis = false;
+    }
 
     const memo = new Map();
     const poseOf = (q) => {
@@ -923,7 +954,7 @@ function PartKit(S, opt) {
     for (const t of motion.touches) allowed.set(key(t.a, t.b), t.depth);
     const clear = num(P.clearance, 'P.clearance', 'moveThrough'), tol = 0.5;
     const listed = () => ({ joints: joints.map((j) => ({ name: j.name, kind: j.kind, parent: j.parent, child: j.child, at: j.at, axis: j.axis.map((v) => +v.toFixed(3)), home: j.home, limits: j.limits })), couplings: motion.couplings.map((c) => ({ ...c })), clearance: clear });
-    if (!studies.length) return { ok: true, studies: [], issues: [], targets: [], ...listed() };
+    if (!studies.length) return { ok: true, studies: [], issues: motion.assumed.map((text) => ({ code: 'assumed', fault: false, text: `Assumed: ${text}.` })), targets: [], ...listed() };
 
     try {
       const home = parts.map((p) => toSolid(p.shape, I, [0, 0, 0]));
@@ -961,7 +992,7 @@ function PartKit(S, opt) {
       const boxAt = (b, T) => { const lo = [1e18, 1e18, 1e18], hi = [-1e18, -1e18, -1e18]; for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) { const p = onPoint(T, [x, y, z]); for (let m = 0; m < 3; m++) { lo[m] = Math.min(lo[m], p[m]); hi[m] = Math.max(hi[m], p[m]); } } return { lo, hi }; };
       const rel = (A, B) => { const inv = { R: [A.R[0], A.R[3], A.R[6], A.R[1], A.R[4], A.R[7], A.R[2], A.R[5], A.R[8]] }; inv.t = scale3(app(inv.R, A.t), -1); const T = then(inv, B); return [...T.R, ...T.t].map((v) => Math.round(v * 1e4)).join(','); };
       const cache = new Map();
-      const out = { ok: true, studies: [], issues: offPart.map((o) => ({ code: 'off_part', ...o })), first: null, tight: null };
+      const out = { ok: true, studies: [], issues: [...motion.assumed.map((text) => ({ code: 'assumed', fault: false, text: `Assumed: ${text}.` })), ...offPart.map((o) => ({ code: 'off_part', ...o }))], first: null, tight: null };
       const r3 = (v) => +v.toFixed(3);
       for (const st of studies) {
         const sweep = Object.entries(st.drive).map(([j, v]) => [j, Array.isArray(v) ? v : [v, v]]);
@@ -1225,15 +1256,87 @@ function PartKit(S, opt) {
   const PRESETS = { steel: 'steel', 'brushed steel': 'steel', chrome: 'steel', 'stainless steel': 'stainless', aluminium: 'aluminium', aluminum: 'aluminium', brass: 'brass', copper: 'copper', gold: 'copper', 'black plastic': 'abs', 'white plastic': 'abs', 'colored plastic': 'abs', 'coloured plastic': 'abs', plastic: 'pla', rubber: 'rubber', oak: 'wood', walnut: 'wood', pine: 'wood', bamboo: 'wood', wood: 'wood', plywood: 'plywood', mdf: 'mdf', glass: 'glass', acrylic: 'acrylic', nylon: 'nylon' };
   const FACES = { top: ['bottom', 'top'], bottom: ['top', 'bottom'], left: ['right', 'left'], right: ['left', 'right'], front: ['back', 'front'], back: ['front', 'back'] };
   const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+  const JOINT_WORDS = { swivel: 'hinge', pivot: 'hinge', revolute: 'hinge', rotate: 'hinge', rotating: 'hinge', turn: 'hinge', turning: 'hinge', hinged: 'hinge', rotary: 'hinge', prismatic: 'slide', linear: 'slide', slider: 'slide', sliding: 'slide', rail: 'slide', rigid: 'fixed', fix: 'fixed', glued: 'fixed', glue: 'fixed', weld: 'fixed', welded: 'fixed', bolted: 'fixed', screwed: 'fixed', gears: 'gear', pulley: 'belt', chain: 'belt', leadscrew: 'screw', 'lead screw': 'screw', pinion: 'rack' };
+  // A field a model may write by another name, read as the one the shape takes (said in the report).
+  const FIELD_WORDS = { r: 'radius', rad: 'radius', d: 'diameter', dia: 'diameter', h: 'height', len: 'length', l: 'length', thickness: 'thick', w: 'width', z: 'teeth', n: 'teeth', m: 'module', od: 'outer', id: 'inner', r1: 'bottom', r2: 'top', dimensions: 'size', dims: 'size' };
+  const HEIGHTISH = ['height', 'length', 'thick', 'depth'];
+  const WANTS = { box: ['size'], cylinder: ['radius', 'height'], pin: ['radius', 'length'], rod: ['radius', 'length'], sphere: ['radius'], cone: ['bottom', 'top', 'height'], tube: ['outer', 'inner', 'height'], torus: ['major', 'minor'], gear: ['teeth', 'module', 'thick'], 'ring gear': ['teeth', 'module', 'thick'], rack: ['teeth', 'module', 'thick', 'height'], pulley: ['teeth', 'width'], fork: ['gap', 'arm', 'height'], bolt: ['diameter', 'length'], nut: ['diameter'], thread: ['diameter', 'length'], screw: ['size', 'length'], 'lead screw': ['length'], extrusion: ['length'], text: ['text', 'size', 'depth'], link: ['from', 'to', 'width', 'thickness'] };
+  const EXAMPLE = { box: '{"make": "base", "shape": "box", "size": [120, 80, 10]}', cylinder: '{"make": "post", "shape": "cylinder", "radius": 6, "height": 80, "on": {"part": "base"}}', pin: '{"make": "axle", "shape": "pin", "radius": 3, "length": 30, "turn": [0, 90, 0]}', sphere: '{"make": "ball", "shape": "sphere", "radius": 10}', cone: '{"make": "shade", "shape": "cone", "bottom": 40, "top": 15, "height": 50}', tube: '{"make": "pipe", "shape": "tube", "outer": 10, "inner": 8, "height": 60}', gear: '{"make": "gear", "shape": "gear", "teeth": 20, "module": 2, "thick": 8, "bore": 6}', fork: '{"make": "fork", "shape": "fork", "gap": 14, "arm": 4, "height": 40, "hole": 3}', bolt: '{"make": "bolt", "shape": "bolt", "diameter": 8, "length": 30}', screw: '{"make": "screw", "shape": "screw", "size": "M4", "length": 10}' };
+  // The shape's own fields filled from the names a model used; what was read and how goes in the report.
+  const fieldsOf = (st, assumed, where) => {
+    const out = { ...st }, said = [];
+    for (const [alias, real] of Object.entries(FIELD_WORDS)) if (out[alias] !== undefined && out[real] === undefined && !['make', 'shape', 'joint', 'do'].includes(alias) && !(alias === 'd' && out.shape === 'box') && !(alias === 'z' && out.shape !== 'gear' && out.shape !== 'ring gear')) { out[real] = out[alias]; said.push(`${alias} as ${real}`); }
+    const metric = (v) => { const m = /^\s*M(\d+(?:\.\d+)?)\s*$/i.exec(String(v ?? '')); return m ? Number(m[1]) : null; };
+    if (out.diameter === undefined && metric(out.size) !== null && !['screw', 'hex nut', 'hexNut', 'washer'].includes(out.shape)) { out.diameter = metric(out.size); said.push(`${out.size} as diameter ${out.diameter}`); }
+    if (typeof out.diameter === 'string' && metric(out.diameter) !== null) { const v = metric(out.diameter); said.push(`${out.diameter} as diameter ${v}`); out.diameter = v; }
+    const wants = WANTS[out.shape] || [];
+    if (wants.includes('radius') && out.radius === undefined && typeof out.diameter === 'number') { out.radius = out.diameter / 2; said.push(`radius ${out.radius} from diameter ${out.diameter}`); }
+    if (wants.includes('diameter') && out.diameter === undefined && typeof out.radius === 'number') { out.diameter = out.radius * 2; said.push(`diameter ${out.diameter} from radius ${out.radius}`); }
+    for (const need of wants.filter((f) => HEIGHTISH.includes(f) && out[f] === undefined)) { const from = HEIGHTISH.find((f) => f !== need && typeof out[f] === 'number' && !wants.includes(f)); if (from) { out[need] = out[from]; said.push(`${from} as ${need}`); } }
+    if (out.shape === 'box' && out.size === undefined && ['width', 'depth', 'height'].every((f) => typeof (out[f] ?? out[f[0]]) === 'number')) { out.size = [out.width ?? out.w, out.depth ?? out.d, out.height ?? out.h]; said.push('width, depth and height as size'); }
+    if (out.shape === 'box' && typeof out.size === 'string') { const n = (out.size.match(/-?\d+(?:\.\d+)?/g) || []).map(Number); if (n.length === 3) { out.size = n; said.push('size read from its text'); } }
+    if (out.shape === 'tube' && out.outer === undefined && typeof out.radius === 'number') { out.outer = out.radius; said.push('radius as outer'); }
+    if (out.at !== undefined && !Array.isArray(out.at)) { const p = pointOf(out.at); if (p) out.at = p; }
+    if (said.length) assumed.push(`${where}: read ${said.join(', ')}`);
+    return out;
+  };
   const NOT_HERE = { surface: 'a height-map surface', organic: 'organic blobs', script: 'a build123d script', blend: 'blending parts into one smooth skin', ribs: 'ribs', seam: 'a seam' };
+  // A shape's name as a model may write it: case, dashes and spaces dropped, other names mapped, a slip of one letter forgiven.
+  const SHAPES = ['box', 'cylinder', 'sphere', 'cone', 'tube', 'torus', 'turned', 'extruded', 'along', 'stations', 'route', 'pin', 'rod', 'gear', 'ring gear', 'rack', 'pulley', 'fork', 'bearing', 'bolt', 'nut', 'thread', 'screw', 'hex nut', 'washer', 'lead screw', 'lead nut', 'extrusion', 'motor', 'servo', 'text', 'link'];
+  const SHAPE_WORDS = { cyl: 'cylinder', disc: 'cylinder', disk: 'cylinder', shaft: 'cylinder', column: 'cylinder', post: 'cylinder', dowel: 'pin', axle: 'pin', plate: 'box', slab: 'box', block: 'box', cube: 'box', board: 'box', panel: 'box', cuboid: 'box', rectangle: 'box', ring: 'tube', bushing: 'tube', bush: 'tube', sleeve: 'tube', pipe: 'tube', ball: 'sphere', globe: 'sphere', spurgear: 'gear', cog: 'gear', cogwheel: 'gear', gearwheel: 'gear', frustum: 'cone', hexnut: 'nut', hexbolt: 'bolt', capscrew: 'screw', socketscrew: 'screw', sockethead: 'screw', ringgear: 'ring gear', internalgear: 'ring gear', leadscrew: 'lead screw', leadnut: 'lead nut', revolve: 'turned', revolved: 'turned', lathe: 'turned', extrude: 'extruded', extrusionprofile: 'extruded', sweep: 'along', swept: 'along', loft: 'stations', cable: 'route', hose: 'route', wire: 'route', clevis: 'fork', stepper: 'motor', nema: 'motor', label: 'text', bar: 'link' };
+  const squash = (t) => String(t || '').toLowerCase().replace(/[-_\s]+/g, '');
+  const oneOff = (a, b) => {
+    if (a === b) return true;
+    if (a.length === b.length) { const d = [...a].map((c, i) => (c !== b[i] ? i : -1)).filter((i) => i >= 0); return d.length === 1 || (d.length === 2 && d[1] === d[0] + 1 && a[d[0]] === b[d[1]] && a[d[1]] === b[d[0]]); }
+    if (Math.abs(a.length - b.length) > 1) return false;
+    const [l, sh] = a.length > b.length ? [a, b] : [b, a];
+    for (let i = 0; i < l.length; i++) if (l.slice(0, i) + l.slice(i + 1) === sh) return true;
+    return false;
+  };
+  const shapeName = (given) => {
+    const key = squash(given), exact = SHAPES.find((one) => squash(one) === key);
+    if (exact) return exact;
+    if (SHAPE_WORDS[key]) return SHAPE_WORDS[key];
+    const near = [...SHAPES.map((one) => [squash(one), one]), ...Object.entries(SHAPE_WORDS)].find(([k]) => key.length > 3 && oneOff(key, k));
+    return near ? near[1] : given;
+  };
+  const JOINT_KINDS = ['hinge', 'slide', 'fixed', 'gear', 'belt', 'screw', 'rack'];
+  const jointWord = (w) => { const k = String(w || '').toLowerCase().trim(); return JOINT_KINDS.includes(k) ? k : JOINT_WORDS[k] || null; };
+  // A step as a model wrote it, read as a make, a do or a joint: {part: 'base', shape}, {name, shape}, {nut: {...}};
+  // a joint as {type: 'hinge'}, {kind}, with parent/child, parts, from/to or a/b.
+  const stepOf = (raw, said) => {
+    if (!raw || typeof raw !== 'object') return raw || {};
+    if (raw.make !== undefined || raw.do !== undefined || raw.study !== undefined || raw.target !== undefined) return raw;
+    const pairOf = (o) => o.between ?? (o.parent !== undefined || o.child !== undefined ? [o.parent, o.child] : o.parts ?? (o.from !== undefined && o.to !== undefined ? [o.from, o.to] : o.a !== undefined && o.b !== undefined ? [o.a, o.b] : undefined));
+    if (raw.joint !== undefined) return pairOf(raw) !== undefined && raw.between === undefined ? { ...raw, between: pairOf(raw) } : raw;
+    const kind = jointWord(raw.type) || jointWord(raw.kind) || (raw.parent !== undefined && raw.child !== undefined && !raw.shape ? 'hinge' : null);
+    if (kind && pairOf(raw) !== undefined) { said.push(`read as a ${kind} joint`); return { ...raw, joint: raw.type || raw.kind || kind, between: pairOf(raw) }; }
+    const name = raw.part ?? raw.name ?? raw.id;
+    if (name !== undefined && (raw.shape !== undefined || raw.type !== undefined)) { said.push(`read as making ${name}`); return { ...raw, make: name, shape: raw.shape ?? raw.type }; }
+    const keys = Object.keys(raw);
+    if (keys.length === 1 && raw[keys[0]] && typeof raw[keys[0]] === 'object' && !Array.isArray(raw[keys[0]])) { said.push(`read as making ${keys[0]}`); return { shape: keys[0], ...raw[keys[0]], make: raw[keys[0]].name ?? keys[0] }; }
+    return raw;
+  };
+  // How far a part stands off the face of the part it was placed on (negative when set into it, as a screw is).
+  const gapOf = (s, base, face) => {
+    if (!s || !base) return null;
+    const a = boundsOf(s), b = boundsOf(base), k = { top: 2, bottom: 2, left: 0, right: 0, front: 1, back: 1 }[face], up = ['top', 'right', 'back'].includes(face);
+    return k === undefined ? null : up ? a.min[k] - b.max[k] : b.min[k] - a.max[k];
+  };
   P.build = (spec) => {
     if (!spec || typeof spec !== 'object' || !Array.isArray(spec.steps) || !spec.steps.length) fail('the form needs steps: [{make, shape, ...}, ...]');
-    const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {};
+    const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {}, assumed = [], placedBy = new Map();
     const at = (k) => `step ${k + 1}`;
-    spec.steps.forEach((st, k) => {
+    const names = (v) => (v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]).flatMap((x) => (typeof x === 'string' && !parts.has(x.trim()) ? x.split(/\s*(?:,|;|&|\band\b)\s*/) : [x])).map((x) => String(x).trim()).filter(Boolean));
+    spec.steps.forEach((given, k) => {
+      const said = [], read = stepOf(given, said);
+      if (said.length) assumed.push(`${at(k)}: ${said.join(', ')}`);
+      if (read && read.make !== undefined && read.shape !== undefined) { const shape = shapeName(read.shape); if (shape !== read.shape) { assumed.push(`${at(k)} (make ${read.make}): shape "${read.shape}" read as ${shape}`); read.shape = shape; } }
+      const raw = read;
+      const st = raw && raw.make !== undefined ? fieldsOf(raw, assumed, `${at(k)} (make ${raw.make})`) : raw || {};
       const here = (msg) => fail(`${at(k)}${st.make ? ` (make ${st.make})` : st.do ? ` (do ${st.do})` : st.joint ? ` (joint ${st.joint})` : ''}: ${msg}`);
       const need = (name, fn) => (parts.has(name) ? parts.get(name) : here(`there is no part "${name}" yet${parts.size ? ` (made so far: ${[...parts.keys()].map((n) => `"${n}"`).join(', ')})` : ''}; ${fn}`));
-      const field = (key, test = (v) => typeof v === 'number' && isFinite(v) && v > 0) => (test(st[key]) ? st[key] : here(`${key} must be ${test.length && key === 'size' ? '[x, y, z]' : 'a number above 0'}, got ${JSON.stringify(st[key])}`));
+      const field = (key, test = (v) => typeof v === 'number' && isFinite(v) && v > 0) => (test(st[key]) ? st[key] : here(`${key} must be ${key === 'size' ? '[x, y, z]' : 'a number above 0'}, got ${JSON.stringify(st[key])}${WANTS[st.shape] ? `. A ${st.shape} takes ${WANTS[st.shape].join(', ')}${EXAMPLE[st.shape] ? `, such as ${EXAMPLE[st.shape]}` : ''}` : ''}`));
       const n3 = (v, what) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && isFinite(x)) ? Array.from(v, Number) : here(`${what} must be [x, y, z], got ${JSON.stringify(v)}`));
       try {
         if (st.make !== undefined) {
@@ -1242,9 +1345,18 @@ function PartKit(S, opt) {
           if (parts.has(name)) here(`there is already a part "${name}": give every part its own name`);
           if (NOT_HERE[st.shape]) here(`Solidline has no ${NOT_HERE[st.shape]}: use shape_build for that, or build it from simpler shapes`);
           let s, meta = {};
+          const usual = [];
+          if ((st.shape === 'gear' || st.shape === 'ring gear') && st.thick === undefined && st.module > 0) { st.thick = 5 * st.module; usual.push(`thick ${st.thick} (5 × module)`); }
+          if (st.shape === 'fork' && st.height > 0) {
+            if (st.gap === undefined) { const held = spec.steps.slice(k + 1).map((x) => stepOf(x, [])).find((x) => x && x.between !== undefined && names(x.between).includes(name)); const width = held ? (held.height ?? held.h ?? held.width ?? (Array.isArray(held.size) ? held.size[0] : undefined)) : undefined; st.gap = width > 0 ? width + 2 * P.CLEAR : st.height / 3; usual.push(`gap ${+st.gap.toFixed(2)} (${width > 0 ? `${held.make}'s width and a running gap each side` : 'a third of its height'})`); }
+            if (st.arm === undefined) { st.arm = +(st.height / 6).toFixed(2); usual.push(`arm ${st.arm} (a sixth of its height)`); }
+          }
+          if (st.shape === 'nut' && st.diameter === undefined) { const bolt = [...info.values()].reverse().find((x) => x.step && ['bolt', 'thread', 'screw'].includes(x.step.shape)); const d = bolt ? bolt.step.diameter ?? (SIZES[String(bolt.step.size).toUpperCase()] || {}).d : undefined; if (d > 0) { st.diameter = d; usual.push(`diameter ${d} (its bolt's)`); } }
+          if (st.shape === 'bolt' && st.length === undefined && st.diameter > 0) { const through = names(st.through).filter((n) => parts.has(n)); const long = through.length ? through.reduce((t, n) => { const b = boundsOf(parts.get(n).shape); return t + (b.max[2] - b.min[2]); }, 0) + st.diameter : 4 * st.diameter; st.length = +long.toFixed(1); usual.push(`length ${st.length} (${through.length ? 'through what it fastens' : '4 × its diameter'})`); }
+          if (usual.length) assumed.push(`${at(k)} (make ${name}): took ${usual.join(', ')}`);
           switch (st.shape) {
             case 'box': { const [x, y, z] = n3(st.size, 'size'); s = P.box(x, y, z, { r: st.round || 0 }); break; }
-            case 'cylinder': case 'pin': case 'rod': s = P.cyl(field('radius'), field(st.height !== undefined ? 'height' : 'length')); meta.axis = true; break;
+            case 'cylinder': case 'pin': case 'rod': s = P.cyl(field('radius'), field(st.height !== undefined || st.length === undefined ? (st.shape === 'cylinder' ? 'height' : st.height !== undefined ? 'height' : 'length') : 'length')); meta.axis = true; break;
             case 'sphere': s = P.ball(field('radius')).move(0, 0, -st.radius); break;
             case 'cone': s = P.cone(field('bottom', (v) => typeof v === 'number' && v >= 0), field('top', (v) => typeof v === 'number' && v >= 0), field('height')); break;
             case 'tube': s = P.tube(field('outer'), field('inner'), field('height')); break;
@@ -1298,6 +1410,7 @@ function PartKit(S, opt) {
             default: here(`shape "${st.shape}" is not known; shapes are box, cylinder, sphere, cone, tube, torus, turned, extruded, along, stations, route, pin, gear, ring gear, rack, pulley, fork, bearing, bolt, nut, thread, screw, hex nut, washer, lead screw, lead nut, extrusion, motor, servo, text, link`);
           }
           if (st.turn !== undefined) { const [rx, ry, rz] = n3(st.turn, 'turn'); s = s.turn(rx, ry, rz); }
+          if (typeof st.on === 'string' && !parts.has(st.on) && names(st.on).length > 1) { assumed.push(`${at(k)} (make ${name}): on "${st.on}" read as on ${names(st.on)[0]}`); st.on = names(st.on)[0]; }
           if (st.on !== undefined) {
             const on = typeof st.on === 'string' ? { part: st.on } : st.on, face = String(on.face || 'top').toLowerCase();
             if (!FACES[face]) here(`face must be top, bottom, left, right, front or back, got ${on.face}`);
@@ -1308,22 +1421,48 @@ function PartKit(S, opt) {
             leave[name] = normalOf(face);
           }
           if (st.between !== undefined) {
-            const fork = need(String(st.between), 'make the fork first'), fi = info.get(String(st.between));
-            if (!fi.axle) here(`"${st.between}" is not a fork; between centres a part between a fork's arms`);
-            const goal = onShape(fork.shape, fi.axle), mid = anchor(s, 'center');
-            s = s.move(goal[0] - mid[0], goal[1] - mid[1], goal[2] - mid[2]);
-            relations.push({ kind: 'between', a: name, b: String(st.between) });
-            leave[name] = scale3(unit3(sub3(onShape(fork.shape, [0, 0, 0]), onShape(fork.shape, [0, 0, 1]))), 1);
+            const list = names(st.between), mid = anchor(s, 'center');
+            for (const n of list) need(n, 'make the parts it goes between first');
+            const fi = list.length === 1 ? info.get(list[0]) : null;
+            if (fi && fi.axle) {
+              const fork = parts.get(list[0]), goal = onShape(fork.shape, fi.axle);
+              s = s.move(goal[0] - mid[0], goal[1] - mid[1], goal[2] - mid[2]);
+              leave[name] = scale3(unit3(sub3(onShape(fork.shape, [0, 0, 0]), onShape(fork.shape, [0, 0, 1]))), 1);
+            } else {
+              const centres = list.map((n) => anchor(parts.get(n).shape, 'center')), goal = [0, 1, 2].map((m) => centres.reduce((t, c) => t + c[m], 0) / centres.length);
+              s = s.move(goal[0] - mid[0], goal[1] - mid[1], goal[2] - mid[2]);
+              assumed.push(`${at(k)} (make ${name}): between ${list.join(' and ')} read as centred ${list.length === 1 ? `on ${list[0]}` : 'midway between them'}`);
+            }
+            for (const n of list) relations.push({ kind: 'between', a: name, b: n });
           }
-          if (st.at !== undefined) { const [x, y, z] = n3(st.at, 'at'); s = s.move(x, y, z); }
+          const throughList = names(st.through).filter((n) => parts.has(n));
+          if (throughList.length && meta.axis && st.on === undefined && st.at === undefined && st.between === undefined) {
+            const axis = unit3(sub3(onShape(s, [0, 0, 1]), onShape(s, [0, 0, 0]))), k3 = axis.map(Math.abs).indexOf(Math.max(...axis.map(Math.abs)));
+            const boxes = throughList.map((n) => boundsOf(parts.get(n).shape)), lo = [0, 1, 2].map((m) => Math.max(...boxes.map((b) => b.min[m]))), hi = [0, 1, 2].map((m) => Math.min(...boxes.map((b) => b.max[m])));
+            const from = Math.min(...boxes.map((b) => b.min[k3])), to = Math.max(...boxes.map((b) => b.max[k3]));
+            const goal = [0, 1, 2].map((m) => (lo[m] + hi[m]) / 2), mid = anchor(s, 'center'); void from; void to;
+            s = s.move(goal[0] - mid[0], goal[1] - mid[1], goal[2] - mid[2]);
+            assumed.push(`${at(k)} (make ${name}): put through ${throughList.join(' and ')} where they meet, at (${goal.map((v) => +v.toFixed(1)).join(', ')})`);
+          }
+          if (st.at !== undefined) {
+            const [x, y, z] = n3(st.at, 'at');
+            if (st.on !== undefined && !st.between) {
+              // On a face, at says where on it: its middle goes there along the face, and it stays against the face.
+              const face = String((typeof st.on === 'string' ? 'top' : st.on.face) || 'top').toLowerCase(), k2 = { top: 2, bottom: 2, left: 0, right: 0, front: 1, back: 1 }[face], mid = anchor(s, 'center');
+              const d = [x - mid[0], y - mid[1], z - mid[2]]; d[k2] = 0;
+              s = s.move(d[0], d[1], d[2]);
+              assumed.push(`${at(k)} (make ${name}): at ${JSON.stringify([x, y, z])} read as where on ${typeof st.on === 'string' ? st.on : st.on.part}'s ${face} it sits`);
+            } else s = s.move(x, y, z);
+          }
           parts.set(name, { name, shape: s });
+          if (st.on !== undefined && !st.between) { const rel = { on: String(typeof st.on === 'string' ? st.on : st.on.part), face: String((typeof st.on === 'string' ? 'top' : st.on.face) || 'top').toLowerCase() }; rel.gap0 = gapOf(s, parts.get(rel.on)?.shape, rel.face); placedBy.set(name, rel); }
           info.set(name, { ...meta, step: st, k });
           if (meta.axis && /^(?:pin|rod|bolt|thread|screw|lead screw|leadScrew)$/.test(String(st.shape))) leave[name] = unit3(sub3(onShape(s, [0, 0, 1]), onShape(s, [0, 0, 0])));
           if (meta.clamps) meta.clamps.forEach((c, i) => { const cn = `${name} clamp ${i + 1}`; parts.set(cn, { name: cn, shape: c.shape }); info.set(cn, { k }); relations.push({ kind: 'on', a: cn, b: c.on }); });
           if (meta.route) relations.push({ kind: 'route', a: name, ends: meta.route.ends, via: [...meta.route.via, ...(meta.clamps || []).map((_, i) => `${name} clamp ${i + 1}`)] });
           if (meta.inner) { const inner = `${name} inner`; parts.set(inner, { name: inner, shape: moveLike(meta.inner, s) }); info.set(inner, { k }); relations.push({ kind: 'on', a: inner, b: name }); }
           if (st.through !== undefined) {
-            const list = [].concat(st.through).map(String);
+            const list = names(st.through);
             for (const t of list) { need(t, 'make the parts it goes through first'); throughs.push({ pin: name, part: t, k }); relations.push({ kind: 'through', a: name, b: t }); }
           }
         } else if (st.do !== undefined) {
@@ -1375,19 +1514,21 @@ function PartKit(S, opt) {
     // through both. Couplings name the two parts and find their joints.
     const jointOf = new Map();
     const pinBetween = (a, b) => throughs.map((t) => t.pin).find((p) => throughs.some((t) => t.pin === p && t.part === a) && throughs.some((t) => t.pin === p && t.part === b)) || [a, b].find((p) => throughs.some((t) => t.pin === p && t.part === (p === a ? b : a)));
+    const couplingKind = (st) => ['gear', 'belt', 'screw', 'rack'].includes(jointWord(st.joint) || String(st.joint).toLowerCase());
+    jointSteps.sort((a, b) => Number(couplingKind(a.st)) - Number(couplingKind(b.st)) || a.k - b.k);
     for (const { st, k, here } of jointSteps) {
       try {
-        const kind = String(st.joint).toLowerCase(), pair = Array.isArray(st.between) && st.between.length === 2 ? st.between.map(String) : here('between is [first part, second part]');
+        const said = String(st.joint).toLowerCase().trim(), kind = jointWord(said) || said, listed = names(st.between), pair = listed.length === 2 ? listed : here(`between is [the part it hangs from, the part that moves]${listed.length ? `; got ${listed.join(', ')}` : ''}`);
         for (const n of pair) if (!parts.has(n)) here(`there is no part "${n}" (the parts are ${[...parts.keys()].map((x) => `"${x}"`).join(', ')})`);
+        if (kind !== said) assumed.push(`${at(k)}: joint "${said}" read as ${kind}`);
         if (kind === 'hinge' || kind === 'slide') {
           const pin = pinBetween(pair[0], pair[1]);
           let axis = typeof st.axis === 'string' ? AXES[st.axis.toLowerCase()] || here('axis is x, y, z or [x, y, z]') : st.axis;
           let origin = st.origin || st.at;
           if (pin && (!axis || !origin)) { const s = parts.get(pin).shape, lo = onShape(s, [0, 0, 0]), hi = onShape(s, [0, 0, 1]); axis = axis || unit3(sub3(hi, lo)); if (!origin) { const b = boundsOf(s); origin = b.min.map((v, m) => (v + b.max[m]) / 2); } }
-          if (kind === 'hinge' && !origin) here('give origin, the point the hinge turns about, or a pin with through both parts');
           const name = String(st.name || pair[1]);
           // A pin through both: it turns with neither, so it is fixed to the first part.
-          joint(kind, name, pair[0], pair[1], { at: origin || [0, 0, 0], axis: axis || [0, 0, 1], limits: st.limits, home: st.home });
+          joint(kind, name, pair[0], pair[1], { at: origin ? pointOf(origin) || origin : null, axis: axis || undefined, limits: st.limits, home: st.home });
           jointOf.set(pair[1], name);
           if (pin && pin !== pair[0] && pin !== pair[1] && !motion.joints.some((j) => j.child === pin)) joint('fix', `fix ${pin}`, pair[0], pin, {});
         } else if (kind === 'fixed') { joint('fix', `fix ${pair[1]}`, pair[0], pair[1], {}); }
@@ -1398,8 +1539,21 @@ function PartKit(S, opt) {
           else if (kind === 'belt') P.belt(ja, jb, st.teeth?.[0] || ia.teeth || here('give teeth: [first, second]'), st.teeth?.[1] || ib.teeth || here('give teeth: [first, second]'));
           else if (kind === 'screw') P.screwDrive(ja, jb, st.lead || P.LEAD);
           else P.rackDrive(ja, jb, st.radius || (ia.teeth && ia.module ? (ia.teeth * ia.module) / 2 : here('give radius, the gear\'s pitch radius')));
-        } else here('joint is hinge, slide, fixed, gear, belt, screw or rack');
+        } else here(`joint "${said}" is not known; joints are hinge (also pivot, swivel), slide (also linear), fixed, gear, belt, screw or rack`);
       } catch (e) { if (/^step \d+/.test(e.message)) throw e; here(e.message); }
+    }
+    for (const [name, { on, face, gap0 }] of placedBy) {
+      if (!parts.has(name) || !parts.has(on) || gap0 === null) continue;
+      const k = { top: 2, bottom: 2, left: 0, right: 0, front: 1, back: 1 }[face], up = ['top', 'right', 'back'].includes(face);
+      const gap = gapOf(parts.get(name).shape, parts.get(on).shape, face), change = gap - gap0;
+      if (Math.abs(change) > 0.01 && Math.abs(change) < 1e4) {
+        const d = [0, 0, 0]; d[k] = up ? -change : change;
+        // It takes along every part placed on it (a bearing's inner ring, a lamp on its arm).
+        const carried = new Set([name]);
+        for (let grew = true; grew;) { grew = false; for (const r of relations) if ((r.kind === 'on' || r.kind === 'between') && carried.has(r.b) && !carried.has(r.a) && r.a !== on) { carried.add(r.a); grew = true; } }
+        for (const n of carried) if (parts.has(n)) parts.set(n, { ...parts.get(n), shape: parts.get(n).shape.move(d[0], d[1], d[2]) });
+        assumed.push(`${name} was put back against ${on}'s ${face} after ${on} changed${carried.size > 1 ? `, with ${[...carried].slice(1).join(', ')}` : ''}`);
+      }
     }
     // A part made on another moves with it, unless a joint already moves it (or it carries the other).
     const parentOf = (n) => motion.joints.find((j) => j.child === n)?.parent;
@@ -1416,8 +1570,9 @@ function PartKit(S, opt) {
     const materials = spec.materials || {};
     const list = [...parts.values()].map((p) => { const m = materials[p.name] || {}, preset = String(m.preset || '').toLowerCase(), mat = PRESETS[preset] || (P.MATERIALS[preset] ? preset : ''); return P.part(p.name, p.shape, { material: mat || undefined, colour: m.color }); });
     list.relations = relations;
+    list.assumed = assumed;
     list.leave = leave;
-    list.order = spec.steps.filter((st) => st.make !== undefined).map((st) => String(st.make)).flatMap((n) => [n, ...[...parts.keys()].filter((x) => x.startsWith(`${n} `))]).filter((n, i, all) => parts.has(n) && all.indexOf(n) === i);
+    list.order = [...parts.keys()];
     return list;
   };
   // The same pin made a running gap larger, wherever it was placed, to cut the hole it turns in.

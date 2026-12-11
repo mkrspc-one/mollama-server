@@ -5255,11 +5255,24 @@ export const editForm = (spec, input) => {
     const removes = [].concat(input?.remove ?? []).map(String);
     if (adds === null) return { problem: 'steps must be a list of steps, such as [{"make": "lid", "shape": "box", "size": [80, 60, 4], "on": {"part": "box"}}].' };
     if (!sets.length && !adds.length && !removes.length && !input?.plan) return { problem: 'Give set, steps or remove. This object is a form: it is changed by part name, never by line numbers.' };
+    // A step is found by its part's name, a joint by the part it moves ("lid.joint.origin", "joint lid.origin"), any
+    // step by its number ("9.limits"). A name not found is answered with what each name points to.
+    const childOf = (st) => String(st.name ?? (Array.isArray(st.between) ? st.between[1] : String(st.between ?? '').split(',')[1] ?? st.child ?? '')).trim();
+    const joints = () => next.steps.map((st, n) => [st, n]).filter(([st]) => st.joint !== undefined);
+    const known = () => `the parts are ${makes().map((n) => `"${n}"`).join(', ')}${joints().length ? `; the joints are ${joints().map(([st, n]) => `"${childOf(st)}.joint" (step ${n + 1}, ${st.joint})`).join(', ')}` : ''}; any step can be named by its number, such as "1.size"`;
+    const stepAt = (segs) => {
+        const word = /^joint\s+(.+)$/i.exec(segs[0]);
+        if (word) return [joints().find(([st]) => childOf(st) === word[1].trim())?.[0], segs.slice(1)];
+        if (/^\d+$/.test(segs[0])) return [next.steps[Number(segs[0]) - 1], segs.slice(1)];
+        if (segs[0] === 'joint') return [joints().find(([st]) => childOf(st) === segs[1])?.[0], segs.slice(2)];
+        if (segs[1] === 'joint') return [joints().find(([st]) => childOf(st) === segs[0])?.[0], segs.slice(2)];
+        const part = segs[0], keys = segs.slice(1);
+        return [next.steps.find((st) => String(st.make) === part && (keys[0] in st || !next.steps.some((other) => other.do !== undefined && String(other.part ?? other.from) === part && keys[0] in other))) || next.steps.find((st) => st.do !== undefined && String(st.part ?? st.from) === part) || next.steps.find((st) => st.joint !== undefined && childOf(st) === part), keys];
+    };
     for (const [where, value] of sets) {
-        const [part, ...keys] = String(where).split('.');
-        if (!keys.length) return { problem: `set "${where}": name the part and the field, such as "arm.turn".` };
-        const step = next.steps.find((st) => String(st.make) === part && (keys[0] in st || !next.steps.some((other) => other.do !== undefined && String(other.part ?? other.from) === part && keys[0] in other))) || next.steps.find((st) => st.do !== undefined && String(st.part ?? st.from) === part) || next.steps.find((st) => st.joint !== undefined && (String(st.name) === part || (Array.isArray(st.between) && String(st.between[1]) === part)));
-        if (!step) return { problem: `set "${where}": there is no part "${part}"; the parts are ${makes().map((n) => `"${n}"`).join(', ')}.` };
+        const [step, keys] = stepAt(String(where).split('.'));
+        if (!step) return { problem: `set "${where}": that names no step; ${known()}.` };
+        if (!keys.length) return { problem: `set "${where}": name the field too, such as "arm.turn" or "lid.joint.origin".` };
         let at = step;
         for (const key of keys.slice(0, -1)) { if (!at[key] || typeof at[key] !== 'object') at[key] = typeof at[key] === 'string' && key === 'on' ? { part: at[key] } : {}; at = at[key]; }
         if (value === null) delete at[keys.at(-1)]; else at[keys.at(-1)] = value;
@@ -5269,8 +5282,11 @@ export const editForm = (spec, input) => {
         const same = next.steps.findIndex((st) => (step.make !== undefined && String(st.make) === String(step.make)) || (step.joint !== undefined && st.joint !== undefined && JSON.stringify(st.between) === JSON.stringify(step.between)));
         if (same >= 0) next.steps[same] = step; else next.steps.push(step);
     }
-    for (const part of removes) {
-        if (!makes().includes(part)) return { problem: `remove "${part}": there is no such part; the parts are ${makes().map((n) => `"${n}"`).join(', ')}.` };
+    for (const part of [...removes].sort((a, b) => Number(b) - Number(a))) {
+        if (/^\d+$/.test(part)) { if (!next.steps[Number(part) - 1]) return { problem: `remove "${part}": there is no step ${part}; there are ${next.steps.length}.` }; next.steps.splice(Number(part) - 1, 1); continue; }
+        const word = /^joint\s+(.+)$|^(.+)\.joint$/i.exec(part);
+        if (word) { const child = (word[1] || word[2]).trim(), found = joints().find(([st]) => childOf(st) === child); if (!found) return { problem: `remove "${part}": that names no joint; ${known()}.` }; next.steps.splice(found[1], 1); continue; }
+        if (!makes().includes(part)) return { problem: `remove "${part}": there is no such part; ${known()}.` };
         next.steps = next.steps.filter((st) => String(st.make) !== part && String(st.part ?? st.from ?? '') !== part && !(Array.isArray(st.between) && st.between.map(String).includes(part)));
         for (const st of next.steps) { if (Array.isArray(st.through)) st.through = st.through.filter((n) => String(n) !== part); if (Array.isArray(st.with)) st.with = st.with.filter((n) => String(n) !== part); }
     }
@@ -5291,18 +5307,21 @@ const buildSolid = async (given, input, context) => {
     const folder = inHome(String(input?.save_to ?? '').trim() || 'Solidline');
     const nothing = (why) => ({ content: `Nothing was built. ${why}`, failed: 'failed' });
     const form = input?.form || null, plan = jsonOf(input?.plan) && typeof jsonOf(input?.plan) === 'object' ? jsonOf(input.plan) : null;
+    let stripped = 0;
     let code = form ? JSON.stringify(form) : String(given ?? '').replace(/\r\n/g, '\n').replace(/^```\w*\n|\n```\s*$/g, '').trim();
     if (!form) {
         if (!code || code.startsWith(PROGRAM_AWAY)) return nothing('Give the whole script in code, as text, ending with return [P.part(...), ...]; or mend the last one with solid_change.');
         if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
         if (/^\s*(?:from|import)\s+(?:build123d|cadquery)\b/m.test(code)) return nothing('A Solidline script is JavaScript with the P functions, not build123d. Write it with P.box, P.cyl, P.cut, P.place and P.part, as the skill page shows.');
-        code = solidSlips(code).code;
+        const slipped = solidSlips(code);
+        code = slipped.code;
+        stripped = slipped.stripped || 0;
     }
     keepFigure(userId, chat, form ? { code: JSON.stringify(form, null, 1), spec: form, name, folder, parts: null, size: String(input?.size ?? '').trim() || null, plan } : { code, name, folder, parts: String(input?.parts ?? '').trim() || null, size: String(input?.size ?? '').trim() || null, plan }, 'solid');
     const unreadable = form ? null : solidWritingFault(code);
     if (unreadable) return { content: `Nothing was built. ${unreadable}\nThe script is kept. Mend it with solid_change, giving the line numbers to replace.`, failed: 'failed', faults: [unreadable.split('\n')[0]] };
     const file = form ? `${name}.json` : `${name}.js`;
-    const args = ['build', file, '--name', name, '--out', 'output', '--preview', 'solid-preview.obj', ...(plan ? ['--plan', 'plan.json'] : []), ...(String(input?.size ?? '').trim() ? ['--size', String(input.size)] : []), ...(!form && String(input?.parts ?? '').trim() ? ['--parts', String(input.parts)] : [])];
+    const args = ['build', file, '--name', name, '--out', 'output', '--preview', 'solid-preview.obj', ...(plan ? ['--plan', 'plan.json'] : []), ...(String(input?.size ?? '').trim() ? ['--size', String(input.size)] : []), ...(!form && String(input?.parts ?? '').trim() ? ['--parts', String(input.parts)] : []), ...(stripped ? ['--stripped', String(stripped)] : [])];
     let answer;
     try {
         answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__ARGS__', () => JSON.stringify(args)), files: [...solidFiles(), { path: file, buffer: Buffer.from(`${code}\n`) }, ...(plan ? [{ path: 'plan.json', buffer: Buffer.from(JSON.stringify(plan)) }] : [])], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
@@ -5339,7 +5358,7 @@ const buildSolid = async (given, input, context) => {
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="${moves ? 560 : 520}px" palette="${SOLID_PALETTE}">`,
         `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, ...(scene ? [`<Part name="JOINTS">${scene}</Part>`] : []), '</Frame>', '```'].join(String.fromCharCode(10)) : null;
     const facts_ = [report.head, ...report.measured, ...report.motionLines, ...notes, ...report.looks].join('\n');
-    if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults, next };
+    if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults, next, mended: faults.every((fault) => /^Give the plan with the build/.test(fault)) };
     // One object a reply: a later build takes the earlier one's place, whatever it is called, and the earlier build's
     // files are no longer offered or kept.
     if (block) show(block, 'Solidline object', `Object ${name}`);
@@ -8366,8 +8385,9 @@ export const mendStep = (fn, outcome, mend, { kind, before, after, build, plan }
     const change = MEND_CHANGES[kind];
     const isChange = /_change$/.test(fn);
     const again = isChange && mend.last === key;
-    mend.attempts += 1;
-    mend.errors.set(key, (mend.errors.get(key) || 0) + 1);
+    // A step the engine mended by itself (it only asked for wording it could not assume) is not counted as an attempt.
+    if (!outcome.mended) mend.attempts += 1;
+    mend.errors.set(key, (mend.errors.get(key) || 0) + (outcome.mended ? 0 : 1));
     mend.last = key;
     mend.lastError = error;
     const same = mend.errors.get(key);
