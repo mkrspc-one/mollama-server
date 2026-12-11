@@ -5249,7 +5249,6 @@ const buildSolid = async (given, input, context) => {
     // Shown as Solidline line art (the kit's own page, filled with the parts), turned with the pointer and saved as a
     // page; the 3D files are offered beside it.
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="500px" palette="${SOLID_PALETTE}">`,
-        '<Part name="KERNEL" file="mollama-solidline/kit/kernel.js" />', '<Part name="SOLID" file="mollama-solidline/kit/solid.js" />', '<Part name="MESH" file="mollama-solidline/kit/mesh.js" />',
         `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, '</Frame>', '```'].join(String.fromCharCode(10)) : null;
     const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes].join('\n');
     if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults };

@@ -3,108 +3,186 @@
 <title>Solidline</title>
 <style>
 :root{--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
-/* Each part's colour comes from the app theme (the frame hands its colours in), always mixed toward the text colour so
-   it reads on the theme's own background. */
-:root{--part-1:var(--text-color);--part-2:color-mix(in srgb,var(--primary-color) 70%,var(--text-color));--part-3:color-mix(in srgb,var(--success-color) 70%,var(--text-color));--part-4:color-mix(in srgb,var(--warning-color) 70%,var(--text-color));--part-5:color-mix(in srgb,var(--error-color) 70%,var(--text-color));--part-6:color-mix(in srgb,var(--primary-color) 40%,var(--text-color))}
+/* Each part's colour comes from the app theme (the frame hands its colours in), mixed toward the text colour so it
+   reads on the theme's own background. */
+:root{--part-1:var(--text-color);--part-2:color-mix(in srgb,var(--primary-color) 70%,var(--text-color));--part-3:color-mix(in srgb,var(--success-color) 70%,var(--text-color));--part-4:color-mix(in srgb,var(--warning-color) 70%,var(--text-color));--part-5:color-mix(in srgb,var(--error-color) 70%,var(--text-color));--part-6:color-mix(in srgb,var(--primary-color) 40%,var(--text-color));--hidden:color-mix(in srgb,var(--text-color) 45%,var(--background-color))}
 html,body{margin:0;background:var(--background-color);color:var(--text-color);font:12px system-ui,sans-serif}
 .bar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:6px 8px}
 .bar .label{color:var(--text-muted);margin-right:2px}
 button{font:inherit;color:var(--text-color);background:transparent;border:1px solid var(--border-color);border-radius:999px;padding:2px 9px;cursor:pointer}
-button:hover{border-color:var(--primary-color)}
 button[aria-pressed="true"]{background:var(--primary-color);border-color:var(--primary-color);color:var(--background-color)}
-button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
-#h{width:100%;height:340px;position:relative}
-#h [data-solid]{aspect-ratio:auto;width:100%;height:100%}
-#hint{color:var(--text-muted);padding:2px 8px 6px}
-/* A piece inside another (a pin in its fork, an axle in its wheel) is drawn in muted dashed lines with no face, so it
-   never hides the part around it; each other part keeps its own colour. */
-[data-solid] g.inner path{stroke:color-mix(in srgb,var(--text-color) 60%,var(--background-color))!important;stroke-dasharray:3 2.5}
-[data-solid] g.inner path.fo{fill:none!important}
 button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:0}
+#h{width:100%;height:340px;position:relative;touch-action:none;cursor:grab}
+#h canvas{width:100%;height:100%;display:block}
+#hint{color:var(--text-muted);padding:2px 8px 6px}
 </style></head>
 <body>
-<div class="bar" id="views"><span class="label">View</span>
+<div class="bar"><span class="label">View</span>
   <button data-view="iso">3/4</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button>
   <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button>
 </div>
-<div id="h"></div>
+<div id="h"><canvas id="c" role="img" aria-label="The object, part by part"></canvas></div>
 <div class="bar" id="parts"><span class="label">Parts</span></div>
-<div id="hint">Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · pick a part to find it</div>
-<script>/*KERNEL*/</script>
-<script>/*SOLID*/</script>
-<script>/*MESH*/</script>
+<div id="hint">Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
 <script>
-// A Solidline object drawn in line art: each part a mesh the build made, hidden lines removed. Set views, a fit, taking
-// the parts apart to see how they go together, and picking a part to find it are buttons; the pointer turns and zooms.
+// A Solidline object drawn as a technical line drawing. Each part's edges are its sharp edges (where faces meet at an
+// angle) and its outline from the current view. A depth picture of the whole object is made for every view, and every
+// edge is tested against it point by point: what is in view is drawn solid in the part's colour, what is hidden behind
+// or inside another part is drawn dashed and muted. So the rule holds however the object is turned.
 const OBJ = `/*PARTS*/`;
-const S = SolidKit(HL), M = MeshKit(HL, S), host = document.getElementById('h');
-const groups = OBJ.split(/^o /m).slice(1).map((chunk) => { const lines = chunk.split('\n'); return { name: lines[0].trim(), text: lines.slice(1).join('\n') }; });
-// OBJ faces count points through the whole file: each group gets its own points renumbered from one.
+const host = document.getElementById('h'), canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+// A theme colour as the canvas can use it: a probe element works out what the variable comes to.
+const probe = document.createElement('i'); probe.style.display = 'none'; document.body.appendChild(probe);
+const css = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+// Parts from the OBJ text: points and triangles, renumbered per group.
 let base = 0;
-const parts = groups.map((g) => {
-  const v = g.text.split('\n').filter((l) => l.startsWith('v ')), f = g.text.split('\n').filter((l) => l.startsWith('f '));
-  const text = v.join('\n') + '\n' + f.map((l) => 'f ' + l.slice(2).trim().split(/\s+/).map((n) => parseInt(n, 10) - base).join(' ')).join('\n');
-  base += v.length;
-  return { name: g.name, mesh: M.parse(text, { up: 'z', center: false }) };
+const parts = OBJ.split(/^o /m).slice(1).map((chunk, index) => {
+  const lines = chunk.split('\n'), name = lines[0].trim(), P = [], T = [];
+  for (const l of lines) {
+    if (l.startsWith('v ')) P.push(l.slice(2).trim().split(/\s+/).map(Number));
+    else if (l.startsWith('f ')) { const f = l.slice(2).trim().split(/\s+/).map((n) => parseInt(n, 10) - 1 - base); for (let k = 1; k + 1 < f.length; k++) T.push([f[0], f[k], f[k + 1]]); }
+  }
+  base += P.length;
+  return { name, index, P, T };
 });
-const sc = S.scene(host, { w: host.clientWidth || 640, h: host.clientHeight || 340, az: 30, el: 28, label: 'The object, part by part' });
-const root = sc.node(null);
+// Each triangle's normal, and each part's edges: sharp ones always, smooth ones only when they are the outline.
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (v) => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
 for (const p of parts) {
-  p.node = sc.node(root, { pos: [0, 0, 0] });
-  p.part = M.add(sc, p.node, p.mesh, { id: p.name });
-  p.centre = [0, 1, 2].map((k) => (p.mesh.min[k] + p.mesh.max[k]) / 2);
-  for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.mesh.min[k]); hi[k] = Math.max(hi[k], p.mesh.max[k]); }
+  p.N = p.T.map(([a, b, c]) => unit(cross(sub(p.P[b], p.P[a]), sub(p.P[c], p.P[a]))));
+  const map = new Map();
+  p.T.forEach((t, ti) => { for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], key = a < b ? a + ',' + b : b + ',' + a; (map.get(key) || map.set(key, { a: Math.min(a, b), b: Math.max(a, b), f: [] }).get(key)).f.push(ti); } });
+  p.E = [...map.values()].map((e) => ({ ...e, sharp: e.f.length !== 2 || dot(p.N[e.f[0]], p.N[e.f[1]]) < Math.cos(Math.PI / 7) }));
+  p.min = [0, 1, 2].map((k) => Math.min(...p.P.map((v) => v[k]))); p.max = [0, 1, 2].map((k) => Math.max(...p.P.map((v) => v[k])));
+  for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.min[k]); hi[k] = Math.max(hi[k], p.max[k]); }
 }
-const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = Math.max(...[0, 1, 2].map((k) => hi[k] - lo[k]));
-const now = () => performance.now();
-// The points to frame: every part's box corners, moved out when the object is taken apart.
-let spread = 0;
-const corners = () => parts.flatMap((p) => {
-  const d = p.centre.map((c, k) => c - mid[k]), len = Math.hypot(...d) || 1, off = d.map((v) => (v / len) * span * 0.35 * spread);
-  return [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => [[p.mesh.min, p.mesh.max][i][0] + off[0], [p.mesh.min, p.mesh.max][j][1] + off[1], [p.mesh.min, p.mesh.max][k][2] + off[2]])));
-});
-const fit = (dur = 600) => sc.fit(corners(), now(), { margin: 0.86, dur });
-fit(1);
-const VIEWS = { iso: { az: 30, el: 28 }, front: { az: 0, el: 4 }, side: { az: 90, el: 4 }, top: { az: 0, el: 88 } };
-for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => sc.look(VIEWS[b.dataset.view], now(), { dur: 700 });
-document.getElementById('fit').onclick = () => fit();
-// Taking it apart: every part moves away from the middle of the object, so its joins show; again puts it together.
-const apart = document.getElementById('apart');
-apart.onclick = () => {
-  const on = apart.getAttribute('aria-pressed') !== 'true';
-  apart.setAttribute('aria-pressed', String(on)); apart.textContent = on ? 'Put together' : 'Take apart';
-  for (const p of parts) {
-    const d = p.centre.map((c, k) => c - mid[k]), len = Math.hypot(...d) || 1;
-    ['x', 'y', 'z'].forEach((axis, k) => p.node.go(axis, on ? (d[k] / len) * span * 0.35 : 0, now(), { dur: 900 }));
+const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = Math.max(...[0, 1, 2].map((k) => hi[k] - lo[k])) || 1;
+parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2); const d = sub(p.centre, mid), l = Math.hypot(...d) || 1; p.out = d.map((v) => (v / l) * span * 0.35); p.colour = `--part-${(p.index % 6) + 1}`; });
+// The camera: turned by az (about the vertical) and el (looking down), scaled and moved on screen. Z is up.
+const view = { az: 30, el: 28, zoom: 1, panX: 0, panY: 0 }, goal = { ...view };
+let spread = 0, spreadGoal = 0, picked = null, W = 1, H = 1, dpr = 1, scaleBase = 1;
+const frame = () => {
+  const a = view.az * Math.PI / 180, e = view.el * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), ce = Math.cos(e), se = Math.sin(e);
+  const s = scaleBase * view.zoom;
+  // Screen x right, y down, depth toward the viewer.
+  return (v) => { const x = v[0] - mid[0], y = v[1] - mid[1], z = v[2] - mid[2];
+    const rx = x * ca + y * sa, ry = -x * sa + y * ca;
+    return [W / 2 + view.panX + rx * s, H / 2 + view.panY - (z * ce + ry * se) * s, (-ry * ce + z * se) * s]; };
+};
+const resize = () => {
+  dpr = Math.min(2, window.devicePixelRatio || 1); W = host.clientWidth; H = host.clientHeight;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); scaleBase = Math.min(W, H) * 0.78 / (span * (1 + 0.7 * spread)); draw();
+};
+// The depth picture, at half the screen's resolution: the nearest surface at each point.
+let D = null, DW = 0, DH = 0;
+const raster = (shots) => {
+  DW = Math.max(1, Math.round(W / 2)); DH = Math.max(1, Math.round(H / 2));
+  if (!D || D.length !== DW * DH) D = new Float32Array(DW * DH);
+  D.fill(-Infinity);
+  for (const S of shots) for (const [ia, ib, ic] of S.part.T) {
+    const A = S.V[ia], B = S.V[ib], C = S.V[ic];
+    const ax = A[0] / 2, ay = A[1] / 2, bx = B[0] / 2, by = B[1] / 2, cx = C[0] / 2, cy = C[1] / 2;
+    const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (Math.abs(area) < 1e-9) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(DW - 1, Math.ceil(Math.max(ax, bx, cx)));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(DH - 1, Math.ceil(Math.max(ay, by, cy)));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px = x + 0.5, py = y + 0.5;
+      const w0 = ((bx - px) * (cy - py) - (cx - px) * (by - py)) / area, w1 = ((cx - px) * (ay - py) - (ax - px) * (cy - py)) / area, w2 = 1 - w0 - w1;
+      if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue;
+      const z = w0 * A[2] + w1 * B[2] + w2 * C[2], at = y * DW + x;
+      if (z > D[at]) D[at] = z;
+    }
   }
-  spread = on ? 1 : 0; fit(900);
 };
-// Picking a part: it is drawn in the primary colour and the others dim; pick it again to see them all.
-const list = document.getElementById('parts');
-let picked = null;
-const pick = (p) => {
-  picked = picked === p ? null : p;
-  for (const q of parts) { q.part.tone(picked ? (q === picked ? 'pri' : 'dim') : ''); q.button.setAttribute('aria-pressed', String(q === picked)); }
-  sc.dirty = true; sc.wake && sc.wake();
+// Whether a screen point at a depth (in screen pixels) is in view: no surface at that point of the depth picture is
+// clearly in front of it. An edge lies on its own faces, so the margin covers the slope of a face seen at a slant.
+const seen = (x, y, z, bias) => {
+  const px = Math.min(DW - 1, Math.max(0, Math.floor(x / 2))), py = Math.min(DH - 1, Math.max(0, Math.floor(y / 2)));
+  return z >= D[py * DW + px] - bias;
 };
-// Inner pieces: a part whose box lies mostly (three fifths or more) inside a larger part's box, such as a pin, an axle
-// or a gear in its housing.
-const vol = (lo, hi) => [0, 1, 2].reduce((v, k) => v * Math.max(0, hi[k] - lo[k]), 1);
-const inside = (a, b) => {
-  const own = vol(a.mesh.min, a.mesh.max);
-  if (!(own > 0) || vol(b.mesh.min, b.mesh.max) <= own) return false;
-  const lo = [0, 1, 2].map((k) => Math.max(a.mesh.min[k], b.mesh.min[k])), hi = [0, 1, 2].map((k) => Math.min(a.mesh.max[k], b.mesh.max[k]));
-  return vol(lo, hi) / own >= 0.6;
+function draw() {
+  const project = frame();
+  const shots = parts.map((p) => { const off = p.out.map((v) => v * spread); return { part: p, V: p.P.map((v) => project([v[0] + off[0], v[1] + off[1], v[2] + off[2]])) }; });
+  raster(shots);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const bias = 4;
+  const hiddenColour = css('--hidden'), solid = [], dashed = [];
+  for (const S of shots) {
+    const p = S.part, V = S.V;
+    // Which faces look toward the viewer, so smooth edges between a front and a back face are the outline.
+    const facing = p.T.map(([a, b, c]) => ((V[b][0] - V[a][0]) * (V[c][1] - V[a][1]) - (V[c][0] - V[a][0]) * (V[b][1] - V[a][1])) < 0);
+    for (const e of p.E) {
+      if (!e.sharp && facing[e.f[0]] === facing[e.f[1]]) continue;
+      const A = V[e.a], B = V[e.b], len = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(1, Math.ceil(len / 2));
+      let run = null, state = null;
+      for (let k = 0; k <= n; k++) {
+        const t = k / n, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, z = A[2] + (B[2] - A[2]) * t;
+        const vis = seen(x, y, z, e.sharp ? bias : bias * 3);
+        if (vis !== state) { if (run) (state ? solid : dashed).push({ run, p }); run = [[x, y]]; state = vis; } else run.push([x, y]);
+      }
+      if (run && run.length > 1) (state ? solid : dashed).push({ run, p });
+    }
+  }
+  const stroke = (list, style) => {
+    for (const { run, p } of list) {
+      if (run.length < 2) continue;
+      const dim = picked && picked !== p, mine = picked === p;
+      ctx.strokeStyle = style === 'hidden' ? (mine ? css('--primary-color') : hiddenColour) : (dim ? hiddenColour : mine ? css('--primary-color') : css(p.colour));
+      ctx.lineWidth = style === 'hidden' ? 1 : mine ? 2.4 : 1.6;
+      ctx.setLineDash(style === 'hidden' ? [4, 3] : []);
+      ctx.globalAlpha = style === 'hidden' && dim ? 0.5 : 1;
+      ctx.beginPath(); ctx.moveTo(run[0][0], run[0][1]); for (let k = 1; k < run.length; k++) ctx.lineTo(run[k][0], run[k][1]); ctx.stroke();
+    }
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+  };
+  stroke(dashed, 'hidden');
+  stroke(solid, 'seen');
+}
+// Gliding to set views, a fit, taking apart, each eased over a moment; redrawn only while something moves.
+let moving = false;
+const ease = () => {
+  let still = true;
+  for (const k of ['az', 'el', 'zoom', 'panX', 'panY']) { const d = goal[k] - view[k]; if (Math.abs(d) > 1e-3) { view[k] += d * 0.18; still = false; } else view[k] = goal[k]; }
+  const ds = spreadGoal - spread; if (Math.abs(ds) > 1e-3) { spread += ds * 0.15; still = false; scaleBase = Math.min(W, H) * 0.78 / (span * (1 + 0.7 * spread)); } else spread = spreadGoal;
+  draw(); moving = !still; if (moving) requestAnimationFrame(ease);
 };
-parts.forEach((p, i) => {
-  p.inner = parts.some((q) => q !== p && inside(p, q));
-  p.colour = p.inner ? 'color-mix(in srgb, var(--text-color) 60%, var(--background-color))' : `var(--part-${(i % 6) + 1})`;
-  const paint = () => { if (!p.part.g) return requestAnimationFrame(paint); p.part.g.classList.toggle('inner', p.inner); if (!p.inner) { p.part.g.style.setProperty('--hl-hi', p.colour); p.part.g.style.setProperty('--hl-edge', p.colour); p.part.g.style.setProperty('--hl-lo', p.colour); p.part.g.style.setProperty('--hl-mid', p.colour); } };
-  paint();
+const glide = () => { if (!moving) { moving = true; requestAnimationFrame(ease); } };
+const VIEWS = { iso: { az: 30, el: 28 }, front: { az: 0, el: 0 }, side: { az: 90, el: 0 }, top: { az: 0, el: 90 } };
+for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => { Object.assign(goal, VIEWS[b.dataset.view]); glide(); };
+const fit = () => { Object.assign(goal, { zoom: 1, panX: 0, panY: 0 }); glide(); };
+document.getElementById('fit').onclick = fit;
+const apart = document.getElementById('apart');
+apart.onclick = () => { const on = apart.getAttribute('aria-pressed') !== 'true'; apart.setAttribute('aria-pressed', String(on)); apart.textContent = on ? 'Put together' : 'Take apart'; spreadGoal = on ? 1 : 0; fit(); };
+// The pointer: left drag moves, right drag or Shift turns, the wheel zooms toward the pointer.
+let drag = null;
+host.addEventListener('contextmenu', (e) => e.preventDefault());
+host.addEventListener('pointerdown', (e) => { host.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, turn: e.button === 2 || e.button === 1 || e.shiftKey }; host.style.cursor = 'grabbing'; });
+host.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.turn) { goal.az = view.az = view.az - dx * 0.4; goal.el = view.el = Math.max(-89, Math.min(90, view.el + dy * 0.4)); }
+  else { goal.panX = view.panX += dx; goal.panY = view.panY += dy; }
+  draw();
 });
-for (const p of parts) { const b = document.createElement('button'); const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = p.colour; b.appendChild(dot); b.appendChild(document.createTextNode(p.name + (p.inner ? ' (inside)' : ''))); b.setAttribute('aria-pressed', 'false'); b.onclick = () => pick(p); p.button = b; list.appendChild(b); }
-S.input(host, sc, { hover: (h) => { document.getElementById('hint').textContent = h && h.data.name ? h.data.name : 'Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · pick a part to find it'; } });
-sc.render(now()); sc.start();
-new ResizeObserver(() => sc.resize && sc.resize(host.clientWidth, host.clientHeight)).observe(host);
+host.addEventListener('pointerup', () => { drag = null; host.style.cursor = 'grab'; });
+host.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = host.getBoundingClientRect(), mx = e.clientX - r.left - W / 2, my = e.clientY - r.top - H / 2, f = Math.exp(-e.deltaY * 0.0015);
+  const z = Math.max(0.2, Math.min(12, view.zoom * f)), k = z / view.zoom;
+  goal.panX = view.panX = mx - (mx - view.panX) * k; goal.panY = view.panY = my - (my - view.panY) * k; goal.zoom = view.zoom = z; draw();
+}, { passive: false });
+// The parts, each a button with its colour: picking one draws it in the primary colour and the others muted.
+const list = document.getElementById('parts');
+for (const p of parts) {
+  const b = document.createElement('button'), dot = document.createElement('span');
+  dot.className = 'dot'; dot.style.background = `var(${p.colour})`; b.append(dot, document.createTextNode(p.name)); b.setAttribute('aria-pressed', 'false');
+  b.onclick = () => { picked = picked === p ? null : p; for (const q of parts) q.button.setAttribute('aria-pressed', String(q === picked)); draw(); };
+  p.button = b; list.appendChild(b);
+}
+new ResizeObserver(resize).observe(host);
+resize();
 </script></body></html>
