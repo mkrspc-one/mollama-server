@@ -341,7 +341,6 @@ function draw() {
       if (run && run.length > 1) (state ? solid : dashed).push({ run, p });
     }
   }
-  solid.length = 0;
   const stroke = (list, style) => {
     for (const { run, p } of list) {
       if (run.length < 2) continue;
@@ -366,6 +365,7 @@ function draw() {
     for (let y = y0; y <= y1 + 1e-6; y += step) line([x0, y], [x1, y]);
   }
   if (showHidden) stroke(dashed, 'hidden');
+  const dashedDrawn = dashed.length;
   // Marks: the parts' linework on their faces, drawn where nothing stands in front of them.
   for (const S of shots) {
     if (opened && shells.has(S.part.name)) continue;
@@ -377,9 +377,73 @@ function draw() {
       ctx.stroke();
     }
   }
-  const lines = viewLines(colourOf);
-  const off = new OffscreenCanvas(DW, DH); off.getContext('2d').putImageData(lines, 0, 0);
-  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(off, 0, 0); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Where two parts meet: their crossing worked out from their triangles, once a pose, and stroked like any edge.
+  const meets = meetingLines(shots);
+  for (const { a, b, p } of meets) {
+    const A = project(a), B = project(b), len = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(1, Math.ceil(len / 2));
+    let run = null, state = null;
+    for (let k = 0; k <= n; k++) {
+      const t = k / n, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, z = A[2] + (B[2] - A[2]) * t;
+      const c = a[section.axis] + (b[section.axis] - a[section.axis]) * t;
+      if (section.on && removed(c)) { if (run && run.length > 1) (state ? solid : dashed).push({ run, p }); run = null; state = null; continue; }
+      const vis = seen(x, y, z, 6);
+      if (vis !== state) { if (run) (state ? solid : dashed).push({ run, p }); run = [[x, y]]; state = vis; } else run.push([x, y]);
+    }
+    if (run && run.length > 1) (state ? solid : dashed).push({ run, p });
+  }
+  if (showHidden) { const late = dashed.slice(dashedDrawn); stroke(late, 'hidden'); }
+  stroke(solid, 'seen');
+  // A cut face's outline, stroked in its part's colour where nothing stands in front of it.
+  if (caps) for (const { p, segs } of caps.parts) {
+    const mine = picked === p, dim = picked && !mine;
+    ctx.strokeStyle = dim ? hiddenColour : mine ? css('--primary-color') : css(p.colour); ctx.lineWidth = 1.6; ctx.setLineDash([]);
+    ctx.beginPath();
+    for (const g of segs) if (seen((g[0] + g[3]) / 2, (g[1] + g[4]) / 2, (g[2] + g[5]) / 2, 4)) { ctx.moveTo(g[0], g[1]); ctx.lineTo(g[3], g[4]); }
+    ctx.stroke();
+  }
+}
+// The lines where parts meet, from their triangles: each crossing of a triangle of one part with a triangle of another
+// is a short segment. Worked out again only when the parts move (not when the camera turns), and skipped while they
+// are moving; faces lying flush on one plane give none.
+let meetKey = '', meetCache = [];
+function meetingLines(shots) {
+  const key = shots.map((S) => { const w = S.Wp[0] || [0, 0, 0], v = S.Wp[S.Wp.length >> 1] || w; return `${w[0].toFixed(2)},${w[1].toFixed(2)},${w[2].toFixed(2)},${v[0].toFixed(2)},${v[2].toFixed(2)}`; }).join('|');
+  if (key === meetKey) return meetCache;
+  if (moving || (typeof playing !== 'undefined' && playing)) return [];
+  const out = [];
+  const box = (pts) => { const lo3 = [Infinity, Infinity, Infinity], hi3 = [-Infinity, -Infinity, -Infinity]; for (const q of pts) for (let k = 0; k < 3; k++) { if (q[k] < lo3[k]) lo3[k] = q[k]; if (q[k] > hi3[k]) hi3[k] = q[k]; } return [lo3, hi3]; };
+  const overlap = (A, B, m = 0.01) => A[0][0] <= B[1][0] + m && B[0][0] <= A[1][0] + m && A[0][1] <= B[1][1] + m && B[0][1] <= A[1][1] + m && A[0][2] <= B[1][2] + m && B[0][2] <= A[1][2] + m;
+  const tris = shots.map((S) => S.part.T.map(([i, j, k]) => { const t = [S.Wp[i], S.Wp[j], S.Wp[k]]; return { t, b: box(t), n: unit(cross(sub(t[1], t[0]), sub(t[2], t[0]))) }; }));
+  const boxes = shots.map((S) => box(S.Wp));
+  for (let i = 0; i < shots.length; i++) for (let j = i + 1; j < shots.length; j++) {
+    if (!overlap(boxes[i], boxes[j])) continue;
+    const A = tris[i].filter((x) => overlap(x.b, boxes[j])), B = tris[j].filter((x) => overlap(x.b, boxes[i]));
+    if (A.length * B.length > 6e6) continue;
+    for (const x of A) for (const y of B) {
+      if (!overlap(x.b, y.b)) continue;
+      if (Math.abs(dot(x.n, y.n)) > 0.999) continue;
+      const seg = crossing(x.t, x.n, y.t, y.n);
+      if (seg) out.push({ a: seg[0], b: seg[1], p: shots[i].part });
+    }
+  }
+  meetKey = key; meetCache = out;
+  return out;
+}
+// The segment where two triangles cross, or null: each triangle is cut by the other's plane, and the two cuts overlap
+// along the line both planes share.
+function crossing(t1, n1, t2, n2) {
+  const cut = (t, n, q) => { const d = t.map((v) => dot(n, sub(v, q))); if ((d[0] > 1e-9 && d[1] > 1e-9 && d[2] > 1e-9) || (d[0] < -1e-9 && d[1] < -1e-9 && d[2] < -1e-9)) return null; const pts = []; for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], da = d[k], db = d[(k + 1) % 3]; if (Math.abs(da) <= 1e-9) pts.push(a); if ((da > 1e-9 && db < -1e-9) || (da < -1e-9 && db > 1e-9)) { const f = da / (da - db); pts.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]); } } return pts.length >= 2 ? [pts[0], pts[pts.length - 1]] : null; };
+  const s1 = cut(t1, n2, t2[0]); if (!s1) return null;
+  const s2 = cut(t2, n1, t1[0]); if (!s2) return null;
+  const dir = cross(n1, n2), along = (v) => dot(dir, v);
+  let [a0, a1] = s1, [b0, b1] = s2;
+  if (along(a0) > along(a1)) [a0, a1] = [a1, a0];
+  if (along(b0) > along(b1)) [b0, b1] = [b1, b0];
+  const lo1 = Math.max(along(a0), along(b0)), hi1 = Math.min(along(a1), along(b1));
+  if (hi1 - lo1 <= 1e-9) return null;
+  const at = (v) => (along(v) >= lo1 - 1e-9 ? v : null);
+  const start = along(a0) >= along(b0) ? a0 : b0, end = along(a1) <= along(b1) ? a1 : b1;
+  return at(start) && [start, end];
 }
 // The cut faces: each triangle the plane crosses gives a segment of the part's cut outline. Each part's outline is
 // filled row by row (inside where an odd number of its segments lie to the left), at the plane's depth, into the depth
