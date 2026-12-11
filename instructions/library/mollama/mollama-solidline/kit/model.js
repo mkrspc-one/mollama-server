@@ -1276,7 +1276,7 @@ function PartKit(S, opt) {
   const JOINT_WORDS = { swivel: 'hinge', pivot: 'hinge', revolute: 'hinge', rotate: 'hinge', rotating: 'hinge', turn: 'hinge', turning: 'hinge', hinged: 'hinge', rotary: 'hinge', prismatic: 'slide', linear: 'slide', slider: 'slide', sliding: 'slide', rail: 'slide', rigid: 'fixed', fix: 'fixed', glued: 'fixed', glue: 'fixed', weld: 'fixed', welded: 'fixed', bolted: 'fixed', screwed: 'fixed', gears: 'gear', pulley: 'belt', chain: 'belt', leadscrew: 'screw', 'lead screw': 'screw', pinion: 'rack' };
   // A field a model may write by another name, read as the one the shape takes (said in the report).
   const FIELD_WORDS = { r: 'radius', rad: 'radius', d: 'diameter', dia: 'diameter', h: 'height', len: 'length', l: 'length', thickness: 'thick', w: 'width', z: 'teeth', n: 'teeth', m: 'module', od: 'outer', id: 'inner', r1: 'bottom', r2: 'top', dimensions: 'size', dims: 'size' };
-  const HEIGHTISH = ['height', 'length', 'thick', 'depth'];
+  const HEIGHTISH = ['height', 'length', 'thick', 'depth', 'width'];
   const WANTS = { box: ['size'], cylinder: ['radius', 'height'], pin: ['radius', 'length'], rod: ['radius', 'length'], sphere: ['radius'], cone: ['bottom', 'top', 'height'], tube: ['outer', 'inner', 'height'], torus: ['major', 'minor'], gear: ['teeth', 'module', 'thick'], 'ring gear': ['teeth', 'module', 'thick'], rack: ['teeth', 'module', 'thick', 'height'], pulley: ['teeth', 'width'], fork: ['gap', 'arm', 'height'], bolt: ['diameter', 'length'], nut: ['diameter'], thread: ['diameter', 'length'], screw: ['size', 'length'], 'lead screw': ['length'], extrusion: ['length'], text: ['text', 'size', 'depth'], link: ['from', 'to', 'width', 'thickness'] };
   const EXAMPLE = { box: '{"make": "base", "shape": "box", "size": [120, 80, 10]}', cylinder: '{"make": "post", "shape": "cylinder", "radius": 6, "height": 80, "on": {"part": "base"}}', pin: '{"make": "axle", "shape": "pin", "radius": 3, "length": 30, "turn": [0, 90, 0]}', sphere: '{"make": "ball", "shape": "sphere", "radius": 10}', cone: '{"make": "shade", "shape": "cone", "bottom": 40, "top": 15, "height": 50}', tube: '{"make": "pipe", "shape": "tube", "outer": 10, "inner": 8, "height": 60}', gear: '{"make": "gear", "shape": "gear", "teeth": 20, "module": 2, "thick": 8, "bore": 6}', fork: '{"make": "fork", "shape": "fork", "gap": 14, "arm": 4, "height": 40, "hole": 3}', bolt: '{"make": "bolt", "shape": "bolt", "diameter": 8, "length": 30}', screw: '{"make": "screw", "shape": "screw", "size": "M4", "length": 10}' };
   // The shape's own fields filled from the names a model used; what was read and how goes in the report.
@@ -1321,8 +1321,25 @@ function PartKit(S, opt) {
   const jointWord = (w) => { const k = String(w || '').toLowerCase().trim(); return JOINT_KINDS.includes(k) ? k : JOINT_WORDS[k] || null; };
   // A step as a model wrote it, read as a make, a do or a joint: {part: 'base', shape}, {name, shape}, {nut: {...}};
   // a joint as {type: 'hinge'}, {kind}, with parent/child, parts, from/to or a/b.
+  const DO_WORDS = ['holes', 'hollow', 'cut', 'join', 'round', 'chamfer', 'pocket', 'row', 'around', 'mirror', 'studs', 'knurl', 'coil', 'ticks', 'groove'];
+  // Steps put in the order their parts need: a part made on, between or through another comes after it, wherever the
+  // model wrote it; everything else keeps its place.
+  const neededOrder = (steps) => {
+    const nameOf = (st) => (st && typeof st === 'object' ? st.make ?? ((st.shape !== undefined || st.type !== undefined) ? st.part ?? st.name : undefined) : undefined);
+    const made = new Set(steps.map(nameOf).filter((n) => n !== undefined).map(String));
+    const needs = (st) => { if (!st || typeof st !== 'object') return []; const on = st.on === undefined ? [] : [typeof st.on === 'string' ? st.on : st.on?.part]; return [...on, ...[].concat(st.between || []), ...[].concat(st.through || []), ...(st.do !== undefined || (st.make !== undefined && DO_WORDS.includes(String(st.make).toLowerCase())) ? [st.part] : [])].filter((n) => n !== undefined && made.has(String(n))).map(String); };
+    const out = [], done = new Set(), left = [...steps];
+    while (left.length) {
+      const i = left.findIndex((st) => needs(st).every((n) => done.has(n) || n === String(nameOf(st))));
+      const st = left.splice(i >= 0 ? i : 0, 1)[0];
+      out.push(st); if (nameOf(st) !== undefined) done.add(String(nameOf(st)));
+    }
+    return out;
+  };
   const stepOf = (raw, said) => {
     if (!raw || typeof raw !== 'object') return raw || {};
+    // An operation written as a make ({"make": "holes", "part": "plate", ...}) is that operation.
+    if (raw.make !== undefined && raw.shape === undefined && raw.do === undefined && DO_WORDS.includes(String(raw.make).toLowerCase())) { said.push(`"make": "${raw.make}" read as "do": "${raw.make}"`); const { make, ...rest } = raw; return { ...rest, do: String(make).toLowerCase() }; }
     if (raw.make !== undefined || raw.do !== undefined || raw.study !== undefined || raw.target !== undefined) return raw;
     const pairOf = (o) => o.between ?? (o.parent !== undefined || o.child !== undefined ? [o.parent, o.child] : o.parts ?? (o.from !== undefined && o.to !== undefined ? [o.from, o.to] : o.a !== undefined && o.b !== undefined ? [o.a, o.b] : undefined));
     if (raw.joint !== undefined) return pairOf(raw) !== undefined && raw.between === undefined ? { ...raw, between: pairOf(raw) } : raw;
@@ -1345,6 +1362,7 @@ function PartKit(S, opt) {
     const parts = new Map(), info = new Map(), relations = [], throughs = [], jointSteps = [], leave = {}, assumed = [], placedBy = new Map(), betweenOf = new Map();
     const at = (k) => `step ${k + 1}`;
     const names = (v) => (v === undefined || v === null ? [] : (Array.isArray(v) ? v : [v]).flatMap((x) => (typeof x === 'string' && !parts.has(x.trim()) ? x.split(/\s*(?:,|;|&|\band\b)\s*/) : [x])).map((x) => String(x).trim()).filter(Boolean));
+    { const ordered = neededOrder(spec.steps); if (ordered.some((st, i) => st !== spec.steps[i])) { assumed.push('steps put in the order their parts need (a part made on, between or through another comes after it)'); spec = { ...spec, steps: ordered }; } }
     spec.steps.forEach((given, k) => {
       const said = [], read = stepOf(given, said);
       if (said.length) assumed.push(`${at(k)}: ${said.join(', ')}`);
@@ -1395,7 +1413,8 @@ function PartKit(S, opt) {
               if (ax === 'x') s = s.turn(0, 90, 0); else if (ax === 'y') s = s.turn(-90, 0, 0);
               break;
             }
-            case 'gear': s = P.gear(field('teeth'), field('module'), field('thick'), { bore: st.bore, meshes: st.meshes }); meta = { teeth: st.teeth, module: st.module }; break;
+            case 'gear': if (st.module === undefined) { const other = spec.steps.find((x) => x && x !== st && /gear/i.test(String(x.shape || '')) && Number(x.module) > 0); st.module = other ? Number(other.module) : 2; assumed.push(`${at(k)} (make ${name}): took module ${st.module} (${other ? `the module of ${other.make}, which it meshes with` : 'a usual size'})`); }
+              s = P.gear(field('teeth'), field('module'), field('thick'), { bore: st.bore, meshes: st.meshes }); meta = { teeth: st.teeth, module: st.module }; break;
             case 'ring gear': case 'ringGear': s = P.ringGear(field('teeth'), field('module'), field('thick')); meta = { teeth: st.teeth, module: st.module, inside: true }; break;
             case 'rack': s = P.rack(field('teeth'), field('module'), field('thick'), field('height')); meta = { module: st.module }; break;
             case 'pulley': s = P.pulley(field('teeth'), field('width'), st.bore); meta = { teeth: st.teeth }; break;
@@ -1441,8 +1460,13 @@ function PartKit(S, opt) {
             relations.push({ kind: 'on', a: name, b: String(on.part), face, lift: on.offset ? Math.max(0, dot3(n3(on.offset, 'on offset'), normalOf(face))) : 0 });
             leave[name] = normalOf(face);
           }
-          if (st.between !== undefined) {
-            const list = names(st.between), mid = anchor(s, 'center');
+          if (st.between !== undefined && !names(st.between).some((n) => parts.has(n) || !spec.steps.some((x) => x && String(x.make) === n && names(x.between || []).includes(String(name))))) assumed.push(`${at(k)} (make ${name}): between ${names(st.between).join(' and ')} left out, since ${names(st.between).length > 1 ? 'they are' : 'it is'} made between this part; it stays where it is`);
+          if (st.between !== undefined && names(st.between).some((n) => parts.has(n) || !spec.steps.some((x) => x && String(x.make) === n && names(x.between || []).includes(String(name))))) {
+            // Between a part made later that is itself between this one (a circle no order meets): that one is left out
+            // here, and this part stays where it is; the later one is centred on it.
+            const later = names(st.between).filter((n) => !parts.has(n) && spec.steps.some((x) => x && String(x.make) === n && names(x.between || []).includes(String(name))));
+            if (later.length) assumed.push(`${at(k)} (make ${name}): between ${later.join(' and ')} left out, since ${later.length > 1 ? 'they are' : 'it is'} made between this part; it stays where it is`);
+            const list = names(st.between).filter((n) => !later.includes(n)), mid = anchor(s, 'center');
             for (const n of list) need(n, 'make the parts it goes between first');
             betweenOf.set(name, list);
             const fi = list.length === 1 ? info.get(list[0]) : null;
@@ -1543,10 +1567,14 @@ function PartKit(S, opt) {
         const said = String(st.joint).toLowerCase().trim(), kind = jointWord(said) || said, listed = names(st.between), pair = listed.length === 2 ? listed : here(`between is [the part it hangs from, the part that moves]${listed.length ? `; got ${listed.join(', ')}` : ''}`);
         for (const n of pair) if (!parts.has(n)) here(`there is no part "${n}" (the parts are ${[...parts.keys()].map((x) => `"${x}"`).join(', ')})`);
         if (kind !== said) assumed.push(`${at(k)}: joint "${said}" read as ${kind}`);
+        if ((kind === 'hinge' || kind === 'slide') && motion.joints.some((j) => j.child === pair[1] && j.kind !== 'fix')) { assumed.push(`${at(k)}: ${pair[1]} already turns on ${motion.joints.find((j) => j.child === pair[1]).parent}; this second ${kind} in ${pair[0]} is the same axis held at its other end, so it was left out`); continue; }
         if (kind === 'hinge' || kind === 'slide') {
           const pin = pinBetween(pair[0], pair[1]);
           let axis = typeof st.axis === 'string' ? AXES[st.axis.toLowerCase()] || here('axis is x, y, z or [x, y, z]') : st.axis;
           let origin = st.origin || st.at;
+          // A shaft, axle or pin that is itself the moving part turns about its own length.
+          const childStep = info.get(pair[1])?.step;
+          if (!pin && (!axis || !origin) && /pin|axle|shaft|rod|cylinder|tube|spindle|bolt/i.test(`${childStep?.shape || ''} ${pair[1]}`)) { const cs = parts.get(pair[1]).shape, lo0 = onShape(cs, [0, 0, 0]), hi0 = onShape(cs, [0, 0, 1]); axis = axis || unit3(sub3(hi0, lo0)); if (!origin) { const b1 = boundsOf(cs); origin = b1.min.map((v, m) => (v + b1.max[m]) / 2); } }
           if (pin && (!axis || !origin)) { const s = parts.get(pin).shape, lo = onShape(s, [0, 0, 0]), hi = onShape(s, [0, 0, 1]); axis = axis || unit3(sub3(hi, lo)); if (!origin) { const b = boundsOf(s); origin = b.min.map((v, m) => (v + b.max[m]) / 2); } }
           const name = String(st.name || pair[1]);
           // A pin through both: it turns with neither, so it is fixed to the first part.
@@ -1562,23 +1590,27 @@ function PartKit(S, opt) {
             // Else it turns with the hinged part it sits round: the same axis, through the same point.
             const sh = parts.get(n)?.shape; if (!sh) return null;
             const lo = onShape(sh, [0, 0, 0]), ax = unit3(sub3(onShape(sh, [0, 0, 1]), lo));
-            // A gear on a shaft that sits between two parts, neither with a hinge: the shaft turns in them about its axis.
-            const shaft = betweenOf.get(n)?.length === 1 ? betweenOf.get(n)[0] : null, holders = shaft ? betweenOf.get(shaft) || [placedBy.get(shaft)?.on].filter(Boolean) : [];
+            // A gear on a shaft that sits between two parts, neither with a hinge: the shaft turns in them about its own axis.
+            // A shaft named itself in the joint, held between parts or on one, turns in them the same way.
+            const selfHeld = (betweenOf.get(n)?.length > 1 || (placedBy.has(n) && !betweenOf.has(n))) && !motion.joints.some((j) => j.child === n);
+            const shaft = selfHeld ? n : betweenOf.get(n)?.length === 1 ? betweenOf.get(n)[0] : null, holders = shaft ? betweenOf.get(shaft) || [placedBy.get(shaft)?.on].filter(Boolean) : [];
             if (shaft && holders.length && !jointOf.has(shaft) && !motion.joints.some((j) => j.child === shaft)) {
-              const ss = parts.get(shaft).shape, b0 = boundsOf(ss), mid0 = b0.min.map((v, m) => (v + b0.max[m]) / 2), sax = unit3(sub3(onShape(ss, [0, 0, 1]), onShape(ss, [0, 0, 0])));
-              joint('hinge', shaft, String(holders[0]), shaft, { at: mid0, axis: sax });
+              const ss = parts.get(shaft).shape, holdersOf = selfHeld ? (betweenOf.get(n) || [placedBy.get(n)?.on]) : holders, b0 = boundsOf(ss), mid0 = b0.min.map((v, m) => (v + b0.max[m]) / 2), sax = unit3(sub3(onShape(ss, [0, 0, 1]), onShape(ss, [0, 0, 0])));
+              joint('hinge', shaft, String(holdersOf[0]), shaft, { at: mid0, axis: sax });
               jointOf.set(shaft, shaft);
-              assumed.push(`${at(k)} (${kind}): ${shaft} turns in ${holders.join(' and ')} about its own axis, and ${n} with it; give ${shaft} a hinge to change it`);
+              assumed.push(`${at(k)} (${kind}): ${shaft} turns in ${holdersOf.join(' and ')} about its own axis${shaft === n ? '' : `, and ${n} with it`}; give ${shaft} a hinge to change it`);
               return shaft;
             }
             for (const [child, name] of jointOf) { const j = motion.joints.find((x) => x.name === name); if (!j?.at || !j.axis || j.kind !== 'hinge') continue; const a = unit3(j.axis), d = sub3(lo, j.at), off = Math.hypot(...sub3(d, a.map((v) => v * dot3(d, a)))); if (Math.abs(dot3(a, ax)) > 0.99 && off < 1) { assumed.push(`${at(k)} (${kind}): ${n} turns with ${child}, on the same axis`); return name; } }
             return null;
           };
           const [ja, jb] = pair.map((n) => ridden(n) || here(`"${n}" turns on no hinge or slide yet: give it a hinge, or make it on a part that has one`));
-          const ia = info.get(pair[0]) || {}, ib = info.get(pair[1]) || {};
+          // A joint may name the shafts: its teeth and shapes are the gears that ride on them.
+          const gearOf = (n) => (info.get(n)?.teeth ? n : [...info.keys()].find((g) => info.get(g)?.teeth && ((betweenOf.get(g) || [])[0] === n || placedBy.get(g)?.on === n || motion.joints.some((j) => j.kind === 'fix' && j.child === g && j.parent === n))) || n);
+          const [ga, gb] = pair.map(gearOf), ia = info.get(ga) || {}, ib = info.get(gb) || {};
           if (kind === 'gear' && !(ia.inside || ib.inside)) {
             // Two upright gears side by side: the second turns so its gaps take the first one's teeth.
-            const A = parts.get(pair[0]).shape, B = parts.get(pair[1]).shape, za = Number(st.teeth?.[0] || ia.teeth), zb = Number(st.teeth?.[1] || ib.teeth);
+            const A = parts.get(ga).shape, B = parts.get(gb).shape, za = Number(st.teeth?.[0] || ia.teeth), zb = Number(st.teeth?.[1] || ib.teeth);
             const ca = onShape(A, [0, 0, 0]), cb = onShape(B, [0, 0, 0]), ua = sub3(onShape(A, [0, 0, 1]), ca), ub = sub3(onShape(B, [0, 0, 1]), cb);
             if (za > 0 && zb > 0 && Math.abs(unit3(ua)[2]) > 0.99 && Math.abs(unit3(ub)[2]) > 0.99) {
               const sa = Math.sign(ua[2]), sb = Math.sign(ub[2]), xa = sub3(onShape(A, [1, 0, 0]), ca), xb = sub3(onShape(B, [1, 0, 0]), cb);
@@ -1589,7 +1621,7 @@ function PartKit(S, opt) {
               let turn = (sb * (now - (Math.PI - alpha)) / zb) % pitch; if (turn > pitch / 2) turn -= pitch; if (turn < -pitch / 2) turn += pitch;
               const m = Number(ia.module || ib.module), apart = Math.hypot(cb[0] - ca[0], cb[1] - ca[1]), want = m * (za + zb) / 2 + P.CLEAR;
               if (m > 0 && Math.abs(apart - want) > 0.05 && Math.abs(apart - want) < m * 2) assumed.push(`${at(k)} (gear): ${pair[0]} and ${pair[1]} are ${+apart.toFixed(2)} mm apart, centre to centre; gears of module ${m} with ${za} and ${zb} teeth run at ${+want.toFixed(2)} (with ${P.CLEAR} mm of play): move ${pair[1]}${placedBy.has(pair[1]) || motion.joints.some((j) => j.child === pair[1]) ? ' and the shaft it is on' : ''} ${+(want - apart).toFixed(2)} mm ${want > apart ? 'farther from' : 'closer to'} ${pair[0]}`);
-              if (Math.abs(turn) > 1e-4) { parts.get(pair[1]).shape = B.turn(0, 0, turn * 180 / Math.PI); assumed.push(`${at(k)} (gear): ${pair[1]} turned ${(turn * 180 / Math.PI).toFixed(1)}° so its teeth mesh with ${pair[0]}'s`); }
+              if (Math.abs(turn) > 1e-4) { parts.get(gb).shape = B.turn(0, 0, turn * 180 / Math.PI); assumed.push(`${at(k)} (gear): ${gb} turned ${(turn * 180 / Math.PI).toFixed(1)}° so its teeth mesh with ${ga}'s`); }
             }
           }
           if (kind === 'gear') P.gears(ja, jb, st.teeth?.[0] || ia.teeth || here('give teeth: [first, second]'), st.teeth?.[1] || ib.teeth || here('give teeth: [first, second]'), { inside: !!(ia.inside || ib.inside) });

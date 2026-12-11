@@ -188,7 +188,7 @@ export const engineeringFaults = (plan, facts, motion) => {
   for (const w of works) {
     const list = [].concat(w.parts || []).map(String);
     if (!list.length) faults.push(`The job "${w.job || '?'}" names no parts: say which parts do it.`);
-    const lacking = list.filter((n) => !has.has(n));
+    const lacking = list.filter((n) => !has.has(n) && !names.some((x) => normName(x) === normName(n)));
     if (lacking.length) faults.push(`The job "${w.job || '?'}" needs ${lacking.join(', ')}, but no part is called that: build ${lacking.length > 1 ? 'them' : 'it'}${names.length ? ` (the parts are ${names.join(', ')})` : ''}.`);
     if (!String(w.how || '').trim()) faults.push(`The job "${w.job || '?'}" does not say how: what holds, stops, guides or carries, so the parts can be checked against it.`);
   }
@@ -254,11 +254,31 @@ export const CRITIC = 'Before you say it is done, compare the three views (and t
 
 const VIEW_ORDER = ['front', 'side', 'top'];
 // Runs a script or a form, checks it, writes its files. Returns everything a caller needs to report it.
+// A part the plan says moves, with no joint in the form, is hinged to the part it is made on (or between); the kit then
+// turns it where the two meet and says so. A model that planned the motion but left out the joint still gets it.
+const normName = (n) => String(n ?? '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+export const movesJoined = (form, plan) => {
+  const moves = [].concat(plan?.moves || []).map((m) => String(m?.part || m?.what || '')).filter(Boolean);
+  if (!moves.length || !Array.isArray(form?.steps)) return form;
+  const steps = form.steps.filter((st) => st && typeof st === 'object'), makes = steps.filter((st) => st.make !== undefined);
+  const named = (n) => makes.find((st) => normName(st.make) === normName(n));
+  const jointed = (n) => steps.some((st) => st.joint !== undefined && [].concat(st.between || []).map(normName).includes(normName(n)));
+  const added = [];
+  for (const m of moves) {
+    const st = named(m);
+    if (!st || jointed(st.make)) continue;
+    const on = st.on === undefined ? null : typeof st.on === 'string' ? st.on : st.on?.part, between = [].concat(st.between || [])[0];
+    const parent = on || between || (makes[0] && makes[0] !== st ? makes[0].make : null);
+    if (parent && named(parent)) added.push({ joint: 'hinge', between: [String(named(parent).make), String(st.make)] });
+  }
+  return added.length ? { ...form, steps: [...form.steps, ...added] } : form;
+};
+
 export const build = async ({ source, form = null, name = 'object', plan = null, size = '', parts = '', out = 'output', preview = null, page = true, stripped = 0 }) => {
   const { P } = await loadKit();
   let given;
   try {
-    if (form) given = P.build(form);
+    if (form) given = P.build(movesJoined(form, plan));
     else {
       const unreadable = writingFault(source);
       if (unreadable) return { error: unreadable, unreadable: true };

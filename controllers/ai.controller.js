@@ -11426,7 +11426,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         let skillAsked = false;
         let junkAsked = false;
         let lastWords = '';
-        let reasked = false;
+        let reasked = 0;
         let evalCount = 0;
         let evalSeconds = 0;
         let totalMs = 0;
@@ -11704,14 +11704,16 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     }
                     // A small model sometimes writes a function call that Ollama cannot read, which ends the reply with
                     // an error. It is asked once more, as a second attempt usually comes out right.
-                    if (gone || reasked || functions.length === 0 || !UNREADABLE_CALL.test(String(error?.error || error?.message || ''))) throw error;
+                    if (gone || reasked >= 3 || functions.length === 0 || !UNREADABLE_CALL.test(String(error?.error || error?.message || ''))) throw error;
                     unread = true;
                 }
                 if (unread) {
-                    reasked = true;
+                    reasked += 1;
                     reply.content = reply.content.slice(0, reply.content.length - said.length);
                     write({ type: 'replace', text: reply.content });
                     write({ type: 'note', text: 'The model wrote a function call that could not be read. Asking again…' });
+                    // Asked again up to three times; from the second, it is told why, so it writes the call whole and plain.
+                    if (reasked >= 2) messages.push({ role: 'user', content: 'Your last function call could not be read: its input was not valid JSON. Call the function again with the whole input as one valid JSON object, nothing before or after it, and no comments inside it.' });
                     correcting = true;
                     continue;
                 }
