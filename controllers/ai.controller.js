@@ -3848,7 +3848,7 @@ export const dropScripts = (text, steps, asked = '') => {
 // taken out of a finished reply: the person asked for an answer, not for how it was made (r8: "I'm sorry for the
 // confusion earlier. Let me check using the Drug Interaction Checker skill. Please hold on"). A request that itself
 // speaks of skills, tools or functions keeps them, and code blocks are left alone.
-const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use|start|create|analy[sz]e|plan|build|make|try)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up|create|build|make|plan|try)\b|based on (?:the|this|that) (?:information|feedback|description|article|lookup)\b|i can see from the (?:feedback|views|measurements)\b|i(?:'ll| will) (?:now )?(?:fix|mend|correct) the (?:script|code|error|issue)\b)/i;
+const WORK_TALK = /\b(?:skill(?:'s)? (?:instructions|page)|(?:open|opened|opening) (?:the|a|this|my) [\w -]{0,40}skill\b|open_skill|open_skill_file|open_component|cad_build|cad_change|hairline_build|ask_user|function calls?|(?:don't|do not|currently don't) have the tools?\b|(?:my|these) instructions\b)|^(?:please hold on|hold on|one moment|i'?m sorry for the confusion|sorry for the confusion|i apologi[sz]e for the confusion|let me (?:check|look|open|search|gather|use|start|create|analy[sz]e|plan|build|make|try)\b|i(?:'ll| will) (?:now )?(?:check|use|open|call|gather|look up|create|build|make|plan|try)\b|based on (?:the|this|that) (?:information|feedback|description|article|lookup)\b|i need to (?:fix|completely|restructure|revise|rebuild|redo|change|correct|adjust|make sure)\b|looking at the (?:examples?|feedback|views|errors?)\b|let me (?:revise|fix|redo|rebuild|correct|adjust)\b|i can see from the (?:feedback|views|measurements)\b|i(?:'ll| will) (?:now )?(?:fix|mend|correct) the (?:script|code|error|issue)\b)/i;
 const NAMED_SKILL = /\b(?:the|my|this|our|a|an) [A-Z][\w-]+(?: [A-Z][\w-]+){0,4} skill\b/;
 export const dropWorkTalk = (text, asked = '') => {
     const source = String(text ?? '');
@@ -3858,7 +3858,8 @@ export const dropWorkTalk = (text, asked = '') => {
         if (at % 2 === 1) return part;
         return part.split('\n').map((line) => {
             if (!line.trim() || /^\s*(?:[-*•|#>]|\d+[.)])/.test(line)) return line;
-            const sentences = line.match(/[^.!?]+(?:[.!?]+["')\]]*\s*|$)/g) || [line];
+            // A colon before a space ends a piece too: "Let me revise this: I've built a caster" keeps its second half.
+            const sentences = line.match(/[^.!?:]+(?:(?:[.!?]+|:(?=\s))["')\]]*\s*|:(?!\s)|$)/g) || [line];
             const kept = sentences.filter((sentence) => !WORK_TALK.test(sentence.trim()) && !NAMED_SKILL.test(sentence));
             return kept.join('').trimEnd();
         }).join('\n');
