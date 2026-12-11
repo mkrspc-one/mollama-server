@@ -5238,6 +5238,7 @@ const solidFiles = () => [
 // something else (an arm laid on the base instead of standing on the lower arm). Names are matched loosely.
 // The plan against the object built: its overall size side by side (x, y, z, not sorted, so a wheel lying flat that
 // should stand is found), and every part the plan names among the parts built. A missing plan or size is asked for.
+const HOLLOW_NAME = /\b(?:shade|cup|mug|bowl|pot|vase|bucket|tube|pipe|hood|housing|shell|funnel)s?\b|(?<=_)(?:shade|cup|bowl|pot|tube|pipe|hood|housing|shell)\b/i;
 export const solidPlanFaults = (input, facts) => {
     const faults = [];
     const plan = String(input?.parts ?? '').trim(), planned = planSize(input?.size), measured = facts?.size;
@@ -5250,6 +5251,12 @@ export const solidPlanFaults = (input, facts) => {
             ? (facts?.parts || []).filter((one) => Array.isArray(one.size) && one.size[2] >= 2.5 * Math.max(one.size[0], one.size[1])).map((one) => `${one.name} (${one.size.map((v) => Math.round(v)).join(' × ')} mm)`) : [];
         if (upright.length) faults.push(`${upright.join(', ')} ${upright.length === 1 ? 'stands' : 'stand'} straight up, which makes the object too tall and too narrow. A part that should reach out sideways or lean is turned before it is placed: .turn(0, 90, 0) lays it along x, .turn(0, 60, 0) leans it 60 degrees.`);
         if (off.length) faults.push(`It is ${off.map((k) => `${Math.round(measured[k])} mm ${names[k]}`).join(' and ')}, but the plan says ${off.map((k) => `${Math.round(planned[k])} mm`).join(' and ')}. Every shape starts standing upright: a part that should lie on its side (a wheel on its rim, an axle across, an arm reaching out) needs .turn(...), such as P.cyl(r, w).turn(90, 0, 0) for a wheel. Compare the views below with the object.`);
+    }
+    // A part whose name says it is a shell (a shade, a cup) but whose volume fills its box is solid (Gemma 3, 2026-12-11:
+    // a lamp shade cut open in the section view was a full cone).
+    for (const one of facts?.parts || []) {
+        const box = Array.isArray(one.size) ? one.size.reduce((a, b) => a * b, 1) : 0;
+        if (HOLLOW_NAME.test(String(one.name)) && box > 0 && Number(one.volume) > box * 0.2) faults.push(`${one.name} is solid all through, but a ${String(one.name).match(HOLLOW_NAME)[0].toLowerCase()} is a thin shell. Hollow it: P.tube(outer, inner, h) for a straight one, or cut a slightly smaller copy out of it, such as P.cut(P.cone(r1, r2, h), P.cone(r1 - 2, r2 - 2, h + 2).move(0, 0, -1)).`);
     }
     const built = (facts?.parts || []).map((one) => String(one.name).toLowerCase().replace(/[^a-z0-9]/g, ''));
     const missing = plan.split(/\r?\n/).map((line) => line.replace(/^[\s*\-\d.)]+/, '').split(/[:–]| - /)[0].trim()).filter((name) => name.length >= 3)
@@ -5301,6 +5308,34 @@ export const solidSlips = (source) => {
     }
     return { code: lines.join('\n'), said, tail };
 };
+// A Solidline script that cannot be read says where before a sandbox is asked (2026-12-11: GPT-OSS, Nemotron and
+// Qwen3 Coder sent scripts with a stray ], a cut-off end and a bad character, and were told no line). It is only read,
+// never run. A script ending too soon names the bracket left open.
+export const solidWritingFault = (code) => {
+    const lines = String(code).split('\n');
+    try {
+        new vm.Script(`(function (P) {\n${code}\n})`, { filename: 'object.js' });
+        return null;
+    } catch (error) {
+        let at = (Number((String(error.stack || '').match(/^object\.js:(\d+)/) || [])[1]) || 0) - 1;
+        let open = '';
+        if (/end of input/i.test(error.message)) {
+            const stack = [];
+            const pairs = { ')': '(', ']': '[', '}': '{' };
+            lines.forEach((line, n) => {
+                const bare = line.replace(/\/\/.*$/, '').replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
+                for (const ch of bare) {
+                    if ('([{'.includes(ch)) stack.push([ch, n + 1]);
+                    else if (pairs[ch] && stack.length && stack.at(-1)[0] === pairs[ch]) stack.pop();
+                }
+            });
+            if (stack.length) { at = stack.at(-1)[1]; open = ` The ${stack.at(-1)[0]} on line ${at} is never closed: close it, or the script was cut off and its end must be sent with solid_change add.`; }
+        }
+        if (at < 1 || at > lines.length) at = Math.min(Math.max(at, 0), lines.length);
+        const near = at > 0 ? `\n${lines.slice(Math.max(0, at - 3), at + 2).map((text, index) => `${String(Math.max(1, at - 2) + index).padStart(4)}: ${clip(text, 200)}`).join('\n')}` : '';
+        return `The script cannot be read: ${error.message}${at > 0 ? ` (line ${at}; the mistake may be on a line just above it)` : ''}.${open}${near}`;
+    }
+};
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5312,6 +5347,8 @@ const buildSolid = async (given, input, context) => {
     if (/^\s*(?:from|import)\s+(?:build123d|cadquery)\b/m.test(code)) return nothing('A Solidline script is JavaScript with the P functions, not build123d. Write it with P.box, P.cyl, P.cut, P.place and P.part, as the skill page shows.');
     code = solidSlips(code).code;
     keepFigure(userId, chat, { code, name, folder, parts: String(input?.parts ?? '').trim() || null, size: String(input?.size ?? '').trim() || null }, 'solid');
+    const unreadable = solidWritingFault(code);
+    if (unreadable) return { content: `Nothing was built. ${unreadable}\nThe script is kept. Mend it with solid_change, giving the line numbers to replace.`, failed: 'failed', faults: [unreadable.split('\n')[0]] };
     let answer;
     try {
         answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__NAME__', () => JSON.stringify(name)), files: [...solidFiles(), { path: `${name}.js`, buffer: Buffer.from(`${code}\n`) }], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
@@ -5332,7 +5369,10 @@ const buildSolid = async (given, input, context) => {
     const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
     // A join the plan names is sent back once; said again, the object is shown with it as a note, so a model that cannot
     // mend it does not try forever.
-    const joins = [...planJoinFaults(input?.parts, facts.parts, facts.pairs), ...solidPlanFaults(input, facts)];
+    // A part named as a shell that is solid is only noted: a solid one is right when the object is solid.
+    const planned = solidPlanFaults(input, facts);
+    const shellNotes = planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`);
+    const joins = [...planJoinFaults(input?.parts, facts.parts, facts.pairs), ...planned.filter((fault) => !/thin shell/.test(fault))];
     const joinsSaid = kept?.get('solidJoins') || new Set();
     const joinsNew = joins.filter((fault) => !joinsSaid.has(fault));
     joins.forEach((fault) => joinsSaid.add(fault));
@@ -5342,7 +5382,7 @@ const buildSolid = async (given, input, context) => {
         ...joinsNew,
         ...facts.floating.map((name_) => { const near = facts.near?.[name_]; return near && near.gap > 0 ? `${name_} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
     ];
-    const notes = [...joins.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
+    const notes = [...shellNotes, ...joins.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`), ...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
     const preview = (answer.files || []).find((file) => file.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((file) => /^output\//.test(file.path)).map((file) => ({ path: file.path.replace(/^output\//, ''), buffer: file.buffer }));
     const text = preview ? preview.buffer.toString('utf8') : '';
@@ -5354,8 +5394,21 @@ const buildSolid = async (given, input, context) => {
     const looks = facts.views ? ['How it looks (# is solid; compare it with the object asked for and its photograph, if one was looked up):', ...['front', 'side', 'top'].filter((one) => facts.views[one]).map((one) => `${one[0].toUpperCase()}${one.slice(1)}, ${n(facts.views[one].width)} × ${n(facts.views[one].height)} mm:\n${facts.views[one].grid}`)] : [];
     const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes, ...looks].join('\n');
     if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults };
-    if (block) show(block, `Object ${name}`);
+    // One object a reply: a later build takes the earlier one's place, whatever it is called (Gemma 3, 2026-12-11, built
+    // the same lamp as "desk_lamp_using_solidline" and as "object"), and the earlier build's files are no longer offered
+    // or kept.
+    if (block) show(block, 'Solidline object', `Object ${name}`);
+    const before = new Set(pendingSaves.keys());
     await saveOrOffer({ fn: 'solid_build', folder, made, context });
+    const offered = [...pendingSaves.keys()].filter((id) => !before.has(id));
+    for (const id of kept?.get('solidOffers') || []) {
+        const held = pendingSaves.get(id);
+        if (!held || held.saved) continue;
+        if (held.step) delete held.step.save;
+        pendingSaves.delete(id);
+        await ChatAsset.deleteMany({ offer: id }).catch(() => {});
+    }
+    kept?.set('solidOffers', offered);
     kept?.set('solid_build', (kept.get('solid_build') || 0) + 1);
     return { content: [`Built ${name} and ${block ? 'it is now drawn in the chat, part by part, for the user to turn and save as a page' : 'could not draw it in the chat'}; its STL, GLB and 3MF files are offered to the user to save.`, facts_, 'Say what was built from these measurements, and only what they show.'].join('\n') };
 };
@@ -11322,13 +11375,13 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // A function may put something into the reply itself, such as a page it built for the person to see.
         // A newer version of the same thing takes the older one's place, so an answer never holds both.
         const shown = new Map();
-        const show = (block, key = null) => {
+        const show = (block, key = null, label = key) => {
             if (key && shown.has(key) && reply.content.includes(shown.get(key))) {
                 reply.content = reply.content.replace(shown.get(key), () => '');
                 write({ type: 'replace', text: reply.content });
             }
             // Marked as made by a function, so the page shows it with the reply's files rather than among its words.
-            const marked = key ? `<!--made:${String(key).replace(/[<>\n-]/g, ' ').trim()}-->\n${block}` : block;
+            const marked = key ? `<!--made:${String(label).replace(/[<>\n-]/g, ' ').trim()}-->\n${block}` : block;
             if (key) shown.set(key, marked);
             const text = `${reply.content && !/\n\n$/.test(reply.content) ? '\n\n' : ''}${marked}\n\n`;
             reply.content += text;

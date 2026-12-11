@@ -145,6 +145,8 @@ function ModelKit(wasm) {
  *   Check    P.measure(part)  P.check(parts)       sizes, watertight, and which parts touch, cross or float
  *   Joints   P.thread(d,len,{pitch,inside}) P.bolt(d,len) P.nut(d) P.pin(r,len) P.pinHole(r,len) P.bayonet(r,h,{turn}) -> {plug,socket}
  *            P.snapHook(w,h) P.dovetail(w,h,len) -> {tail,slot}    P.CLEAR (0.25 mm) is the gap between parts that move
+ *   Moving   P.gear(teeth,module,thick,{bore,meshes})  P.gearGap(teeth1,teeth2,module) -> centre distance  P.rack(teeth,module,thick,h)
+ *            P.fork(gap,arm,h,{depth,hole})  P.bearing(outer,inner,w) -> {outer,inner}
  *   Files    P.files(parts, 'stl'|'obj'|'glb'|'3mf')   P.sheet(parts, {title}) -> SVG of the front, top and side views
  */
 function PartKit(S, opt) {
@@ -265,6 +267,53 @@ function PartKit(S, opt) {
     const flare = o.flare || w * 0.25, c = o.clear ?? P.CLEAR;
     const wedge = (g) => P.extrude(P.poly([[-w / 2 - g, -g], [w / 2 + g, -g], [w / 2 + flare + g, h + g], [-w / 2 - flare - g, h + g]]), len + (g ? 2 : 0)).turn(90, 0, 0).move(0, (len + (g ? 2 : 0)) / 2, 0);
     return { tail: wedge(0), slot: wedge(c) };
+  };
+  // A spur gear with involute teeth, centred, standing on z = 0, its axle along z. Two gears mesh when they share the
+  // module and their centres are P.gearGap apart (a CLEAR of backlash, so the teeth touch and never pass into each other).
+  P.gear = (teeth, module, thick, o = {}) => {
+    const z = Math.round(num(teeth, 'teeth', 'gear')), m = pos(module, 'module', 'gear');
+    if (z < 6) fail(`gear: give at least 6 teeth, got ${teeth}`);
+    const pa = (o.pressure || 20) * D2R, rp = m * z / 2, rb = rp * Math.cos(pa), ra = rp + m, rf = Math.max(rp - 1.25 * m, m * 0.5);
+    const inv = (a) => Math.tan(a) - a;
+    const half = Math.PI / (2 * z) + inv(pa);
+    const tMax = Math.sqrt(Math.max(0, (ra / rb) ** 2 - 1));
+    const flank = [];
+    if (rf < rb) flank.push([rf, half]);
+    for (let k = 0; k <= 8; k++) { const t = tMax * k / 8, r = rb * Math.sqrt(1 + t * t); if (r >= rf) flank.push([r, half - (t - Math.atan(t))]); }
+    const pts = [];
+    for (let i = 0; i < z; i++) {
+      const c = i * 2 * Math.PI / z;
+      for (const [r, a] of flank) pts.push([r * Math.cos(c - a), r * Math.sin(c - a)]);
+      for (const [r, a] of [...flank].reverse()) pts.push([r * Math.cos(c + a), r * Math.sin(c + a)]);
+    }
+    // A gear set beside another along x (meshes) turns so a gap, not a tooth, faces the other gear's tooth.
+    const turn = o.meshes && z % 2 === 0 ? Math.PI / z : 0;
+    const g = shape('extrude', { pts: turn ? pts.map(([x, y]) => [x * Math.cos(turn) - y * Math.sin(turn), x * Math.sin(turn) + y * Math.cos(turn)]) : pts, h: pos(thick, 'thickness', 'gear') });
+    return o.bore ? P.cut(g, P.cyl(o.bore / 2, thick + 2).move(0, 0, -1)) : g;
+  };
+  P.gearGap = (z1, z2, module) => pos(module, 'module', 'gearGap') * (Math.round(num(z1, 'teeth1', 'gearGap')) + Math.round(num(z2, 'teeth2', 'gearGap'))) / 2 + P.CLEAR;
+  // A rack: a straight row of teeth along x on a bar of height h, for a gear of the same module to roll along.
+  P.rack = (teeth, module, thick, h) => {
+    const n = Math.round(num(teeth, 'teeth', 'rack')), m = pos(module, 'module', 'rack'), p = Math.PI * m, slant = Math.tan(20 * D2R) * m;
+    const pts = [[-n * p / 2, -pos(h, 'height', 'rack')]];
+    for (let i = 0; i < n; i++) { const xc = -n * p / 2 + i * p + p / 2; pts.push([xc - p / 4 - slant, 0], [xc - p / 4 + slant, 2 * m], [xc + p / 4 - slant, 2 * m], [xc + p / 4 + slant, 0]); }
+    pts.push([n * p / 2, 0], [n * p / 2, -h]);
+    return shape('extrude', { pts, h: pos(thick, 'thickness', 'rack') }).turn(90, 0, 0).move(0, thick / 2, h);
+  };
+  // A fork (clevis): two arms gap apart, joined by a bridge on top, standing on z = 0; with hole, an axle hole of that
+  // radius (plus CLEAR) goes through both arms along x, hole + arm above the bottom. A wheel narrower than gap turns
+  // between the arms on an axle through that hole.
+  P.fork = (gap, arm, h, o = {}) => {
+    const g = pos(gap, 'gap', 'fork'), t = pos(arm, 'arm thickness', 'fork'), hh = pos(h, 'height', 'fork'), d = o.depth || Math.max(t * 2, (o.hole || 0) * 3);
+    const body = P.join(P.box(t, d, hh).move(-(g + t) / 2, 0, 0), P.box(t, d, hh).move((g + t) / 2, 0, 0), P.box(g + 2 * t, d, t).move(0, 0, hh - t));
+    if (!o.hole) return body;
+    return P.cut(body, P.cyl(o.hole + P.CLEAR, g + 2 * t + 4).turn(0, 90, 0).move(0, 0, o.hole + t));
+  };
+  // A plain bearing: an outer and an inner ring with a running gap of CLEAR between them; the inner one turns.
+  P.bearing = (outer, inner, w) => {
+    const ro = pos(outer, 'outer radius', 'bearing'), ri = pos(inner, 'inner radius', 'bearing'), mid = (ro + ri) / 2;
+    if (ri >= ro - 2 * P.CLEAR) fail('bearing: the inner radius must be well inside the outer');
+    return { outer: P.tube(ro, mid + P.CLEAR / 2, w), inner: P.tube(mid - P.CLEAR / 2, ri, w) };
   };
   P.spin = (pts, deg = 360) => (Array.isArray(pts) && pts.length >= 2 ? shape('spin', { pts, deg }) : fail('spin: give [[radius, z], ...] from bottom to top'));
   const many = (fn, list) => { const k = list.flat().filter(Boolean); if (k.length < (fn === 'cut' ? 2 : 1)) fail(`${fn}: give at least ${fn === 'cut' ? 'a shape and one to take away' : 'one shape'}`); return shape(fn, {}, k); };

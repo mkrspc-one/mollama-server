@@ -29,10 +29,12 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
 <div class="bar" id="parts"><span class="label">Parts</span></div>
 <div id="hint">Drag to move it · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
 <script>
-// A Solidline object drawn as a technical line drawing. Each part's edges are its sharp edges (where faces meet at an
-// angle) and its outline from the current view. A depth picture of the whole object is made for every view, and every
-// edge is tested against it point by point: what is in view is drawn solid in the part's colour, what is hidden behind
-// or inside another part is drawn dashed and muted. So the rule holds however the object is turned.
+// A Solidline object drawn as a technical line drawing. For every view a picture of the object is made at the screen's
+// own resolution: at each point, which part is nearest, how far it is and which way its surface faces. The lines in view
+// are read from that picture, wherever the part changes (an outline, or where two parts meet), the depth jumps (a part
+// in front of itself) or the surface bends sharply (a rim), so they are the same however the object is turned and never
+// break. The lines hidden behind or inside are the parts' own edges, tested against the same picture and drawn dashed
+// and muted.
 const OBJ = `/*PARTS*/`;
 const host = document.getElementById('h'), canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
 // A theme colour as the canvas can use it: a probe element works out what the variable comes to.
@@ -86,18 +88,22 @@ const resize = () => {
   dpr = Math.min(2, window.devicePixelRatio || 1); W = host.clientWidth; H = host.clientHeight;
   canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); scaleBase = Math.min(W, H) * 0.78 / (span * (1 + 0.7 * spread)); draw();
 };
-// The depth picture, at half the screen's resolution: the nearest surface at each point.
-let D = null, DW = 0, DH = 0;
+// The picture, at the screen's own pixels: depth (D), the nearest part (I, -1 for none) and its surface's direction
+// on screen (NX, NY, NZ, toward the viewer positive).
+let D = null, I = null, NX = null, NY = null, NZ = null, DW = 0, DH = 0;
 const raster = (shots) => {
-  DW = Math.max(1, Math.round(W / 2)); DH = Math.max(1, Math.round(H / 2));
-  if (!D || D.length !== DW * DH) D = new Float32Array(DW * DH);
-  D.fill(-Infinity);
+  DW = Math.max(1, Math.round(W * dpr)); DH = Math.max(1, Math.round(H * dpr));
+  if (!D || D.length !== DW * DH) { D = new Float32Array(DW * DH); I = new Int16Array(DW * DH); NX = new Float32Array(DW * DH); NY = new Float32Array(DW * DH); NZ = new Float32Array(DW * DH); }
+  D.fill(-Infinity); I.fill(-1);
   for (const S of shots) for (const [ia, ib, ic] of S.part.T) {
     const A = S.V[ia], B = S.V[ib], C = S.V[ic], ca = S.C[ia], cb = S.C[ib], cc = S.C[ic];
     if (section.on && removed(ca) && removed(cb) && removed(cc)) continue;
-    const ax = A[0] / 2, ay = A[1] / 2, bx = B[0] / 2, by = B[1] / 2, cx = C[0] / 2, cy = C[1] / 2;
+    const ax = A[0] * dpr, ay = A[1] * dpr, bx = B[0] * dpr, by = B[1] * dpr, cx = C[0] * dpr, cy = C[1] * dpr;
     const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
     if (Math.abs(area) < 1e-9) continue;
+    // The face's direction on screen, from its corners as drawn (the view is orthographic), pointing at the viewer.
+    let n = unit(cross([bx - ax, by - ay, (B[2] - A[2]) * dpr], [cx - ax, cy - ay, (C[2] - A[2]) * dpr]));
+    if (n[2] < 0) n = [-n[0], -n[1], -n[2]];
     const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(DW - 1, Math.ceil(Math.max(ax, bx, cx)));
     const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(DH - 1, Math.ceil(Math.max(ay, by, cy)));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
@@ -106,9 +112,36 @@ const raster = (shots) => {
       if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue;
       const z = w0 * A[2] + w1 * B[2] + w2 * C[2], at = y * DW + x;
       if (section.on && removed(w0 * ca + w1 * cb + w2 * cc)) continue;
-      if (z > D[at]) D[at] = z;
+      if (z > D[at]) { D[at] = z; I[at] = S.part.index; NX[at] = n[0]; NY[at] = n[1]; NZ[at] = n[2]; }
     }
   }
+};
+// The lines in view, read from the picture: between two neighbouring points where the part changes, the depth jumps
+// more than the surface's own slope explains, or the surface turns by more than 35 degrees. Both points of a pair are
+// marked, so a line is two screen pixels wide and solid, in the colour of the part each point belongs to.
+const CREASE = Math.cos(35 * Math.PI / 180);
+let edgeImage = null;
+const viewLines = (colourOf) => {
+  if (!edgeImage || edgeImage.width !== DW || edgeImage.height !== DH) edgeImage = new ImageData(DW, DH);
+  const px = edgeImage.data; px.fill(0);
+  const mark = (at, part) => { const c = colourOf(part); if (!c) return; const o = at * 4; px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = c[3]; };
+  const slope = (at, dx, dy) => Math.abs((NX[at] * dx + NY[at] * dy) / Math.max(0.08, NZ[at]));
+  for (let y = 0; y < DH; y++) for (let x = 0; x < DW; x++) {
+    const a = y * DW + x;
+    for (const [dx, dy] of [[1, 0], [0, 1]]) {
+      if (x + dx >= DW || y + dy >= DH) continue;
+      const b = a + dx + dy * DW, ia = I[a], ib = I[b];
+      if (ia < 0 && ib < 0) continue;
+      let edge = false;
+      if (ia !== ib) edge = true;
+      else if (Math.abs(D[a] - D[b]) > 1.5 * dpr + 2.5 * Math.min(slope(a, dx, dy), slope(b, dx, dy))) edge = true;
+      else if (NX[a] * NX[b] + NY[a] * NY[b] + NZ[a] * NZ[b] < CREASE) edge = true;
+      if (!edge) continue;
+      if (ia >= 0) mark(a, ia); else mark(a, ib);
+      if (ib >= 0) mark(b, ib); else mark(b, ia);
+    }
+  }
+  return edgeImage;
 };
 // A section: a plane across X, Y or Z, fixed in the object, removes everything beyond it; every part the plane passes
 // through shows its cut face filled in its colour and hatched, with its cut outline, as in a section view.
@@ -118,7 +151,7 @@ const removed = (c) => section.on && (section.flip ? c < planeAt() : c > planeAt
 // Whether a screen point at a depth (in screen pixels) is in view: no surface at that point of the depth picture is
 // clearly in front of it. An edge lies on its own faces, so the margin covers the slope of a face seen at a slant.
 const seen = (x, y, z, bias) => {
-  const px = Math.min(DW - 1, Math.max(0, Math.floor(x / 2))), py = Math.min(DH - 1, Math.max(0, Math.floor(y / 2)));
+  const px = Math.min(DW - 1, Math.max(0, Math.floor(x * dpr))), py = Math.min(DH - 1, Math.max(0, Math.floor(y * dpr)));
   return z >= D[py * DW + px] - bias;
 };
 function draw() {
@@ -132,6 +165,10 @@ function draw() {
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   const bias = 4;
   const hiddenColour = css('--hidden'), solid = [], dashed = [];
+  // Each part's colour as numbers, once a drawing; a picked part in the primary colour and the others muted.
+  const rgba = (text, alpha = 255) => { const m = String(text).match(/[\d.]+/g) || [128, 128, 128]; const k = /^color\(/.test(String(text)) ? 255 : 1; return [Math.round(Number(m[0]) * k), Math.round(Number(m[1]) * k), Math.round(Number(m[2]) * k), alpha]; };
+  const primary = rgba(css('--primary-color')), muted = rgba(hiddenColour, 200), own = parts.map((p) => rgba(css(p.colour)));
+  const colourOf = (index) => (picked ? (parts[index] === picked ? primary : muted) : own[index]);
   for (const S of shots) {
     const p = S.part, V = S.V;
     // Which faces look toward the viewer, so smooth edges between a front and a back face are the outline.
@@ -152,6 +189,7 @@ function draw() {
       if (run && run.length > 1) (state ? solid : dashed).push({ run, p });
     }
   }
+  solid.length = 0;
   const stroke = (list, style) => {
     for (const { run, p } of list) {
       if (run.length < 2) continue;
@@ -165,13 +203,9 @@ function draw() {
     ctx.globalAlpha = 1; ctx.setLineDash([]);
   };
   stroke(dashed, 'hidden');
-  stroke(solid, 'seen');
-  if (caps) for (const { p, segs } of caps.parts) {
-    ctx.strokeStyle = css(p.colour); ctx.lineWidth = 1.8; ctx.setLineDash([]);
-    ctx.beginPath();
-    for (const g of segs) if (seen((g[0] + g[3]) / 2, (g[1] + g[4]) / 2, (g[2] + g[5]) / 2, 4)) { ctx.moveTo(g[0], g[1]); ctx.lineTo(g[3], g[4]); }
-    ctx.stroke();
-  }
+  const lines = viewLines(colourOf);
+  const off = new OffscreenCanvas(DW, DH); off.getContext('2d').putImageData(lines, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(off, 0, 0); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 // The cut faces: each triangle the plane crosses gives a segment of the part's cut outline. Each part's outline is
 // filled row by row (inside where an odd number of its segments lie to the left), at the plane's depth, into the depth
@@ -203,8 +237,10 @@ function capFaces(shots, project) {
           out.depth[at] = z;
           const hatch = (x + y) % 7 === 0, o = at * 4;
           out.img.data[o] = rgb[0]; out.img.data[o + 1] = rgb[1]; out.img.data[o + 2] = rgb[2]; out.img.data[o + 3] = hatch ? 230 : 70;
-          const dx = Math.floor(x / 2), dy = Math.floor(y / 2);
-          if (dx < DW && dy < DH && z > D[dy * DW + dx]) D[dy * DW + dx] = z;
+          for (let sy = Math.floor(y * dpr); sy < Math.min(DH, Math.floor((y + 1) * dpr)); sy++) for (let sx = Math.floor(x * dpr); sx < Math.min(DW, Math.floor((x + 1) * dpr)); sx++) {
+            const q = sy * DW + sx;
+            if (z > D[q]) { D[q] = z; I[q] = S.part.index; NX[q] = 0; NY[q] = 0; NZ[q] = 1; }
+          }
         }
       }
     }
@@ -217,7 +253,7 @@ function drawCaps(caps) {
   const { img, depth } = caps, IW = img.width;
   for (let i = 0; i < depth.length; i++) {
     if (depth[i] === -Infinity) continue;
-    const x = i % IW, y = Math.floor(i / IW), dx = Math.min(DW - 1, Math.floor(x / 2)), dy = Math.min(DH - 1, Math.floor(y / 2));
+    const x = i % IW, y = Math.floor(i / IW), dx = Math.min(DW - 1, Math.floor(x * dpr)), dy = Math.min(DH - 1, Math.floor(y * dpr));
     if (depth[i] < D[dy * DW + dx] - 4) img.data[i * 4 + 3] = 0;
   }
   const off = new OffscreenCanvas(IW, img.height); off.getContext('2d').putImageData(img, 0, 0);

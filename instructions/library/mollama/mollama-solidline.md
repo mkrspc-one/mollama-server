@@ -55,6 +55,22 @@ Anchors: `center top bottom left right front back`, and joined ones such as `top
 A hole goes through: make the cutter taller than the part and start it below it, `P.cyl(4, h + 10).move(x, y, -5)`.
 A pin, axle or bolt through a part: place the pin first, then cut its hole with the pin itself, `wheel = P.cut(wheel, axle)`, so they touch and do not cross. Do it for every part the pin passes through.
 
+Make a part solid when the real one is solid, and a shell where the real one is hollow (a lamp shade, a cup, a pipe): `P.tube(outer, inner, h)`, or cut a slightly smaller, taller copy out of it, `P.cut(P.cone(55, 18, h), P.cone(52, 15, h + 2).move(0, 0, -1))`.
+
+## Parts that move
+
+A mechanism works only if its moving parts have room. Parts that turn or slide never pass into each other: they keep `P.CLEAR` (0.25 mm) between them.
+
+| Mechanism | How to build it |
+|---|---|
+| A wheel on an axle | `P.fork(gap, arm, h, {depth, hole})` holds it between two arms; the wheel is narrower than gap, its own hole cut with `P.pinHole(r, width)`, and the axle (`P.pin` or `P.bolt`) runs through the fork's hole and the wheel's |
+| Two gears | the same module for both; the second at `P.gearGap(teeth1, teeth2, module)` along x from the first, given `{ meshes: true }` so its teeth fall into the first one's gaps |
+| A gear and a rack | `P.rack(teeth, module, thick, h)` with the gear's module, the gear standing on the rack's teeth |
+| Something that turns in a housing | `P.bearing(outer, inner, w)` gives the outer and inner ring with the running gap between them |
+| A lid, a hinge, a slider | `P.pin` through `P.pinHole`, `P.dovetail` for a slide, `P.snapHook` for a catch |
+
+Name the parts as the mechanism has them (fork, axle, wheel, gear), so the checks can tell what should touch what.
+
 Not here: fillets and chamfers on edges (use `r` on a box, `P.hull`, or `P.spin` with a rounded profile), text.
 
 ## How parts join
