@@ -5266,15 +5266,35 @@ export const planJoinFaults = (plan, parts, pairs) => {
     return faults;
 };
 const SOLID_PALETTE = 'background-color:background, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error';
+// Two slips a change leaves behind (Qwen3 Coder 480B, 2026-12-11), mended before the script runs: a one-line declaration
+// written again keeps only its last version, and a second list of parts after the returned one is taken out.
+export const solidSlips = (source) => {
+    let lines = String(source).split('\n');
+    const said = [];
+    const at = new Map();
+    lines.forEach((line, n) => { const m = /^(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=.*;\s*(?:\/\/.*)?$/.exec(line); if (m) at.set(m[1], [...(at.get(m[1]) || []), n]); });
+    const drop = new Set();
+    for (const [name, places] of at) if (places.length > 1) { places.slice(0, -1).forEach((n) => drop.add(n)); said.push(name); }
+    if (drop.size) lines = lines.filter((_, n) => !drop.has(n));
+    const start = lines.findIndex((line) => /^\s*return\s*\[/.test(line));
+    const end = start >= 0 ? lines.findIndex((line, n) => n > start && /^\s*\];?\s*$/.test(line)) : -1;
+    let tail = false;
+    if (end >= 0 && end < lines.length - 1 && lines.slice(end + 1).some((line) => line.trim()) && lines.slice(end + 1).every((line) => !line.trim() || /^\s*(?:P\.part\(.*\),?|\];?)\s*$/.test(line))) {
+        lines = lines.slice(0, end + 1);
+        tail = true;
+    }
+    return { code: lines.join('\n'), said, tail };
+};
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
-    const code = String(given ?? '').replace(/\r\n/g, '\n').replace(/^```\w*\n|\n```\s*$/g, '').trim();
+    let code = String(given ?? '').replace(/\r\n/g, '\n').replace(/^```\w*\n|\n```\s*$/g, '').trim();
     const folder = inHome(String(input?.save_to ?? '').trim() || 'Solidline');
     const nothing = (why) => ({ content: `Nothing was built. ${why}`, failed: 'failed' });
     if (!code || code.startsWith(PROGRAM_AWAY)) return nothing('Give the whole script in code, as text, ending with return [P.part(...), ...]; or mend the last one with solid_change.');
     if (code.length > MAX_PROGRAM_CHARS) return nothing('The script is too long.');
     if (/^\s*(?:from|import)\s+(?:build123d|cadquery)\b/m.test(code)) return nothing('A Solidline script is JavaScript with the P functions, not build123d. Write it with P.box, P.cyl, P.cut, P.place and P.part, as the skill page shows.');
+    code = solidSlips(code).code;
     keepFigure(userId, chat, { code, name, folder, parts: String(input?.parts ?? '').trim() || null, size: String(input?.size ?? '').trim() || null }, 'solid');
     let answer;
     try {
@@ -12052,7 +12072,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         outcome.content = mendStep(mine.fn, outcome, mend, { ...mendFacts, after: keptFigure(userId, chat, figure) });
                         if (figure === 'cad' && outcome.failed) outcome.content = `${outcome.content}${cadCallHelp(outcome.content)}`;
                         // A third clean build in one reply closes it: one more is a real change, twenty-five is a loop.
-                        if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
+                        // Reading the script (show) or sending a part of it (unfinished) builds nothing, so it is not counted.
+                        const looked = String(given?.show ?? '').trim() || given?.unfinished === true;
+                        if (looked) { /* nothing built */ } else if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
                             cleanBuilds.set(figure, (cleanBuilds.get(figure) || 0) + 1);
                             if (cleanBuilds.get(figure) >= 3) closeFigure(figure, 'built');
                         } else if (!outcome.failed) {
