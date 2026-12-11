@@ -272,16 +272,18 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
 };
 
 // What the viewer draws besides the parts: the joints and studies to play, each part's role (one accent: the subject),
-// the order it goes together in and the way each part leaves, the housings Open fades, and the frame's title and facts.
+// the order it goes together in and the way each part leaves, and the frame's title and facts.
 const FASTENER = /screw|bolt|nut|washer|pin|rivet|dowel|clamp/i, HOUSING = /housing|shell|cover|casing|case|hood|lid|enclosure/i;
 export const sceneOf = ({ name, facts, plan, play, order, leave }) => {
   const names = facts.parts.map((p) => p.name), roles = {};
   for (const role of ROLES) for (const n of [].concat(plan?.parts?.[role] || [])) if (names.includes(String(n)) && !roles[String(n)]) roles[String(n)] = role;
   if (Object.keys(roles).length) for (const n of names) if (!roles[n]) roles[n] = FASTENER.test(n) ? 'fasteners' : 'structure';
   const assembled = [].concat(plan?.assembly || []).flatMap((s) => (Array.isArray(s?.join) ? s.join.map(String) : [])).concat(order || []).filter((n, i, all) => names.includes(n) && all.indexOf(n) === i);
-  const shells = names.filter((n) => [].concat(plan?.parts?.housing || []).map(String).includes(n) || HOUSING.test(n));
-  const way = { ...(leave || {}) };
   const tidy = (n) => String(n).replace(/\s+/g, '_');
+  // A cover is a housing that does not move on a joint of its own: a hinged lid is opened with its slider, not hidden.
+  const moving = new Set((play?.joints || []).map((j) => j.child));
+  const shells = names.filter((n) => ([].concat(plan?.parts?.housing || []).map(String).includes(n) || HOUSING.test(n)) && !moving.has(tidy(n)));
+  const way = { ...(leave || {}) };
   for (const j of play?.joints || []) { const raw = names.find((n) => tidy(n) === j.child); if (j.kind === 'slide' && raw && !way[raw]) way[raw] = j.axis; }
   return { joints: [], couplings: [], studies: [], ...(play || {}), roles: Object.fromEntries(Object.entries(roles).map(([k, v]) => [tidy(k), v])), order: (assembled.length ? assembled : names).map(tidy), leave: Object.fromEntries(Object.entries(way).filter(([k]) => names.includes(k)).map(([k, v]) => [tidy(k), v])), shells: shells.map(tidy), info: { title: name, size: facts.size, mass: +facts.parts.reduce((t, p) => t + (p.mass || 0), 0).toFixed(1) } };
 };

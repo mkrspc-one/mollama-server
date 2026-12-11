@@ -36,7 +36,7 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | `load` | what carries what down to the base |
 | `moves` | each motion and its range: `[{"part": "lid", "range": [0, 110]}]`; each needs a joint |
 | `assembly` | the order it goes together and what holds each join: `[{"join": ["box", "lid"], "by": "pin", "fastener": "pin"}]` (screw, bolt, pin, fit, glue, snap...); every joint needs one |
-| `parts` | the parts by role: `base`, `structure`, `mechanism`, `controls`, `subject` (the one accent), `housing` (Open fades it), `fasteners` |
+| `parts` | the parts by role: `base`, `structure`, `mechanism`, `controls`, `subject` (the one accent), `housing`, `fasteners` |
 
 In Mollama: build a form with solid_parts (its `plan`), a script with solid_build, and change either with solid_change
 (a form by part name: `set` {"arm.turn": [0, -30, 0]}, `steps`, `remove`).

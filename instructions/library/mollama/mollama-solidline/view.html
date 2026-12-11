@@ -35,14 +35,14 @@ button .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-r
 <div id="frame"><strong id="title">Solidline</strong><span class="facts" id="facts"></span><span class="live" id="live"></span></div>
 <div class="bar"><span class="label">View</span>
   <button data-view="iso">3/4</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button>
-  <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button><button id="sectionOn" aria-pressed="false">Section</button><button id="open" aria-pressed="false" hidden>Open</button>
+  <button id="fit">Fit</button><button id="apart" aria-pressed="false">Take apart</button><button id="sectionOn" aria-pressed="false">Section</button>
 </div>
 <div class="bar" id="section"><span class="label">Cut across</span><button data-axis="0">X</button><button data-axis="1">Y</button><button data-axis="2">Z</button><button id="flip" title="Remove the other side">Flip</button><input id="at" type="range" min="0" max="1000" value="500" aria-label="Where the section plane cuts"></div>
 <div class="bar" id="build"><span class="label">Assembly</span><input id="steps" type="range" min="0" max="1" step="0.01" value="1" aria-label="How far it is put together"><output id="stepsOut"></output></div>
 <div class="bar" id="motion"><span class="label">Motion</span><button id="play" aria-pressed="false">Play</button><span id="studies"></span><span id="joints"></span></div>
 <div id="h"><canvas id="c" role="img" aria-label="The object, part by part"></canvas></div>
 <div class="bar" id="parts"><span class="label">Parts</span></div>
-<div id="hint">Drag to move it · Take apart, Assembly and Open show how it goes together · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
+<div id="hint">Drag to move it · Take apart and Assembly show how it goes together, the sliders and Play move its joints · right-drag or Shift-drag to turn · scroll to zoom · solid lines are in view, dashed lines are hidden behind or inside</div>
 <script>
 // A Solidline object drawn as a technical line drawing. For every view a picture of the object is made at the screen's
 // own resolution: at each point, which part is nearest, how far it is and which way its surface faces. The lines in view
@@ -136,9 +136,9 @@ const apartOf = (p) => {
   const n = ranked.length, back = n - 1 - p.rank;
   return Math.max(0, Math.min(1, spread * (1 + STAGGER * (n - 1)) - STAGGER * back));
 };
-// Open: the housings fade to dashed outlines, so what is inside shows.
-const shells = new Set((play?.shells || []).filter((n) => parts.some((p) => p.name === n)));
-let opened = false;
+// An object opens only through its own joints (the sliders and Play); the section cut shows inside one that does not.
+const shells = new Set();
+const opened = false;
 // The camera: turned by az (about the vertical) and el (looking down), scaled and moved on screen. Z is up.
 const view = { az: 30, el: 28, zoom: 1, panX: 0, panY: 0 }, goal = { ...view };
 let spread = 0, spreadGoal = 0, picked = null, W = 1, H = 1, dpr = 1, scaleBase = 1;
@@ -241,7 +241,7 @@ function draw() {
     const facing = p.T.map(([a, b, c]) => ((V[b][0] - V[a][0]) * (V[c][1] - V[a][1]) - (V[c][0] - V[a][0]) * (V[b][1] - V[a][1])) < 0);
     for (const e of p.E) {
       if (!e.sharp && facing[e.f[0]] === facing[e.f[1]]) continue;
-      if (opened && shells.has(p.name)) { const A = V[e.a], B = V[e.b]; if (e.sharp && facing[e.f[0]] === facing[e.f[1]] && Math.hypot(B[0] - A[0], B[1] - A[1]) < 3.5) continue; dashed.push({ run: [[A[0], A[1]], [B[0], B[1]]], p }); continue; }
+      if (opened && shells.has(p.name)) continue;
       const A = V[e.a], B = V[e.b], len = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(1, Math.ceil(len / 2));
       // Edges shorter than a few pixels (the facets of a screw thread, a fine curve) would draw as a solid smudge; only
       // the outline keeps them.
@@ -358,8 +358,7 @@ if (ranked) {
   document.getElementById('build').classList.add('on'); stepsIn.max = String(ranked.length); stepsIn.value = stepsIn.max;
   stepsIn.oninput = () => { built = Number(stepsIn.value); const k = Math.min(ranked.length, Math.ceil(built)); stepsOut.textContent = k ? `${k} of ${ranked.length}: ${ranked[k - 1].name}` : 'nothing yet'; spread = 0; spreadGoal = 0; apart.setAttribute('aria-pressed', 'false'); apart.textContent = 'Take apart'; scaleBase = Math.min(W, H) * 0.78 / (span * 1.7); draw(); };
 }
-const openButton = document.getElementById('open');
-if (shells.size) { openButton.hidden = false; openButton.onclick = () => { opened = !opened; openButton.setAttribute('aria-pressed', String(opened)); draw(); }; }
+
 // The frame: the object's name, its size, parts and mass, and a hint; while it moves, the joint values.
 const info = play?.info || {};
 document.getElementById('title').textContent = info.title || 'Solidline';
