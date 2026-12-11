@@ -1395,9 +1395,10 @@ function PartKit(S, opt) {
       const n3 = (v, what) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && isFinite(x)) ? Array.from(v, Number) : here(`${what} must be [x, y, z], got ${JSON.stringify(v)}`));
       try {
         if (st.make !== undefined) {
-          const name = String(st.make).trim();
+          let name = String(st.make).trim();
           if (!name) here('give the part a name');
-          if (parts.has(name)) here(`there is already a part "${name}": give every part its own name`);
+          // A second part of the same name (two bolts both called bolt) is numbered, and said.
+          if (parts.has(name)) { let n = 2; while (parts.has(`${name} ${n}`)) n += 1; assumed.push(`${at(k)}: a second part called "${name}" is named "${name} ${n}"`); name = `${name} ${n}`; st.make = name; }
           if (NOT_HERE[st.shape]) here(`Solidline has no ${NOT_HERE[st.shape]}: use shape_build for that, or build it from simpler shapes`);
           let s, meta = {};
           const usual = [];
@@ -1584,6 +1585,19 @@ function PartKit(S, opt) {
     const jointOf = new Map();
     const pinBetween = (a, b) => throughs.map((t) => t.pin).find((p) => throughs.some((t) => t.pin === p && t.part === a) && throughs.some((t) => t.pin === p && t.part === b)) || [a, b].find((p) => throughs.some((t) => t.pin === p && t.part === (p === a ? b : a)));
     const couplingKind = (st) => ['gear', 'belt', 'screw', 'rack'].includes(jointWord(st.joint) || String(st.joint).toLowerCase());
+    // Two gears placed at the distance they mesh at, with no gear joint between them: they are joined, and said.
+    if (!jointSteps.some(({ st }) => couplingKind(st))) {
+      const gears = [...info.entries()].filter(([n, i]) => Number(i.teeth) > 0 && Number(i.module) > 0 && !i.inside && parts.has(n)).map(([n, i]) => ({ n, i, c: onShape(parts.get(n).shape, [0, 0, 0]), ax: unit3(sub3(onShape(parts.get(n).shape, [0, 0, 1]), onShape(parts.get(n).shape, [0, 0, 0]))) }));
+      for (let a = 0; a < gears.length; a++) for (let b = a + 1; b < gears.length; b++) {
+        const A = gears[a], B = gears[b];
+        if (Number(A.i.module) !== Number(B.i.module) || Math.abs(dot3(A.ax, B.ax)) < 0.99) continue;
+        const d = sub3(B.c, A.c), along = dot3(d, A.ax), apart = Math.hypot(...sub3(d, A.ax.map((v) => v * along))), want = Number(A.i.module) * (Number(A.i.teeth) + Number(B.i.teeth)) / 2;
+        if (Math.abs(along) < Math.max(Number(A.i.step?.thick) || 0, 5) && Math.abs(apart - want) < Number(A.i.module) * 0.6) {
+          const k = spec.steps.length; assumed.push(`${A.n} and ${B.n} sit where they mesh, so they are joined as gears`);
+          jointSteps.push({ st: { joint: 'gear', between: [A.n, B.n] }, k, here: (m) => fail(`gears ${A.n} and ${B.n}: ${m}`) });
+        }
+      }
+    }
     jointSteps.sort((a, b) => Number(couplingKind(a.st)) - Number(couplingKind(b.st)) || a.k - b.k);
     for (const { st, k, here } of jointSteps) {
       try {

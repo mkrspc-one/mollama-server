@@ -5373,7 +5373,7 @@ const buildSolid = async (given, input, context) => {
     lacking.forEach((w) => lackSaid.add(w));
     kept?.set('solidAsked', lackSaid);
     const gearCount = form ? (form.steps || []).filter((st) => /^gear$|spur/i.test(String(st?.shape || ''))).length : (code.match(/\bP\.gear\s*\(/g) || []).length;
-    const geared = form ? (form.steps || []).some((st) => /gear/i.test(String(st?.joint || ''))) : /\bP\.gears\s*\(/.test(code);
+    const geared = (form ? (form.steps || []).some((st) => /gear/i.test(String(st?.joint || ''))) : /\bP\.gears\s*\(/.test(code)) || (report.motionLines || []).some((line) => /\(gears,/.test(line));
     const unmeshed = gearCount >= 2 && !geared ? [`There are ${gearCount} gears but no gear joint, so they do not drive each other: give each gear a hinge (or make it on a shaft that has one) and join them with ${form ? '{"joint": "gear", "between": ["first gear", "second gear"]}' : 'P.gears(first hinge, second hinge, teeth1, teeth2)'}; their centres must be module × (teeth1 + teeth2) / 2 + ${0.25} mm apart.`] : [];
     const asked = lackNew.length ? [`The request names ${lackNew.map((w) => `a ${w}`).join(', ')}, but no part is called ${lackNew.length > 1 ? 'any of these' : 'that'}: build ${lackNew.length > 1 ? 'each' : 'it'} as its own part, where it really sits and held as it really is (a part inside another needs that part hollow).`] : [];
     const faults = [...asked, ...unmeshed, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
