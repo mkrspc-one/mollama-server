@@ -5174,7 +5174,31 @@ const solidFiles = () => [
     { path: 'solidline/manifold.wasm', buffer: fs.readFileSync(path.join(SOLIDLINE_FILES, 'manifold.wasm')) },
     { path: 'solidline/model.js', buffer: fs.readFileSync(path.join(LIBRARY, 'mollama', 'mollama-solidline', 'kit', 'model.js')) }
 ];
-const SOLID_PALETTE = 'background-color:background, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error';
+// The plan's joins against what the solids really touch: each plan line names a part and the parts it joins; a part
+// joined to none of them, directly or through one piece between (a pin, a bolt), is placed wrong even if it touches
+// something else (an arm laid on the base instead of standing on the lower arm). Names are matched loosely.
+export const planJoinFaults = (plan, parts, pairs) => {
+    const squash = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const names = parts.map((p) => p.name);
+    const keyOf = new Map(names.map((name) => [name, squash(name)]));
+    const touching = new Map(names.map((name) => [name, new Set()]));
+    for (const pair of pairs) if (pair.is !== 'NEAR_GAP') { touching.get(pair.a)?.add(pair.b); touching.get(pair.b)?.add(pair.a); }
+    const faults = [];
+    for (const line of String(plan || '').split(/\r?\n/)) {
+        const [head, ...rest] = line.split(/[:–]| - /);
+        const own = names.filter((name) => keyOf.get(name).length >= 3 && squash(head) === keyOf.get(name));
+        if (own.length !== 1) continue;
+        const self = own[0], text = squash(rest.join(' '));
+        const named = names.filter((name) => name !== self && keyOf.get(name).length >= 4 && text.includes(keyOf.get(name)));
+        if (!named.length) continue;
+        const near = touching.get(self) || new Set();
+        const between = (mid) => /pin|bolt|screw|axle|hinge|shaft|nut|washer|rivet|dowel|fork|clevis|bracket|joint|bearing|spacer|collar|clip/i.test(mid);
+        const reached = named.some((other) => near.has(other) || [...near].some((mid) => between(mid) && touching.get(mid)?.has(other)));
+        if (!reached) faults.push(`${self} should join ${named.join(' and ')} by the plan, but it touches ${near.size ? [...near].join(', ') : 'nothing'}. Place it with P.place against ${named[0]}.`);
+    }
+    return faults;
+};
+const SOLID_PALETTE = 'background-color:background, text-color:text, text-muted:text 60%, border-color:border, border-light:border 50%, primary-color:primary, primary-accent-color:primary 70%, success-color:success, warning-color:warning, error-color:error, part-1:primary, part-2:secondary, part-3:tertiary, part-4:success, part-5:warning, part-6:error';
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5205,6 +5229,7 @@ const buildSolid = async (given, input, context) => {
     const crossing = facts.pairs.filter((p) => p.is === 'CROSSING');
     const faults = [
         ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
+        ...planJoinFaults(input?.parts, facts.parts, facts.pairs),
         ...facts.floating.map((name_) => { const near = facts.near?.[name_]; return near && near.gap > 0 ? `${name_} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name_} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
     ];
     const notes = [...facts.parts.filter((p) => p.pieces > 1).map((p) => `${p.name} is ${p.pieces} separate pieces. Right for a set (three legs), wrong if they were meant to be joined.`), ...crossing.map((p) => `${p.a} and ${p.b} pass into each other (${n(p.overlap)} mm³). If one goes through the other, cut its hole first: the larger = P.cut(the larger, the one through it), before P.part, and they then only touch; otherwise move one so they only touch.`)];
@@ -5213,7 +5238,7 @@ const buildSolid = async (given, input, context) => {
     const text = preview ? preview.buffer.toString('utf8') : '';
     // Shown as Solidline line art (the kit's own page, filled with the parts), turned with the pointer and saved as a
     // page; the 3D files are offered beside it.
-    const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="440px" palette="${SOLID_PALETTE}">`,
+    const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="500px" palette="${SOLID_PALETTE}">`,
         '<Part name="KERNEL" file="mollama-solidline/kit/kernel.js" />', '<Part name="SOLID" file="mollama-solidline/kit/solid.js" />', '<Part name="MESH" file="mollama-solidline/kit/mesh.js" />',
         `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, '</Frame>', '```'].join(String.fromCharCode(10)) : null;
     const facts_ = [`Overall ${facts.size.map(n).join(' × ')} mm (x × y × z), ${facts.parts.length} ${facts.parts.length === 1 ? 'part' : 'parts'}:`, ...measured, ...notes].join('\n');
@@ -11091,8 +11116,10 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 reply.content = reply.content.replace(shown.get(key), () => '');
                 write({ type: 'replace', text: reply.content });
             }
-            if (key) shown.set(key, block);
-            const text = `${reply.content && !/\n\n$/.test(reply.content) ? '\n\n' : ''}${block}\n\n`;
+            // Marked as made by a function, so the page shows it with the reply's files rather than among its words.
+            const marked = key ? block.replace(/^```component\n/, () => `\`\`\`component made="${String(key).replace(/["\n]/g, '')}"\n`) : block;
+            if (key) shown.set(key, marked);
+            const text = `${reply.content && !/\n\n$/.test(reply.content) ? '\n\n' : ''}${marked}\n\n`;
             reply.content += text;
             write({ type: 'token', text });
         };

@@ -380,7 +380,7 @@ function PartKit(S, opt) {
     ].join('');
     const label = (v, text) => `<text class="name" x="${f(b[v][0] + at[v][0])}" y="${f(b[v][1] + at[v][1] - font * 0.6)}">${text}</text>`;
     const title = String(o.title || '').replace(/[<&>"]/g, '');
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(W)} ${f(H + (title ? font * 2 : 0))}" width="${f(W * 2)}" style="color:var(--text-color,#222);background:var(--background-color,#fff)">` +
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(W)} ${f(H + (title ? font * 2 : 0))}" width="100%" style="color:var(--text-color,#222);background:var(--background-color,#fff)">` +
       `<style>.v path{fill:none;stroke:currentColor;stroke-width:${sw};stroke-linejoin:round}.dim path{fill:none;stroke:currentColor;stroke-width:${f(sw * 0.5)};opacity:.6}text{font:${font}px sans-serif;fill:currentColor}.name{opacity:.6}</style>` +
       `<g class="v">${path('top')}${path('front')}${path('side')}</g>${label('top', 'Top')}${label('front', 'Front')}${label('side', 'Right side')}${dims}` +
       (title ? `<text x="${f(pad)}" y="${f(H + font)}">${title}, sizes in mm</text>` : '') + `</svg>`;
