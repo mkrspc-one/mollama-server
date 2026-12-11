@@ -144,7 +144,9 @@ for (const p of parts) {
   p.N = p.T.map(([a, b, c]) => unit(cross(sub(p.P[b], p.P[a]), sub(p.P[c], p.P[a]))));
   const map = new Map();
   p.T.forEach((t, ti) => { for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], key = a < b ? a + ',' + b : b + ',' + a; (map.get(key) || map.set(key, { a: Math.min(a, b), b: Math.max(a, b), f: [] }).get(key)).f.push(ti); } });
-  p.E = [...map.values()].map((e) => ({ ...e, sharp: e.f.length !== 2 || dot(p.N[e.f[0]], p.N[e.f[1]]) < Math.cos(Math.PI / 7) }));
+  // A rim is where faces meet steeply (60 degrees or more, a cone's top on its side); it is always drawn, however short its
+  // pieces. Gentler creases (the facets of a thread) may be left out when too short to read.
+  p.E = [...map.values()].map((e) => { const turn = e.f.length === 2 ? dot(p.N[e.f[0]], p.N[e.f[1]]) : -1; return { ...e, sharp: turn < Math.cos(Math.PI / 7), rim: turn < 0.5 }; });
   const used = new Set(p.T.flat()); const body = p.P.filter((_, i) => used.has(i)); p.body = body.length ? body : p.P;
   p.min = [0, 1, 2].map((k) => Math.min(...p.body.map((v) => v[k]))); p.max = [0, 1, 2].map((k) => Math.max(...p.body.map((v) => v[k])));
   for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p.min[k]); hi[k] = Math.max(hi[k], p.max[k]); }
@@ -338,7 +340,7 @@ function draw() {
       const A = V[e.a], B = V[e.b], len = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(1, Math.ceil(len / 2));
       // Edges shorter than a few pixels (the facets of a screw thread, a fine curve) would draw as a solid smudge; only
       // the outline keeps them.
-      if (e.sharp && facing[e.f[0]] === facing[e.f[1]] && len < 3.5 && e.f.length === 2) continue;
+      if (e.sharp && !e.rim && facing[e.f[0]] === facing[e.f[1]] && len < 3.5) continue;
       let run = null, state = null;
       for (let k = 0; k <= n; k++) {
         const t = k / n, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, z = A[2] + (B[2] - A[2]) * t;
