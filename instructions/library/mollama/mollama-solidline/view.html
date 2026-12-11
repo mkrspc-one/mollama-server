@@ -2,10 +2,10 @@
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Solidline</title>
 <style>
-:root{--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
+:root{--background-color:#ffffff;--text-color:#1c1c21;--text-muted:#8a8a96;--border-color:#c8c8d0;--border-light:#e3e3e8;--primary-color:#4f46e5;--primary-accent-color:#8b85f0;--secondary-color:#0d9488;--tertiary-color:#d97706;--success-color:#1f9d55;--warning-color:#c27803;--error-color:#d33a3a}
 /* Each part's colour comes from the app theme (the frame hands its colours in), mixed toward the text colour so it
    reads on the theme's own background. */
-:root{--part-muted:color-mix(in srgb,var(--text-color) 50%,var(--background-color));--part-control:color-mix(in srgb,var(--primary-color) 55%,var(--text-color));--part-1:var(--text-color);--part-2:color-mix(in srgb,var(--primary-color) 70%,var(--text-color));--part-3:color-mix(in srgb,var(--success-color) 70%,var(--text-color));--part-4:color-mix(in srgb,var(--warning-color) 70%,var(--text-color));--part-5:color-mix(in srgb,var(--error-color) 70%,var(--text-color));--part-6:color-mix(in srgb,var(--primary-color) 40%,var(--text-color));--hidden:color-mix(in srgb,var(--text-color) 45%,var(--background-color))}
+:root{--part-muted:var(--text-muted);--part-control:var(--success-color);--part-1:var(--primary-color);--part-2:var(--secondary-color,var(--primary-accent-color));--part-3:var(--tertiary-color,var(--success-color));--part-4:var(--success-color);--part-5:var(--warning-color);--part-6:var(--primary-accent-color);--hidden:var(--text-muted);--inner:var(--text-color)}
 html,body{margin:0;background:var(--background-color);color:var(--text-color);font:12px/1.35 var(--app-font,system-ui),sans-serif}
 /* The controls take App Base's look: outline buttons in the primary colour, filled when pressed, the app's corner and
    type (the frame hands in --app-radius and --app-font; outside the app these defaults hold). They float over the
@@ -186,7 +186,8 @@ const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), span = Math.max(...[0, 1,
 // Taking apart moves every part on its own: along the object's longest direction, in their order along it, so even a
 // stack of parts all comes apart, and a little outward from the middle, so parts side by side part too.
 const axis = [0, 1, 2].reduce((best, k) => (hi[k] - lo[k] > hi[best] - lo[best] ? k : best), 0);
-const ROLE_COLOUR = { base: '--part-muted', structure: '--part-muted', housing: '--part-muted', fasteners: '--part-muted', mechanism: '--text-color', controls: '--part-control', subject: '--primary-color' };
+// Every outline in a theme colour by its role; lines where parts meet and on faces in the text colour, hidden ones muted.
+const ROLE_COLOUR = { base: '--part-2', structure: '--part-2', housing: '--part-3', fasteners: '--part-3', mechanism: '--part-1', controls: '--part-control', subject: '--part-1' };
 parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2); const role = play?.roles?.[p.name]; p.colour = role && ROLE_COLOUR[role] ? ROLE_COLOUR[role] : `--part-${(p.index % 6) + 1}`; });
 [...parts].sort((a, b) => a.centre[axis] - b.centre[axis] || a.index - b.index).forEach((p, rank, all) => {
   const d = sub(p.centre, mid); d[axis] = 0; const l = Math.hypot(...d);
@@ -352,10 +353,10 @@ function draw() {
     }
   }
   const stroke = (list, style) => {
-    for (const { run, p } of list) {
+    for (const { run, p, inner } of list) {
       if (run.length < 2) continue;
       const dim = picked && picked !== p, mine = picked === p;
-      ctx.strokeStyle = style === 'hidden' ? (mine ? css('--primary-color') : hiddenColour) : (dim ? hiddenColour : mine ? css('--primary-color') : css(p.colour));
+      ctx.strokeStyle = style === 'hidden' ? (mine ? css('--primary-color') : hiddenColour) : (dim ? hiddenColour : mine ? css('--primary-color') : css(inner ? '--inner' : p.colour));
       ctx.lineWidth = style === 'hidden' ? 1 : mine ? 2.4 : 1.6;
       ctx.setLineDash(style === 'hidden' ? [4, 3] : []);
       ctx.globalAlpha = style === 'hidden' && dim ? 0.5 : 1;
@@ -380,7 +381,7 @@ function draw() {
   for (const S of shots) {
     if (opened && shells.has(S.part.name)) continue;
     const mine = picked === S.part, dim = picked && !mine;
-    ctx.strokeStyle = dim ? hiddenColour : mine ? css('--primary-color') : css(S.part.colour); ctx.lineWidth = 0.9; ctx.setLineDash([]);
+    ctx.strokeStyle = dim ? hiddenColour : mine ? css('--primary-color') : css('--inner'); ctx.lineWidth = 0.9; ctx.setLineDash([]);
     for (const line of S.part.L) {
       ctx.beginPath(); let down = false;
       for (const i of line) { const v = S.V[i]; if (!v) continue; if (section.on && removed(S.C[i])) { down = false; continue; } const ok = seen(v[0], v[1], v[2], 6); if (ok) { if (down) ctx.lineTo(v[0], v[1]); else ctx.moveTo(v[0], v[1]); down = true; } else down = false; }
@@ -395,11 +396,11 @@ function draw() {
     for (let k = 0; k <= n; k++) {
       const t = k / n, x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, z = A[2] + (B[2] - A[2]) * t;
       const c = a[section.axis] + (b[section.axis] - a[section.axis]) * t;
-      if (section.on && removed(c)) { if (run && run.length > 1) (state ? solid : dashed).push({ run, p }); run = null; state = null; continue; }
+      if (section.on && removed(c)) { if (run && run.length > 1) (state ? solid : dashed).push({ run, p, inner: true }); run = null; state = null; continue; }
       const vis = seen(x, y, z, 6);
-      if (vis !== state) { if (run) (state ? solid : dashed).push({ run, p }); run = [[x, y]]; state = vis; } else run.push([x, y]);
+      if (vis !== state) { if (run) (state ? solid : dashed).push({ run, p, inner: true }); run = [[x, y]]; state = vis; } else run.push([x, y]);
     }
-    if (run && run.length > 1) (state ? solid : dashed).push({ run, p });
+    if (run && run.length > 1) (state ? solid : dashed).push({ run, p, inner: true });
   }
   if (showHidden) { const late = dashed.slice(dashedDrawn); stroke(late, 'hidden'); }
   stroke(solid, 'seen');
