@@ -5404,7 +5404,7 @@ Yours:
 ${likeness.grid}
 Compare where each part sits and its proportions, and change what differs from the real object; if the photograph shows another kind of it, say so and go on.`] : [];
     if (unlike.length) kept?.set('solidOutline', true);
-    const faults = [...asked, ...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
+    const faults = [...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
     const notes = [...report.notes, ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
     const preview = (answer.files || []).find((one) => one.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((one) => /^output\//.test(one.path)).map((one) => ({ path: one.path.replace(/^output\//, ''), buffer: one.buffer }));
@@ -5415,7 +5415,7 @@ Compare where each part sits and its proportions, and change what differs from t
     // and saved as a page; the files are offered beside it.
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="${moves ? 560 : 520}px" palette="${SOLID_PALETTE}">`,
         `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, ...(scene ? [`<Part name="JOINTS">${scene}</Part>`] : []), '</Frame>', '```'].join(String.fromCharCode(10)) : null;
-    const facts_ = [report.head, ...report.measured, ...report.motionLines, ...notes, ...report.looks].join('\n');
+    const facts_ = [report.head, ...report.measured, ...report.motionLines, ...notes, ...asked.map((one) => `Worth a look, not a fault: ${one}`), ...report.looks].join('\n');
     if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults, next, mended: faults.every((fault) => /^Give the plan with the build/.test(fault)) };
     // One object a reply: a later build takes the earlier one's place, whatever it is called, and the earlier build's
     // files are no longer offered or kept.
@@ -5459,27 +5459,27 @@ const SOLID_PLAN_FN = {
     }, required: ['name', 'size', 'does', 'works', 'parts'] },
     run: async (input, context) => {
         const plan = (() => { const o = jsonOf(input) && typeof jsonOf(input) === 'object' ? jsonOf(input) : input || {}; return { ...o, parts: Array.isArray(jsonOf(o.parts)) ? jsonOf(o.parts) : [], works: Array.isArray(jsonOf(o.works)) ? jsonOf(o.works) : [], moves: Array.isArray(jsonOf(o.moves)) ? jsonOf(o.moves) : [], loads: Array.isArray(jsonOf(o.loads)) ? jsonOf(o.loads) : [] }; })();
-        const faults = solidPlanProblems(plan, context);
+        const hints = [], faults = solidPlanProblems(plan, context, hints);
         const held = chatFigures.get(programKey(context.userId, context.chat)) || {};
         if (faults.length) return { content: ['The plan is not ready yet. ' + faults.length + ' to fix:', ...faults.map((f) => '- ' + f), 'Send the whole plan again with solid_plan.'].join('\n'), failed: 'failed' };
         keepFigure(context.userId, context.chat, plan, 'solidStaged');
         const names = plan.parts.map((x) => x.name);
-        return { content: [`Plan accepted: ${names.length} parts (${names.join(', ')}).`, `Next: build it with solid_parts, one make step for each planned part, named as planned, each on the part it sits on (on: {part, face}) or between the parts it joins.`, plan.moves.length ? 'Joints come from the moves in the plan when you give none; give a joint where the plan\'s guess would be wrong.' : '', plan.loads.length ? 'The loads are checked on the built parts.' : ''].filter(Boolean).join('\n') };
+        return { content: [`Plan accepted: ${names.length} parts (${names.join(', ')}).`, `Next: build it with solid_parts, one make step for each planned part, named as planned, each on the part it sits on (on: {part, face}) or between the parts it joins.`, plan.moves.length ? 'Joints come from the moves in the plan when you give none; give a joint where the plan\'s guess would be wrong.' : '', plan.loads.length ? 'The loads are checked on the built parts.' : '', ...hints.map((h) => `Worth a look, not a fault: ${h}`)].filter(Boolean).join('\n') };
     }
 };
 // What a plan lacks: parts the request names, parts the lookup says the real object has, a job with no part or no how,
 // a part with no size or nothing to sit on, a motion of a part that is not planned.
-export const solidPlanProblems = (plan, context = {}) => {
+export const solidPlanProblems = (plan, context = {}, hints = []) => {
     const out = [], parts = plan.parts || [], names = parts.map((x) => plainName(x?.name)).filter(Boolean);
     if (parts.length < 2) out.push('Plan every part, at least two: an object is the parts that make it, each with a name, shape, size and what it sits on.');
     if (!String(plan.does || '').trim()) out.push('Say what it is for and how it works in does.');
     if (!String(plan.size || '').match(/\d/)) out.push('Give the overall size, width × depth × height in mm.');
     const request = [...(context.chat?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
     const lacking = askedParts(request, parts.map((x) => x?.name));
-    if (lacking.length) out.push(`The request names ${lacking.map((w) => `a ${w}`).join(', ')}, but the plan has no part for ${lacking.length > 1 ? 'them' : 'it'}.`);
+    if (lacking.length) hints.push(`The request names ${lacking.map((w) => `a ${w}`).join(', ')}, but the plan has no part for ${lacking.length > 1 ? 'them' : 'it'}.`);
     const looked = chatFigures.get(programKey(context.userId, context.chat))?.solidLook;
     const real = (looked?.parts || []).map(plainName).filter((w) => w && !names.some((n) => n.includes(w) || w.includes(n)));
-    if (real.length) out.push(`What was looked up says a real one has ${real.slice(0, 6).join(', ')}, which the plan has no part for: add the ones this object needs, as parts of their own.`);
+    if (real.length) hints.push(`What was looked up says a real one has ${real.slice(0, 6).join(', ')}, which the plan has no part for: add the ones this object needs, as parts of their own.`);
     const works = plan.works || [];
     if (!works.length) out.push('Give works: each job the object does for the person, the parts that do it and how.');
     for (const w of works) {
