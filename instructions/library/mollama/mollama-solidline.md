@@ -23,8 +23,8 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | Step | What you do |
 |---|---|
 | Know it | Look the object up (look_up_object, or its article and a photo): its parts, real sizes, how it is held and moves |
-| Plan it | Send the plan with solid_plan: what it is for, its jobs, every part with its size and what it sits on, what moves, what it carries. Nothing is built until the plan is accepted |
-| Form it | Then solid_parts: one make step for each planned part, named as planned, placed on the part it sits on. Joints come from the plan's moves; a shaft's bore and a piston's cylinder are cut by their motion |
+| Plan it | Send the plan with solid_plan: what it is for, its jobs, every part with its shape and that shape's own fields (a box: width, depth, height; a cylinder: diameter, height; a tube: outer, inner, height; a gear: teeth, module, thick, bore), what it sits on, what moves, what it carries. Nothing is built until the plan is accepted |
+| Form it | Then solid_parts, a part or a few at a time, base first: each call adds its parts to the ones already made, places and checks them, and its TIMELINE line says which parts come next and their fields. Joints come from the plan's moves; a shaft's bore and a piston's cylinder are cut by their motion. A part may also be one of CadSmith's ready-made parts (a spring, a hinge leaf, a keyed shaft, a bearing housing, a wood screw...), its name as the shape and its own sizes as fields: it is made at those sizes each time |
 | Run it | Build, read the report, fix every fault, run again |
 | Detail it | Add the real details the report lists (chamfers, holes, washers, knurls) that the object has |
 | Check it | Compare the three views with the photo and the plan, and say what still differs before you say it is done |

@@ -216,6 +216,7 @@ function PartKit(S, opt) {
       case 'extrude': return a.pts.flatMap(([x, y]) => [[x, y, 0], [x, y, a.h]]);
       case 'spin': { const R = Math.max(...a.pts.map((p) => p[0])); return a.pts.flatMap(([, z]) => ringPts(R, z, 8)); }
       case 'rings': return a.rings.flat();
+      case 'mesh': return [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => [i ? a.max[0] : a.min[0], j ? a.max[1] : a.min[1], k ? a.max[2] : a.min[2]])));
       case 'torus': return [...ringPts(a.R + a.r, -a.r), ...ringPts(a.R + a.r, a.r)];
       case 'text': return a.segs.flatMap(([x1, y1, x2, y2]) => [[x1 - a.w, y1 - a.w, 0], [x2 + a.w, y2 + a.w, a.h]]);
       case 'mirror': return worldPts(s.kids[0]).map((p) => p.map((v, k) => (k === a.k ? -v : v)));
@@ -250,6 +251,14 @@ function PartKit(S, opt) {
   P.cyl = (r, h, o = {}) => shape('cyl', { r: pos(r, 'radius', 'cyl'), h: pos(h, 'height', 'cyl'), n: o.n });
   P.cone = (r1, r2, h, o = {}) => shape('cone', { r1: num(r1, 'bottom radius', 'cone'), r2: num(r2, 'top radius', 'cone'), h: pos(h, 'height', 'cone'), n: o.n });
   P.tube = (ro, ri, h, o = {}) => (ri >= ro ? fail(`tube: the inner radius ${ri} must be smaller than the outer ${ro}`) : shape('tube', { r: pos(ro, 'outer radius', 'tube'), ri: pos(ri, 'inner radius', 'tube'), h: pos(h, 'height', 'tube'), n: o.n }));
+  // A ready-made part as triangles (pos: x, y, z of each corner; tri: three corners each), stood on z = 0 and centred.
+  P.mesh = (pos, tri) => {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pos[i + k]); max[k] = Math.max(max[k], pos[i + k]); }
+    const shift = [-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]], moved = new Float32Array(pos.length);
+    for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) moved[i + k] = pos[i + k] + shift[k];
+    return shape('mesh', { pos: moved, tri: Uint32Array.from(tri), min: min.map((v, k) => v + shift[k]), max: max.map((v, k) => v + shift[k]) });
+  };
   P.ball = (r, o = {}) => shape('ball', { r: pos(r, 'radius', 'ball'), n: o.n });
   // Names models reach for from other CAD kits, taken as the kit's own.
   P.cylinder = (r, h, o) => P.cyl(r, h, o); P.sphere = (r, o) => P.ball(r, o); P.cube = (w, d = w, h = w, o) => P.box(w, d, h, o);
@@ -665,6 +674,18 @@ function PartKit(S, opt) {
         if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) { const back = []; for (let i = 0; i < tv.length; i += 3) back.push(tv[i], tv[i + 2], tv[i + 1]); m = make(back); }
         if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) fail('loft or sweep: the outlines twist into themselves; keep them simple and the path gentle');
         return place(m);
+      }
+      case 'mesh': {
+        if (!a.solid) {
+          // Corners shared between triangles are one vertex, as a closed solid needs.
+          const at = new Map(), vp = [], tv = new Uint32Array(a.tri.length);
+          for (let i = 0; i < a.tri.length; i++) { const v = a.tri[i], key = [0, 1, 2].map((k) => Math.round(a.pos[v * 3 + k] * 1e4)).join(','); let n = at.get(key); if (n === undefined) { n = vp.length / 3; at.set(key, n); vp.push(a.pos[v * 3], a.pos[v * 3 + 1], a.pos[v * 3 + 2]); } tv[i] = n; }
+          let m = null;
+          try { m = new Mf(new K.Mesh({ numProp: 3, vertProperties: new Float32Array(vp), triVerts: tv })); } catch { m = null; }
+          if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) fail('a ready-made part could not be made into a closed solid');
+          a.solid = m;
+        }
+        return place(a.solid.translate([0, 0, 0]));
       }
       case 'torus': { const n = seg(a.R + a.r); return place(keep(keep(K.CrossSection.circle(a.r, Math.max(16, Math.round(seg(a.r) / 2)))).translate([a.R, 0])).revolve(n)); }
       case 'marked': return toSolid(s.kids[0], R2, t2, plain);
@@ -1415,7 +1436,7 @@ function PartKit(S, opt) {
   };
   const NOT_HERE = { surface: 'a height-map surface', organic: 'organic blobs', script: 'a build123d script', blend: 'blending parts into one smooth skin', ribs: 'ribs', seam: 'a seam' };
   // A shape's name as a model may write it: case, dashes and spaces dropped, other names mapped, a slip of one letter forgiven.
-  const SHAPES = ['box', 'cylinder', 'sphere', 'cone', 'tube', 'torus', 'turned', 'extruded', 'along', 'stations', 'route', 'pin', 'rod', 'gear', 'ring gear', 'rack', 'pulley', 'fork', 'bearing', 'bolt', 'nut', 'thread', 'screw', 'hex nut', 'washer', 'lead screw', 'lead nut', 'extrusion', 'motor', 'servo', 'text', 'link'];
+  const SHAPES = ['box', 'mesh', 'cylinder', 'sphere', 'cone', 'tube', 'torus', 'turned', 'extruded', 'along', 'stations', 'route', 'pin', 'rod', 'gear', 'ring gear', 'rack', 'pulley', 'fork', 'bearing', 'bolt', 'nut', 'thread', 'screw', 'hex nut', 'washer', 'lead screw', 'lead nut', 'extrusion', 'motor', 'servo', 'text', 'link'];
   const SHAPE_WORDS = { key: 'box', wedge: 'box', bar: 'box', beam: 'box', strip: 'box', tab: 'box', bracket: 'box', base: 'box', frame: 'box', rod: 'cylinder', spindle: 'cylinder', roller: 'cylinder', drum: 'cylinder', wheel: 'cylinder', knob: 'cylinder', button: 'cylinder', puck: 'cylinder', collar: 'tube', spacer: 'tube', hub: 'tube', cup: 'tube', bead: 'sphere', cyl: 'cylinder', disc: 'cylinder', disk: 'cylinder', shaft: 'cylinder', column: 'cylinder', post: 'cylinder', dowel: 'pin', axle: 'pin', plate: 'box', slab: 'box', block: 'box', cube: 'box', board: 'box', panel: 'box', cuboid: 'box', rectangle: 'box', ring: 'tube', bushing: 'tube', bush: 'tube', sleeve: 'tube', pipe: 'tube', ball: 'sphere', globe: 'sphere', spurgear: 'gear', cog: 'gear', cogwheel: 'gear', gearwheel: 'gear', frustum: 'cone', hexnut: 'nut', hexbolt: 'bolt', capscrew: 'screw', socketscrew: 'screw', sockethead: 'screw', ringgear: 'ring gear', internalgear: 'ring gear', leadscrew: 'lead screw', leadnut: 'lead nut', revolve: 'turned', revolved: 'turned', lathe: 'turned', extrude: 'extruded', extrusionprofile: 'extruded', sweep: 'along', swept: 'along', loft: 'stations', cable: 'route', hose: 'route', wire: 'route', clevis: 'fork', stepper: 'motor', nema: 'motor', label: 'text', bar: 'link' };
   const squash = (t) => String(t || '').toLowerCase().replace(/[-_\s]+/g, '');
   const oneOff = (a, b) => {
@@ -1535,6 +1556,7 @@ function PartKit(S, opt) {
           if (usual.length) assumed.push(`${at(k)} (make ${name}): took ${usual.join(', ')}`);
           switch (st.shape) {
             case 'box': { const [x, y, z] = n3(st.size, 'size'); s = P.box(x, y, z, { r: st.round || 0 }); break; }
+            case 'mesh': { if (!st.mesh || !st.mesh.pos) here(`the ready-made part ${st.part || ''} was not made: ${st.meshProblem || 'its script did not run'}`); s = P.mesh(st.mesh.pos, st.mesh.tri); break; }
             case 'cylinder': case 'pin': case 'rod': s = P.cyl(field('radius'), field(st.height !== undefined || st.length === undefined ? (st.shape === 'cylinder' ? 'height' : st.height !== undefined ? 'height' : 'length') : 'length')); meta.axis = true; break;
             case 'sphere': s = P.ball(field('radius')).move(0, 0, -st.radius); break;
             case 'cone': s = P.cone(field('bottom', (v) => typeof v === 'number' && v >= 0), field('top', (v) => typeof v === 'number' && v >= 0), field('height')); break;

@@ -5358,6 +5358,87 @@ export const outlineLikeness = (a, b) => {
     return (both / either) * Math.min(A.ratio / B.ratio, B.ratio / A.ratio);
 };
 
+// CadSmith's parts library as ready-made Solidline parts: each script's sizes are the named numbers at its top, down to its
+// "# Sizes that work" line; a form step names the part as its shape and sets any of them. The script is built with
+// build123d in the sandbox before the Solidline job and comes back as a mesh part, placed, joined and checked like any other.
+const CAD_PARTS_DIR = path.join(LIBRARY, 'cadsmith', 'cadsmith-make-model', 'examples');
+export const CAD_PARTS = (() => {
+    const out = {};
+    const walk = (dir, rel) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (entry.isDirectory()) { if (entry.name !== 'techniques') walk(path.join(dir, entry.name), `${rel}${entry.name}/`); continue; }
+            if (!entry.name.endsWith('.py')) continue;
+            const id = entry.name.slice(0, -3);
+            if (['box', 'cylinder', 'tube', 'cone', 'sphere', 'pin', 'rod', 'torus', 'gear', 'ring-gear', 'rack', 'pulley', 'fork', 'bolt', 'nut', 'screw', 'link', 'mesh'].includes(id)) continue;
+            const sizes = [];
+            let works = '';
+            for (const line of fs.readFileSync(path.join(dir, entry.name), 'utf8').split(/\r?\n/)) {
+                const said = /^# Sizes that work:\s*(.*)$/.exec(line);
+                if (said) { works = said[1].trim(); break; }
+                const size = /^([a-z_][a-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?)\s*(?:#\s*(.*))?$/.exec(line);
+                if (size) sizes.push({ name: size[1], value: Number(size[2]), says: (size[3] || '').trim() });
+            }
+            if (sizes.length) out[id] = { file: `${rel}${entry.name}`, sizes, works };
+        }
+    };
+    try { walk(CAD_PARTS_DIR, ''); } catch { /* no CadSmith library here */ }
+    return out;
+})();
+export const cadPartForm = (id) => {
+    const part = CAD_PARTS[id];
+    return part ? `${part.sizes.map((size) => `${size.name} (${size.value}${size.says ? `, ${size.says}` : ''})`).join(', ')}${part.works ? `; sizes that work: ${part.works}` : ''}` : null;
+};
+// The part's script with the sizes a step gave (numbers only, and only its own names), writing one STL.
+export const cadPartScript = (id, step, out) => {
+    const part = CAD_PARTS[id];
+    let text = fs.readFileSync(path.join(CAD_PARTS_DIR, part.file), 'utf8');
+    const used = [];
+    for (const size of part.sizes) {
+        const given = Number(step?.[size.name]);
+        if (step?.[size.name] === undefined || !Number.isFinite(given)) continue;
+        text = text.replace(new RegExp(`^${size.name}\\s*=\\s*-?\\d+(?:\\.\\d+)?`, 'm'), `${size.name} = ${given}`);
+        used.push(`${size.name} ${given}`);
+    }
+    text = text.split('\n').filter((line) => !/^\s*export_(?:step|stl)\s*\(/.test(line)).join('\n');
+    return { script: `${text}\nexport_stl(result, ${JSON.stringify(out)})\n`, used };
+};
+const CAD_PARTS_RUN = String.raw`
+import json, os, runpy, traceback
+os.makedirs('output', exist_ok=True)
+done = {}
+for job in json.load(open('cadparts.json')):
+    try:
+        runpy.run_path(job['script'], run_name='__main__')
+        done[job['out']] = 'ok' if os.path.exists(job['out']) else 'it wrote no STL'
+    except Exception as error:
+        done[job['out']] = (str(error) or type(error).__name__)[:300]
+print('CADPARTS ' + json.dumps(done))
+`;
+// Builds the ready-made parts a form names and gives back the form the Solidline job reads (those steps as mesh parts) and
+// the STL files beside it.
+const readyMadeParts = async (form, context) => {
+    const jobs = [], files = [], notes = [];
+    const steps = (form.steps || []).map((st, at) => {
+        const id = String(st?.shape ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+        if (st?.make === undefined || !CAD_PARTS[id]) return st;
+        const out = `output/cadpart-${at}.stl`, made = cadPartScript(id, st, out);
+        jobs.push({ script: `cadpart-${at}.py`, out });
+        files.push({ path: `cadpart-${at}.py`, buffer: Buffer.from(made.script) });
+        notes.push(`${st.make} is CadSmith's ${id}${made.used.length ? ` (${made.used.join(', ')})` : ' at its usual sizes'}`);
+        return { ...st, shape: 'mesh', part: id, meshFile: `cadparts/cadpart-${at}.stl` };
+    });
+    if (!jobs.length) return { form, files: [], notes };
+    let answer;
+    try {
+        answer = await runInSandbox({ language: 'python', code: CAD_PARTS_RUN, files: [...files, { path: 'cadparts.json', buffer: Buffer.from(JSON.stringify(jobs)) }], seconds: 240, keep: context.chat ? `${context.userId}:${context.chat.id}` : null });
+    } catch (error) {
+        return { form: { ...form, steps }, files: [], notes, problem: error.message };
+    }
+    const said = (() => { try { return JSON.parse(String(answer.stdout || '').split('\n').find((line) => line.startsWith('CADPARTS '))?.slice(9) || '{}'); } catch { return {}; } })();
+    const stl = (answer.files || []).filter((one) => /^output\/cadpart-\d+\.stl$/.test(one.path)).map((one) => ({ path: one.path.replace(/^output\//, 'cadparts/'), buffer: one.buffer }));
+    const failed = Object.entries(said).filter(([, how]) => how !== 'ok');
+    return { form: { ...form, steps: steps.map((st) => (st?.meshFile && failed.some(([out]) => out.endsWith(st.meshFile.split('/').pop())) ? { ...st, meshProblem: failed.find(([out]) => out.endsWith(st.meshFile.split('/').pop()))[1] } : st)) }, files: stl, notes };
+};
 const buildSolid = async (given, input, context) => {
     const { show, kept, chat, userId } = context;
     const name = cadName(input?.name, 'object');
@@ -5374,14 +5455,17 @@ const buildSolid = async (given, input, context) => {
         code = slipped.code;
         stripped = slipped.stripped || 0;
     }
-    keepFigure(userId, chat, form ? { code: JSON.stringify(form, null, 1), spec: form, name, folder, parts: null, size: String(input?.size ?? '').trim() || null, plan } : { code, name, folder, parts: String(input?.parts ?? '').trim() || null, size: String(input?.size ?? '').trim() || null, plan }, 'solid');
+    keepFigure(userId, chat, form ? { code: JSON.stringify(form, null, 1), spec: form, fromPlan: input?.fromPlan ?? null, name, folder, parts: null, size: String(input?.size ?? '').trim() || null, plan } : { code, name, folder, parts: String(input?.parts ?? '').trim() || null, size: String(input?.size ?? '').trim() || null, plan }, 'solid');
     const unreadable = form ? null : solidWritingFault(code);
     if (unreadable) return { content: `Nothing was built. ${unreadable}\nThe script is kept. Mend it with solid_change, giving the line numbers to replace.`, failed: 'failed', faults: [unreadable.split('\n')[0]] };
     const file = form ? `${name}.json` : `${name}.js`;
     const args = ['build', file, '--name', name, '--out', 'output', '--preview', 'solid-preview.obj', '--look', 'solid-look.png', ...(plan ? ['--plan', 'plan.json'] : []), ...(String(input?.size ?? '').trim() ? ['--size', String(input.size)] : []), ...(!form && String(input?.parts ?? '').trim() ? ['--parts', String(input.parts)] : []), ...(stripped ? ['--stripped', String(stripped)] : [])];
+    // CadSmith library parts the form names are built first, at the sizes given, and go to the job as mesh parts.
+    const ready = form ? await readyMadeParts(form, context) : { form: null, files: [], notes: [] };
+    const jobCode = form ? JSON.stringify(ready.form) : code;
     let answer;
     try {
-        answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__ARGS__', () => JSON.stringify(args)), files: [...solidFiles(), { path: file, buffer: Buffer.from(`${code}\n`) }, ...(plan ? [{ path: 'plan.json', buffer: Buffer.from(JSON.stringify(plan)) }] : [])], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
+        answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__ARGS__', () => JSON.stringify(args)), files: [...solidFiles(), ...ready.files, { path: file, buffer: Buffer.from(`${jobCode}\n`) }, ...(plan ? [{ path: 'plan.json', buffer: Buffer.from(JSON.stringify(plan)) }] : [])], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
     } catch (error) {
         return nothing(error.message);
     }
@@ -5431,7 +5515,7 @@ Compare where each part sits and its proportions, and change what differs from t
     const WHOLE = /is not a closed solid|sits inside .* which is solid|pass into each other where they stand|touches no other part|do not touch|does not reach|floats/i;
     const raised = [...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
     const faults = raised.filter((fault) => WHOLE.test(fault));
-    const notes = [...report.notes, ...(input?.notes || []), ...raised.filter((fault) => !WHOLE.test(fault)).map((fault) => `To improve: ${fault}`), ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
+    const notes = [...report.notes, ...ready.notes.map((one) => `Made from the CadSmith library: ${one}.`), ...(ready.problem ? [`The library parts could not be built: ${ready.problem}`] : []), ...(input?.notes || []), ...(input?.partial ? [] : raised.filter((fault) => !WHOLE.test(fault)).map((fault) => `To improve: ${fault}`)), ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
     const preview = (answer.files || []).find((one) => one.path === 'solid-preview.obj');
     // For a model that can see: its build's drawing beside the photograph looked up, to judge whether it reads as the thing.
     const lookPicture = context?.sees ? (answer.files || []).find((one) => one.path === 'solid-look.png') : null, photo = chatFigures.get(programKey(userId, chat))?.solidLook?.photo;
@@ -5472,6 +5556,48 @@ const SOLID_PLAN = { type: 'object', description: 'The engineering plan, with th
 // what it carries), checked against the request and what the lookup found before anything is built; then the parts
 // form, which must make every planned part. A small model never has to write a whole script at once.
 const plainName = (n) => String(n ?? '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+// Each shape's own form: the fields a part of that shape is made from, in mm (the kit reads each of these names).
+export const PART_FORMS = {
+    box: 'width, depth, height', cylinder: 'diameter, height', tube: 'outer (radius), inner (radius), height', cone: 'bottom (radius), top (radius), height',
+    sphere: 'diameter', pin: 'diameter, length', rod: 'diameter, length', torus: 'major (radius), minor (radius)', gear: 'teeth, module, thick, bore',
+    'ring gear': 'teeth, module, thick', rack: 'teeth, module, thick, height', pulley: 'teeth, width', fork: 'gap, arm, height, hole', bolt: 'diameter, length',
+    nut: 'diameter', screw: 'size ("M4"), length', link: 'from [x, y, z], to [x, y, z], width, thickness'
+};
+const FORMS_LINE = Object.entries(PART_FORMS).map(([shape, fields]) => `${shape}: ${fields}`).join('; ');
+// The CadSmith library's ready-made parts, by name: each takes its own named sizes (the timeline gives them when it is made).
+const LIBRARY_LINE = Object.keys(CAD_PARTS).length ? ` Ready-made parts from the CadSmith library, made at the sizes you give (its name as the shape): ${Object.keys(CAD_PARTS).join(', ')}.` : '';
+// The order parts are made in: each after what it sits on, so the base comes first.
+const partOrder = (parts) => {
+    const names = parts.map((x) => x?.name).filter(Boolean), done = [], left = [...parts];
+    for (let round = 0; round < parts.length + 2 && left.length; round++) for (const x of [...left]) {
+        const on = plainName(x?.sits_on ?? x?.on ?? (Array.isArray(x?.between) ? x.between[0] : x?.between) ?? '');
+        if (!on || !names.some((n) => plainName(n) === on) || done.some((d) => plainName(d.name) === on) || round > parts.length) { done.push(x); left.splice(left.indexOf(x), 1); }
+    }
+    return [...done, ...left];
+};
+// Where a build stands, step by step, and exactly what comes next: the model is led through it so it never stops
+// half way or hands back a script for the person to run.
+export const solidTimeline = (staged, form, { built = false, looked = false } = {}) => {
+    const made = new Set((form?.steps || []).filter((st) => st && st.make !== undefined).map((st) => plainName(st.make)));
+    const ordered = partOrder(staged?.parts || []);
+    const has = (x) => made.has(plainName(x.name)) || [...made].some((m) => m.startsWith(plainName(x.name) + ' '));
+    const missing = ordered.filter((x) => !has(x));
+    const madeCount = ordered.length - missing.length;
+    const step = !staged ? 2 : missing.length ? 3 : !built ? 4 : 5;
+    const mark = (n) => (n < step ? ' ✓' : '');
+    const line = `TIMELINE: 1 Look it up${looked || staged ? ' ✓' : ''} · 2 Plan${mark(2)} · 3 Parts (${madeCount} of ${ordered.length})${mark(3)} · 4 Joints and check${mark(4)} · 5 Tell the user`;
+    const formOf = (x) => {
+        const shape = String(x?.shape || '').toLowerCase().replace(/[\s_]+/g, (m) => (CAD_PARTS[String(x?.shape || '').toLowerCase().replace(/[\s_]+/g, '-')] ? '-' : m)), fields = PART_FORMS[shape] || cadPartForm(shape);
+        const on = x?.sits_on ?? x?.on ?? x?.between;
+        const place = Array.isArray(x?.between) ? `"between": ${JSON.stringify(x.between)}` : on && !/^(?:ground|floor|none|nothing)$/i.test(String(on)) ? `"on": {"part": "${String(on).split(/[,;]/)[0].trim()}", "face": "top"}` : 'nothing (it stands on the ground)';
+        return `${x.name}: {"make": "${x.name}", "shape": "${shape || 'box'}", fill ${fields || PART_FORMS.box}, then ${place}}`;
+    };
+    const next = step === 2 ? "Plan it with solid_plan: every part with its shape and that shape's fields, and what it sits on."
+        : step === 3 ? `Make the next part${missing.length > 1 ? 's' : ''} with solid_parts, one or a few in a call; the parts already made are kept, so send only the new ones:\n${missing.slice(0, 3).map((x) => '- ' + formOf(x)).join('\n')}`
+        : step === 4 ? 'Every planned part is made. Mend what the check above says with solid_change, until it builds.'
+        : 'It is built and checked. Tell the user now, in a few sentences, what was made, how it works and what could still be improved. Do not build it again.';
+    return { text: `${line}\nNEXT: ${next}`, step, finished: step === 5, missing: missing.map((x) => x.name) };
+};
 const SOLID_PLAN_FN = {
     name: 'solid_plan',
     label: 'Solidline plan',
@@ -5483,7 +5609,7 @@ const SOLID_PLAN_FN = {
         size: { type: 'string', description: 'The finished object\'s overall size, width × depth × height in mm' },
         does: { type: 'string', description: 'What it is for and how it works, in a sentence or two' },
         works: { type: 'array', items: { type: 'object' }, description: 'Each job it does for the person: {"job": "sets the angle", "parts": ["leg", "notches"], "how": "the leg\'s foot drops into a notch; the weight on the top holds it"}' },
-        parts: { type: 'array', items: { type: 'object' }, description: 'Every part: {"name": "top plate", "shape": "box", "size": "280 x 210 x 5", "sits_on": "base" (or "between": ["a", "b"]), "role": "structure"}; roles: base, structure, mechanism, controls, subject, housing, fasteners' },
+        parts: { type: 'array', items: { type: 'object' }, description: `Every part, with its shape and that shape's own fields (mm), and what it sits on or goes between. Shapes and their fields: ${FORMS_LINE}.${LIBRARY_LINE} Such as {"name": "top plate", "shape": "box", "width": 280, "depth": 210, "height": 5, "sits_on": "base" (or "between": ["a", "b"]), "role": "structure"}; roles: base, structure, mechanism, controls, subject, housing, fasteners` },
         moves: { type: 'array', items: { type: 'object' }, description: 'What moves, how far, and where it rests when used: {"part": "top plate", "range": [0, 25], "rest": 20}' },
         loads: { type: 'array', items: { type: 'object' }, description: 'What each part carries: {"part": "top plate", "mass": "3 kg", "at": "spread", "held": "both ends"}' }
     }, required: ['name', 'size', 'does', 'works', 'parts'] },
@@ -5492,9 +5618,10 @@ const SOLID_PLAN_FN = {
         const hints = [], faults = solidPlanProblems(plan, context, hints);
         const held = chatFigures.get(programKey(context.userId, context.chat)) || {};
         if (faults.length) return { content: ['The plan is not ready yet. ' + faults.length + ' to fix:', ...faults.map((f) => '- ' + f), 'Send the whole plan again with solid_plan.'].join('\n'), failed: 'failed' };
+        plan.at = Date.now();
         keepFigure(context.userId, context.chat, plan, 'solidStaged');
         const names = plan.parts.map((x) => x.name);
-        return { content: [`Plan accepted: ${names.length} parts (${names.join(', ')}).`, `Next: build it with solid_parts, one make step for each planned part, named as planned, each on the part it sits on (on: {part, face}) or between the parts it joins.`, plan.moves.length ? 'Joints come from the moves in the plan when you give none; give a joint where the plan\'s guess would be wrong.' : '', plan.loads.length ? 'The loads are checked on the built parts.' : '', ...hints.map((h) => `Worth a look, not a fault: ${h}`)].filter(Boolean).join('\n') };
+        return { content: [`Plan accepted: ${names.length} parts (${names.join(', ')}).`, solidTimeline(plan, null, { looked: true }).text, plan.moves.length ? 'Joints come from the moves in the plan when you give none; give a joint where the plan\'s guess would be wrong.' : '', plan.loads.length ? 'The loads are checked on the built parts.' : '', ...hints.map((h) => `Worth a look, not a fault: ${h}`)].filter(Boolean).join('\n') };
     }
 };
 // What a plan lacks: parts the request names, parts the lookup says the real object has, a job with no part or no how,
@@ -5553,19 +5680,29 @@ const SOLID_PARTS = {
     doing: 'Building the object…',
     ready: () => sandboxReady(),
     description: 'Builds an object from a parts form, the usual way to build with Solidline, and shows it in the chat. Each step makes a part (shape, sizes, and on or at to place it), does something to one (hollow, cut, holes, round...) or joins two with a joint so it moves.\nGive: name, size, the engineering plan, then steps.\nBack: every part measured, whether the parts touch as the form says, what the plan says that the object does not, and for a mechanism whether its parts collide anywhere along its motion. Change it with solid_change by part name.',
-    parameters: { type: 'object', properties: { name: CAD_NAME, size: { type: 'string', description: 'The finished object\'s overall size, width × depth × height in mm' }, plan: SOLID_PLAN, steps: { type: 'array', items: { type: 'object' }, description: 'In order. {"make": "base", "shape": "box", "size": [x, y, z]}; {"make": "post", "shape": "cylinder", "radius": r, "height": h, "on": {"part": "base", "face": "top", "offset": [dx, dy, 0]}}; {"make": "axle", "shape": "pin", "radius": 3, "length": 30, "turn": [0, 90, 0], "between": "fork", "through": ["fork", "wheel"]}; {"do": "hollow", "part": "cup", "wall": 2, "open": ["top"]}; {"joint": "hinge", "between": ["fork", "wheel"]}. The skill page lists every shape and its fields.' }, materials: { type: 'object', description: 'Optional: {"part": {"preset": "steel"}}' }, save_to: { type: 'string', description: 'The FilesystemOne folder for its files. Left out, a Solidline folder in the user\'s own folder.' } }, required: ['name', 'steps'] },
+    parameters: { type: 'object', properties: { name: CAD_NAME, size: { type: 'string', description: 'The finished object\'s overall size, width × depth × height in mm' }, plan: SOLID_PLAN, steps: { type: 'array', items: { type: 'object' }, description: 'In order. {"make": "base", "shape": "box", "size": [x, y, z]}; {"make": "post", "shape": "cylinder", "radius": r, "height": h, "on": {"part": "base", "face": "top", "offset": [dx, dy, 0]}}; {"make": "axle", "shape": "pin", "radius": 3, "length": 30, "turn": [0, 90, 0], "between": "fork", "through": ["fork", "wheel"]}; {"do": "hollow", "part": "cup", "wall": 2, "open": ["top"]}; {"joint": "hinge", "between": ["fork", "wheel"]}. The skill page lists every shape and its fields.' + LIBRARY_LINE }, materials: { type: 'object', description: 'Optional: {"part": {"preset": "steel"}}' }, save_to: { type: 'string', description: 'The FilesystemOne folder for its files. Left out, a Solidline folder in the user\'s own folder.' } }, required: ['name', 'steps'] },
     run: async (input, context) => {
         const made = solidFormOf(input);
         if (made.problem) return { content: `Nothing was built. ${made.problem}`, failed: 'failed' };
         const staged = chatFigures.get(programKey(context.userId, context.chat))?.solidStaged, planNotes = [];
         if (buildPlans && !staged && !input?.plan) return { content: 'Nothing was built. Plan it first with solid_plan: what it is for, its jobs, every part with its size and what it sits on, what moves and what it carries. Once the plan is accepted, build it here.', failed: 'failed', mended: true };
-        if (staged) {
-            const made2 = new Set(made.spec.steps.filter((st) => st && st.make !== undefined).map((st) => plainName(st.make)));
-            const unbuilt = (staged.parts || []).map((x) => x.name).filter((n) => !made2.has(plainName(n)) && ![...made2].some((m) => m.startsWith(plainName(n) + ' ')));
-            // Planned parts the form does not make (often a cut, such as a bore or a cavity, or screws) are a note, not a refusal.
-            if (unbuilt.length) planNotes.push(`To improve: the plan has ${unbuilt.join(', ')}, which the form does not make; make each that is a part of its own, or cut it into the part it belongs to.`);
+        // Parts made one or a few at a time: what this plan's earlier calls made is kept, and these steps are added (a part
+        // made again replaces the earlier one of the same name).
+        const kept = chatFigures.get(programKey(context.userId, context.chat))?.solid;
+        if (staged && kept?.spec && kept.fromPlan === staged.at) {
+            const steps = [...(kept.spec.steps || [])];
+            for (const st of made.spec.steps || []) {
+                const at = st?.make !== undefined ? steps.findIndex((x) => x?.make !== undefined && plainName(x.make) === plainName(st.make)) : steps.findIndex((x) => JSON.stringify(x) === JSON.stringify(st));
+                if (at >= 0) steps[at] = st; else steps.push(st);
+            }
+            made.spec = { ...kept.spec, ...made.spec, steps };
         }
-        return buildSolid('form', { notes: planNotes, name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
+        // While planned parts are still to come, the build is a step on the way: placed and checked, without the notes
+        // that are only about the finished object, and the timeline says what comes next.
+        const partial = staged ? solidTimeline(staged, made.spec).missing.length > 0 : false;
+        const outcome = await buildSolid('form', { partial, fromPlan: staged?.at, notes: planNotes, name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
+        if (staged) outcome.content = `${outcome.content}\n${solidTimeline(staged, made.spec, { built: !outcome.failed && !partial }).text}`;
+        return { ...outcome, partial };
     }
 };
 const SOLID_BUILD = {
@@ -5593,7 +5730,13 @@ const SOLID_CHANGE = {
             if (input?.change !== undefined || input?.add !== undefined) return { content: `Nothing was changed. This object was built from a form: change it by part name with set, steps or remove, never by lines. The parts are ${held.spec.steps.filter((st) => st.make !== undefined).map((st) => `"${st.make}"`).join(', ')}.`, failed: 'failed', next: FORM_MEND };
             const edited = editForm(held.spec, input);
             if (edited.problem) return { content: `Nothing was changed or built. ${edited.problem}`, failed: 'failed', next: FORM_MEND };
-            return buildSolid('form', { name: held.name, save_to: held.folder, size: held.size, plan, form: edited.spec }, context);
+            // A change to a form built from a plan stays part of that plan's timeline.
+            const staged = chatFigures.get(programKey(context.userId, context.chat))?.solidStaged;
+            const ours = staged && held.fromPlan === staged.at ? staged : null;
+            const partial = ours ? solidTimeline(ours, edited.spec).missing.length > 0 : false;
+            const outcome = await buildSolid('form', { partial, fromPlan: held.fromPlan ?? null, name: held.name, save_to: held.folder, size: held.size, plan, form: edited.spec }, context);
+            if (ours) outcome.content = `${outcome.content}\n${solidTimeline(ours, edited.spec, { built: !outcome.failed && !partial }).text}`;
+            return { ...outcome, partial };
         }
         if (input?.set !== undefined || input?.steps !== undefined || input?.remove !== undefined) return { content: 'Nothing was changed. This object is a script: change it with change (its lines or find text), or build it again as a form with solid_parts.', failed: 'failed' };
         if (String(input?.show ?? '').trim()) return { content: shownLines(held.code, input.show) };
@@ -11669,7 +11812,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         const failures = new Map();
         const copyWarned = new Set();
         const mends = new Map();
-        let buildPushes = 0;
+        let buildPushes = 0, timelineMade = -1;
         // The last build or change of a figure in this reply: whether it failed, and its plan's fault, for buildClaim.
         let lastBuild = null;
         // An earlier version of a program is no use once a later one has been sent: the last one stays as it was.
@@ -12189,7 +12332,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 }
                 // A build skill is on and the request asks for something made, but the reply ends with nothing built: it never
                 // tried ("I don't have the tools", r8) or stopped at a failed build. Sent back, up to three times a reply.
-                if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 3 && (!corrected || !reply.steps.some((step) => BUILD_STEP.test(String(step.tool || '')))) && !buildClaim(said, lastBuild)) {
+                if (buildPlans && calls.length === 0 && !gone && said.trim() && !chat.arena && buildPushes < 12 && (!corrected || !reply.steps.some((step) => BUILD_STEP.test(String(step.tool || '')))) && !buildClaim(said, lastBuild)) {
                     const builder = skillsOf(chat).find(isBuildSkill);
                     // A model that is not a strong coder is pointed at the shapes library where the skill has it.
                     const builderFns = builder ? (SKILL_FUNCTIONS[builder.id] || []).filter((entry) => !entry.ready || entry.ready()).map((entry) => entry.name) : [];
@@ -12199,7 +12342,14 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const planned = reply.steps.some((step) => / plan$/i.test(String(step.tool || '')) && /^Plan accepted/.test(String(step.answer || '')));
                     const outOfTries = [...mends.values()].some((mend) => mend.stopped);
                     const wanted = /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? ''));
-                    const buildPush = !buildFn || !wanted || outOfTries ? null
+                    // A Solidline build follows its timeline: a reply that stops with planned parts still to make is told
+                    // where it stands and what comes next, for as long as each push brings more parts.
+                    const stagedNow = chatFigures.get(programKey(userId, chat))?.solidStaged, heldNow = chatFigures.get(programKey(userId, chat))?.solid;
+                    const line = stagedNow && builderFns.includes('solid_parts') ? solidTimeline(stagedNow, heldNow?.fromPlan === stagedNow.at ? heldNow.spec : null) : null;
+                    const madeNow = line ? (stagedNow.parts || []).length - line.missing.length : -1;
+                    const timelinePush = line && line.step <= 3 && !outOfTries && madeNow > timelineMade ? `You stopped before the object is finished; carry on now. ${line.text}\nDo not mention this note.` : null;
+                    if (timelinePush) timelineMade = madeNow;
+                    const buildPush = timelinePush ? timelinePush : buildPushes >= 3 || !buildFn || !wanted || outOfTries ? null
                         : tried.length === 0 && planned && builderFns.includes('solid_parts') ? 'Your plan is accepted, but nothing is built yet, and a diagram or description is not the object. Build it now with solid_parts: one make step for each planned part, named as planned. Do not mention this note.'
                         : tried.length === 0 ? `You can make this here: the ${builder.name} skill is on and its function ${buildFn} builds it and shows it in the chat. Do not send the user to other software. Open the skill with open_skill if you have not, then call ${buildFn} with your whole script. Do not mention this note.`
                             : tried.at(-1).failed ? `Your build failed, so nothing is shown yet, and you stopped. Do not answer yet: mend the script (the error and its lines are above) or call ${buildFn} again with the whole script, until it builds. Do not mention this note.` : null;
@@ -12375,7 +12525,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         // A third clean build in one reply closes it: one more is a real change, twenty-five is a loop.
                         // Reading the script (show) or sending a part of it (unfinished) builds nothing, so it is not counted.
                         const looked = String(given?.show ?? '').trim() || given?.unfinished === true;
-                        if (looked) { /* nothing built */ } else if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
+                        if (looked || outcome.partial) { /* nothing built yet, or a step on the way */ } else if (!outcome.failed && !(outcome.faults?.length) && !outcome.planFault) {
                             cleanBuilds.set(figure, (cleanBuilds.get(figure) || 0) + 1);
                             if (cleanBuilds.get(figure) >= 3) closeFigure(figure, 'built');
                         } else if (!outcome.failed) {

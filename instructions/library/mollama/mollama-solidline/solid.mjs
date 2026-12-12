@@ -12,6 +12,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crcOf = (b) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+// An STL file, binary or text, as triangles: pos holds each corner's x, y, z, and tri counts them three to a triangle.
+export const readStl = (buffer) => {
+  const pos = [];
+  const count = buffer.length >= 84 ? buffer.readUInt32LE(80) : 0;
+  if (count > 0 && buffer.length === 84 + count * 50) {
+    for (let i = 0; i < count; i++) for (let v = 0; v < 3; v++) for (let k = 0; k < 3; k++) pos.push(buffer.readFloatLE(84 + i * 50 + 12 + v * 12 + k * 4));
+  } else {
+    for (const m of buffer.toString('utf8').matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) pos.push(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+  if (!pos.length || pos.length % 9) throw new Error('the part made no triangles');
+  return { pos: new Float32Array(pos), tri: Uint32Array.from({ length: pos.length / 3 }, (_, i) => i) };
+};
 export const zipOf = (entries) => {
   const heads = [], dir = [];
   let at = 0;
@@ -653,6 +665,8 @@ export const main = async (argv = process.argv.slice(2)) => {
   if (/\.json$/i.test(file) || /^\s*\{/.test(text)) { try { form = JSON.parse(text); } catch (e) { console.log(`Nothing was built: the form is not JSON (${e.message}).`); console.log(`SOLID ${JSON.stringify({ error: `the form is not JSON (${e.message})` })}`); return 1; } }
   if (o.plan) { try { plan = JSON.parse(fs.readFileSync(o.plan, 'utf8')); } catch (e) { console.log(`The plan is not JSON (${e.message}); building without it.`); } }
   if (form?.plan && !plan) plan = form.plan;
+  // Ready-made parts (CadSmith's library, built beside this command) come as STL files: each is read into triangles.
+  for (const st of form?.steps || []) if (st && st.shape === 'mesh' && st.meshFile) { try { st.mesh = readStl(fs.readFileSync(st.meshFile)); } catch (e) { st.meshProblem = String(e && e.message || e); } }
   const name = String(o.name || form?.name || path.basename(file).replace(/\.\w+$/, '')).replace(/[^\w.-]+/g, '_');
   const slipped = form ? null : slips(text), source = slipped ? slipped.code : null;
   const planned = plan?.parts && typeof plan.parts === 'object' ? Object.values(plan.parts).flat().map(String).join('\n') : '';
