@@ -23,8 +23,8 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | Step | What you do |
 |---|---|
 | Know it | Look the object up (look_up_object, or its article and a photo): its parts, real sizes, how it is held and moves |
-| Plan it | Give the engineering plan below with the first build |
-| Form it | One step a part, in the order it goes together, placed on the part it sits on |
+| Plan it | Send the plan with solid_plan: what it is for, its jobs, every part with its size and what it sits on, what moves, what it carries. Nothing is built until the plan is accepted |
+| Form it | Then solid_parts: one make step for each planned part, named as planned, placed on the part it sits on. Joints come from the plan's moves; a shaft's bore and a piston's cylinder are cut by their motion |
 | Run it | Build, read the report, fix every fault, run again |
 | Detail it | Add the real details the report lists (chamfers, holes, washers, knurls) that the object has |
 | Check it | Compare the three views with the photo and the plan, and say what still differs before you say it is done |
@@ -40,8 +40,9 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | `assembly` | the order it goes together and what holds each join: `[{"join": ["box", "lid"], "by": "pin", "fastener": "pin"}]` (screw, bolt, pin, fit, glue, snap...); every joint needs one |
 | `parts` | the parts by role: `base`, `structure`, `mechanism`, `controls`, `subject` (the one accent), `housing`, `fasteners` |
 
-In Mollama: build a form with solid_parts (its `plan`), a script with solid_build, and change either with solid_change
-(a form by part name: `set` {"arm.turn": [0, -30, 0]}, `steps`, `remove`).
+In Mollama, one stage at a time: solid_plan, then solid_parts, then solid_change to mend it by part name (`set`
+{"arm.turn": [0, -30, 0]}, `steps`, `remove`). Large models may also write a script with solid_build; smaller ones always
+use the form.
 
 ## Make it work like the real product
 

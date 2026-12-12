@@ -5321,10 +5321,21 @@ export const askedParts = (request, names) => {
     // Words that say what a part does ("each held on its shaft", "joined", "turning") are not parts.
     const doing = (w) => (/(?:ed|ing|ly)$/.test(w) && !THING_ING.has(w)) || LOOSE.has(w) || ['held', 'made', 'built', 'set', 'put', 'sent', 'shown', 'kept', 'cut', 'spun', 'hung', 'stood', 'fit', 'run', 'own', 'other', 'same', 'small', 'large', 'big', 'little', 'heavy', 'light'].includes(w);
     // Each phrase gives its last two words that name things ("crank handle" is met by a part called crank or handle).
-    const phrases = [...String(request || '').matchAll(/\b(?:a|an|the|two|three|four|its|one|each)\s+((?:[a-z-]+\s+){0,3}?[a-z-]+?)(?=\s*(?:[,.;:!?()]|\b(?:and|with|joined|inside|on|that|which|to|by|in|for|of|at|from|through|under|over|above|below|between)\b|$))/gi)]
+    const phrases = [...String(request || '').matchAll(/\b(?:a|an|the|two|three|four|its|one|each)\s+((?:[a-z-]+\s+){0,3}?[a-z-]+?)(?=\s*(?:[,.;:!?()]|\b(?:and|with|joined|inside|on|that|which|to|by|in|for|of|at|from|through|under|over|above|below|between|along|across|around|behind|beside|into|onto|near|inside)\b|$))/gi)]
         .map((m) => { const all = m[1].trim().split(/\s+/).map(one); const head = all.filter((w) => !doing(w)).at(-1); return { all, ws: ASKED_SKIP.has(head) ? [] : all.filter((w) => w.length > 2 && !doing(w) && !ASKED_SKIP.has(w)).slice(-2) }; }).filter((p) => p.ws.length);
     const have = names.map((n) => String(n).toLowerCase().replace(/[_-]+/g, ' ').split(/\s+/).map(one));
     return [...new Set(phrases.slice(1).filter((p) => !p.all.slice(-3).some((w) => have.some((n) => n.includes(w)))).map((p) => p.ws.at(-1)))];
+};
+
+// How alike two outlines are, each a grid of # (the object) and . : each is cut to the object and scaled to one size,
+// the share of cells they both fill is taken, and lowered by how far their proportions differ. 1 is the same outline.
+export const outlineLikeness = (a, b) => {
+    const cells = (grid) => { const rows = String(grid || '').split('\n').filter((r) => /[#.]/.test(r)); const pts = []; rows.forEach((r, y) => [...r].forEach((c, x) => { if (c === '#') pts.push([x, y]); })); return pts; };
+    const norm = (pts, n = 20) => { if (!pts.length) return null; const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0 + 1, h = Math.max(...ys) - y0 + 1; const on = new Set(); for (const [x, y] of pts) for (let i = Math.floor((x - x0) / w * n); i < Math.ceil((x - x0 + 1) / w * n); i++) for (let j = Math.floor((y - y0) / h * n); j < Math.ceil((y - y0 + 1) / h * n); j++) on.add(i * 100 + j); return { on, ratio: h / w }; };
+    const A = norm(cells(a)), B = norm(cells(b));
+    if (!A || !B) return null;
+    const both = [...A.on].filter((c) => B.on.has(c)).length, either = new Set([...A.on, ...B.on]).size;
+    return (both / either) * Math.min(A.ratio / B.ratio, B.ratio / A.ratio);
 };
 
 const buildSolid = async (given, input, context) => {
@@ -5383,7 +5394,17 @@ const buildSolid = async (given, input, context) => {
     const geared = (form ? (form.steps || []).some((st) => /gear/i.test(String(st?.joint || ''))) : /\bP\.gears\s*\(/.test(code)) || (report.motionLines || []).some((line) => /\(gears,/.test(line));
     const unmeshed = gearCount >= 2 && !geared ? [`There are ${gearCount} gears but no gear joint, so they do not drive each other: give each gear a hinge (or make it on a shaft that has one) and join them with ${form ? '{"joint": "gear", "between": ["first gear", "second gear"]}' : 'P.gears(first hinge, second hinge, teeth1, teeth2)'}; their centres must be module × (teeth1 + teeth2) / 2 + ${0.25} mm apart.`] : [];
     const asked = lackNew.length ? [`The request names ${lackNew.map((w) => `a ${w}`).join(', ')}, but no part is called ${lackNew.length > 1 ? 'any of these' : 'that'}: build ${lackNew.length > 1 ? 'each' : 'it'} as its own part, where it really sits and held as it really is (a part inside another needs that part hollow).`] : [];
-    const faults = [...asked, ...unmeshed, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
+    // The build against the photograph the lookup traced, once a chat: front and side views, the better kept.
+    const look = chatFigures.get(programKey(context.userId, chat))?.solidLook, outlineSaid = kept?.get('solidOutline');
+    const views = (report.looks || []).slice(1).map((one) => ({ view: String(one).split(',')[0], grid: String(one).split('\n').slice(1).join('\n') })).filter((v) => /front|side/i.test(v.view));
+    const likeness = look?.grid ? views.map((v) => ({ ...v, score: outlineLikeness(look.grid, v.grid) })).filter((v) => v.score !== null).sort((x, y) => y.score - x.score)[0] : null;
+    const unlike = likeness && likeness.score < 0.4 && !outlineSaid ? [`Its outline is little like the photograph's (${Math.round(likeness.score * 100)}% alike, from the ${likeness.view.toLowerCase()}). The photograph:
+${look.grid}
+Yours:
+${likeness.grid}
+Compare where each part sits and its proportions, and change what differs from the real object; if the photograph shows another kind of it, say so and go on.`] : [];
+    if (unlike.length) kept?.set('solidOutline', true);
+    const faults = [...asked, ...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
     const notes = [...report.notes, ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
     const preview = (answer.files || []).find((one) => one.path === 'solid-preview.obj');
     const made = (answer.files || []).filter((one) => /^output\//.test(one.path)).map((one) => ({ path: one.path.replace(/^output\//, ''), buffer: one.buffer }));
@@ -5417,6 +5438,75 @@ const buildSolid = async (given, input, context) => {
     return { content: [`Built ${name} and ${block ? `it is now drawn in the chat, part by part, for the user to turn and save as a page${moves ? ', with Play and a slider for each joint so it moves as its joints say' : ''}` : 'could not draw it in the chat'}; its STL, GLB and 3MF files, its drawing (SVG and PDF) and a page of it are offered to the user to save.`, facts_, ...details, 'Say what was built from these measurements, and only what they show.', report.critic].join('\n') };
 };
 const SOLID_PLAN = { type: 'object', description: 'The engineering plan, with the first build: does (what it is for and how it works), truth [{part, measure, value, source}], load, moves [{part, range}], assembly [{join: [a, b], by, fastener}], parts {base, structure, mechanism, controls, subject, housing, fasteners}' };
+// Solidline in stages: first the plan (what it is for, its jobs, every part with its size and where it sits, what moves,
+// what it carries), checked against the request and what the lookup found before anything is built; then the parts
+// form, which must make every planned part. A small model never has to write a whole script at once.
+const plainName = (n) => String(n ?? '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+const SOLID_PLAN_FN = {
+    name: 'solid_plan',
+    label: 'Solidline plan',
+    doing: 'Checking the plan…',
+    ready: () => sandboxReady(),
+    description: 'Plans an object before it is built, the first step with Solidline: what it is for, the jobs it does, every part with its size and what it sits on, what moves and what it carries.\nGive: name, size, does, works, parts, and moves and loads where it has them.\nBack: whether the plan covers the request and the real object, or what it lacks; once it is right, build it with solid_parts, one step a planned part.',
+    parameters: { type: 'object', properties: {
+        name: CAD_NAME,
+        size: { type: 'string', description: 'The finished object\'s overall size, width × depth × height in mm' },
+        does: { type: 'string', description: 'What it is for and how it works, in a sentence or two' },
+        works: { type: 'array', items: { type: 'object' }, description: 'Each job it does for the person: {"job": "sets the angle", "parts": ["leg", "notches"], "how": "the leg\'s foot drops into a notch; the weight on the top holds it"}' },
+        parts: { type: 'array', items: { type: 'object' }, description: 'Every part: {"name": "top plate", "shape": "box", "size": "280 x 210 x 5", "sits_on": "base" (or "between": ["a", "b"]), "role": "structure"}; roles: base, structure, mechanism, controls, subject, housing, fasteners' },
+        moves: { type: 'array', items: { type: 'object' }, description: 'What moves and how far: {"part": "top plate", "range": [0, 25]}' },
+        loads: { type: 'array', items: { type: 'object' }, description: 'What each part carries: {"part": "top plate", "mass": "3 kg", "at": "spread", "held": "both ends"}' }
+    }, required: ['name', 'size', 'does', 'works', 'parts'] },
+    run: async (input, context) => {
+        const plan = (() => { const o = jsonOf(input) && typeof jsonOf(input) === 'object' ? jsonOf(input) : input || {}; return { ...o, parts: Array.isArray(jsonOf(o.parts)) ? jsonOf(o.parts) : [], works: Array.isArray(jsonOf(o.works)) ? jsonOf(o.works) : [], moves: Array.isArray(jsonOf(o.moves)) ? jsonOf(o.moves) : [], loads: Array.isArray(jsonOf(o.loads)) ? jsonOf(o.loads) : [] }; })();
+        const faults = solidPlanProblems(plan, context);
+        const held = chatFigures.get(programKey(context.userId, context.chat)) || {};
+        if (faults.length) return { content: ['The plan is not ready yet. ' + faults.length + ' to fix:', ...faults.map((f) => '- ' + f), 'Send the whole plan again with solid_plan.'].join('\n'), failed: 'failed' };
+        keepFigure(context.userId, context.chat, plan, 'solidStaged');
+        const names = plan.parts.map((x) => x.name);
+        return { content: [`Plan accepted: ${names.length} parts (${names.join(', ')}).`, `Next: build it with solid_parts, one make step for each planned part, named as planned, each on the part it sits on (on: {part, face}) or between the parts it joins.`, plan.moves.length ? 'Joints come from the moves in the plan when you give none; give a joint where the plan\'s guess would be wrong.' : '', plan.loads.length ? 'The loads are checked on the built parts.' : ''].filter(Boolean).join('\n') };
+    }
+};
+// What a plan lacks: parts the request names, parts the lookup says the real object has, a job with no part or no how,
+// a part with no size or nothing to sit on, a motion of a part that is not planned.
+export const solidPlanProblems = (plan, context = {}) => {
+    const out = [], parts = plan.parts || [], names = parts.map((x) => plainName(x?.name)).filter(Boolean);
+    if (parts.length < 2) out.push('Plan every part, at least two: an object is the parts that make it, each with a name, shape, size and what it sits on.');
+    if (!String(plan.does || '').trim()) out.push('Say what it is for and how it works in does.');
+    if (!String(plan.size || '').match(/\d/)) out.push('Give the overall size, width × depth × height in mm.');
+    const request = [...(context.chat?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+    const lacking = askedParts(request, parts.map((x) => x?.name));
+    if (lacking.length) out.push(`The request names ${lacking.map((w) => `a ${w}`).join(', ')}, but the plan has no part for ${lacking.length > 1 ? 'them' : 'it'}.`);
+    const looked = chatFigures.get(programKey(context.userId, context.chat))?.solidLook;
+    const real = (looked?.parts || []).map(plainName).filter((w) => w && !names.some((n) => n.includes(w) || w.includes(n)));
+    if (real.length) out.push(`What was looked up says a real one has ${real.slice(0, 6).join(', ')}, which the plan has no part for: add the ones this object needs, as parts of their own.`);
+    const works = plan.works || [];
+    if (!works.length) out.push('Give works: each job the object does for the person, the parts that do it and how.');
+    for (const w of works) {
+        const list = [].concat(w?.parts || []).map(plainName);
+        if (!list.length) out.push(`The job "${w?.job || '?'}" names no parts.`);
+        const missing = list.filter((n) => !names.includes(n));
+        if (missing.length) out.push(`The job "${w?.job || '?'}" needs ${missing.join(', ')}, which the plan does not list as parts.`);
+        if (!String(w?.how || '').trim()) out.push(`The job "${w?.job || '?'}" does not say how: what holds, stops, guides or carries.`);
+    }
+    for (const x of parts) {
+        const n = plainName(x?.name);
+        if (!n) { out.push('Every part needs a name.'); continue; }
+        if (!(String(x?.size ?? '').match(/\d/) || [x?.radius, x?.height, x?.length, x?.diameter].some((v) => Number(v) > 0))) out.push(`${x.name} has no size: give its size in mm.`);
+        const on = x?.sits_on ?? x?.on ?? (Array.isArray(x?.between) ? x.between[0] : x?.between);
+        if (on !== undefined && on !== null && on !== '' && !names.includes(plainName(on)) && !/^(?:ground|floor|table|desk|nothing)$/i.test(String(on))) out.push(`${x.name} sits on ${on}, which is not a planned part.`);
+    }
+    if (parts.length > 1 && parts.filter((x) => (x?.sits_on ?? x?.on ?? x?.between) === undefined).length > 1) out.push('Say what each part sits on or goes between, all but the one at the bottom, so the parts are joined into one object.');
+    for (const m of plan.moves || []) if (!names.includes(plainName(m?.part))) out.push(`The plan says ${m?.part} moves, but it is not a planned part.`);
+    for (const l of plan.loads || []) if (!names.includes(plainName(l?.part))) out.push(`A load is on ${l?.part}, which is not a planned part.`);
+    return out;
+};
+// The staged plan as the engine's plan: roles grouped, jobs, motion and loads carried over.
+const stagedAsPlan = (staged) => {
+    const roles = {};
+    for (const x of staged.parts || []) { const r = ['base', 'structure', 'mechanism', 'controls', 'subject', 'housing', 'fasteners'].includes(x?.role) ? x.role : 'structure'; (roles[r] = roles[r] || []).push(x.name); }
+    return { does: staged.does, works: staged.works, moves: staged.moves, loads: staged.loads, parts: roles };
+};
 const SOLID_PARTS = {
     name: 'solid_parts',
     label: 'Solidline build',
@@ -5427,7 +5517,14 @@ const SOLID_PARTS = {
     run: async (input, context) => {
         const made = solidFormOf(input);
         if (made.problem) return { content: `Nothing was built. ${made.problem}`, failed: 'failed' };
-        return buildSolid('form', { name: input?.name, save_to: input?.save_to, size: input?.size, plan: input?.plan, form: made.spec }, context);
+        const staged = chatFigures.get(programKey(context.userId, context.chat))?.solidStaged;
+        if (buildPlans && !staged && !input?.plan) return { content: 'Nothing was built. Plan it first with solid_plan: what it is for, its jobs, every part with its size and what it sits on, what moves and what it carries. Once the plan is accepted, build it here.', failed: 'failed', mended: true };
+        if (staged) {
+            const made2 = new Set(made.spec.steps.filter((st) => st && st.make !== undefined).map((st) => plainName(st.make)));
+            const unbuilt = (staged.parts || []).map((x) => x.name).filter((n) => !made2.has(plainName(n)) && ![...made2].some((m) => m.startsWith(plainName(n) + ' ')));
+            if (unbuilt.length) return { content: `Nothing was built. The plan has ${unbuilt.join(', ')}, which the form does not make: give each a make step named as planned.`, failed: 'failed' };
+        }
+        return buildSolid('form', { name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: input?.plan || (staged ? stagedAsPlan(staged) : undefined), form: made.spec }, context);
     }
 };
 const SOLID_BUILD = {
@@ -6167,7 +6264,7 @@ const LOOK_UP_OBJECT = {
     doing: 'Looking the object up…',
     description: 'Call this first for any real object you will build or draw.\nGive: the object asked for, and what it is for or how it should work.\nBack: what the web and the encyclopedia say of its parts, how it works and its usual size, and photographs of it for a model that can see. Then write the parts plan from it and build.',
     parameters: { type: 'object', properties: { name: { type: 'string', description: 'The object asked for, as the request names it (such as "folding laptop stand")' }, description: { type: 'string', description: 'What it is for or how it should work, in a sentence, so the search finds the right kind' } }, required: ['name'] },
-    run: async (input) => {
+    run: async (input, context = {}) => {
         const words = medicalTerm(input?.name, 120);
         if (!words) return { content: 'Nothing was looked up: no name was given. You do not need it: go on and build what the request describes.', failed: 'failed' };
         try {
@@ -6192,6 +6289,8 @@ const LOOK_UP_OBJECT = {
             // A photograph of a whole scene gives no outline: the next photograph is tried.
             let outline = null;
             for (const one of [picture, ...extra.map((item) => item.image)].filter(Boolean)) if (!outline) outline = await photoOutline(one);
+            // Kept for the chat: the parts the article names, for the plan's check, and the photograph's outline, for the build's.
+            if (context.chat) keepFigure(context.userId, context.chat, { parts: named, grid: outline?.grid || null, ratio: outline?.ratio || null }, 'solidLook');
             const traced = outline ? `The photograph's outline, roughly (# is the object, ${outline.ratio} times as tall as it is wide; the photograph may show it at an angle):
 ${outline.grid}` : '';
             const credits = extra.length ? `More photographs from Wikimedia Commons are attached: ${extra.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Name a photograph's author and licence if you show it.` : '';
@@ -6594,7 +6693,7 @@ const SKILL_FUNCTIONS = {
     'medical-medicare-drug-stats': [MEDICARE_SPENDING],
     'anthropic-algorithmic-art': ART_FUNCTIONS,
     'cadsmith-make-model': [LOOK_UP_OBJECT, SHAPE_BUILD, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
-    'mollama-solidline': [LOOK_UP_OBJECT, SOLID_PARTS, SOLID_BUILD, SOLID_CHANGE],
+    'mollama-solidline': [LOOK_UP_OBJECT, SOLID_PLAN_FN, SOLID_PARTS, SOLID_BUILD, SOLID_CHANGE],
     'cadsmith-edit-model': [LOOK_UP_OBJECT, SHAPE_BUILD, CAD_BUILD, CAD_CHANGE, CAD_EXPORT],
     'cadsmith-make-mechanism': [LOOK_UP_OBJECT, MECH_RUN, CAD_CHANGE],
     'cadsmith-export-model': [CAD_EXPORT],
@@ -8869,10 +8968,13 @@ const unreadOwner = (chat, fn, opened) => {
     const owners = skillsOf(chat).filter((skill) => (SKILL_FUNCTIONS[skill.id] || []).some((entry) => entry.name === fn));
     return owners.length > 0 && !owners.some((skill) => opened.has(skill.id)) ? owners[0] : null;
 };
+// A Solidline script is for a large model: an online service's, or one of 60 billion parameters or more. A smaller one
+// plans and fills the parts form, and is never offered a whole script to write.
+export const writesScripts = (chat) => { const m = String(chat?.model || ''); if (/\//.test(m) || /claude|gpt-[45]|gemini|grok/i.test(m)) return true; const b = parseFloat((m.match(/(\d+(?:\.\d+)?)b\b/i) || [])[1]); return b >= 60; };
 const skillFunctionsFor = (chat) => {
     const active = skillsOf(chat);
     // Skills of one project share functions, and a chat is offered each once.
-    const own = active.flatMap((skill) => [...(SKILL_FUNCTIONS[skill.id] || []).filter((entry) => !entry.ready || entry.ready())].map((entry) => asChatTool(entry, () => skill.name)))
+    const own = active.flatMap((skill) => [...(SKILL_FUNCTIONS[skill.id] || []).filter((entry) => (!entry.ready || entry.ready()) && !(entry.name === 'solid_build' && buildPlans && !writesScripts(chat)))].map((entry) => asChatTool(entry, () => skill.name)))
         .filter((tool, at, all) => all.findIndex((one) => one.fn === tool.fn) === at);
     const writes = sandboxReady() && active.some((skill) => SANDBOX_SKILLS[skill.id] || (skill.needs || []).includes('commands'));
     return writes ? [...own, asChatTool(programFunction(), (input) => `${languageOf(input) || 'A'} program`), asChatTool(changeFunction(), (input) => (Array.isArray(input?.save) && input.save.length > 0 ? 'saving what it made' : input?.show ? `lines ${clip(input.show, 20)} of the program` : 'a change to the program'))] : own;
