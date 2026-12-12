@@ -5424,8 +5424,14 @@ Yours:
 ${likeness.grid}
 Compare where each part sits and its proportions, and change what differs from the real object; if the photograph shows another kind of it, say so and go on.`] : [];
     if (unlike.length) kept?.set('solidOutline', true);
-    const faults = [...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
-    const notes = [...report.notes, ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
+    // Only an object that is not whole is held back: a part that is not a closed solid, floats, does not touch what it is
+    // on, or sits buried inside another. Everything else (the plan's bookkeeping, size against the plan, physics, the
+    // photograph, gears, moves that collide, a bare part) goes with the object shown, as what to improve: on 12 Dec, 28 of
+    // 103 refused builds were whole objects refused for these alone.
+    const WHOLE = /is not a closed solid|sits inside .* which is solid|touches no other part|do not touch|does not reach|floats/i;
+    const raised = [...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
+    const faults = raised.filter((fault) => WHOLE.test(fault));
+    const notes = [...report.notes, ...(input?.notes || []), ...raised.filter((fault) => !WHOLE.test(fault)).map((fault) => `To improve: ${fault}`), ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
     const preview = (answer.files || []).find((one) => one.path === 'solid-preview.obj');
     // For a model that can see: its build's drawing beside the photograph looked up, to judge whether it reads as the thing.
     const lookPicture = context?.sees ? (answer.files || []).find((one) => one.path === 'solid-look.png') : null, photo = chatFigures.get(programKey(userId, chat))?.solidLook?.photo;
@@ -5551,14 +5557,15 @@ const SOLID_PARTS = {
     run: async (input, context) => {
         const made = solidFormOf(input);
         if (made.problem) return { content: `Nothing was built. ${made.problem}`, failed: 'failed' };
-        const staged = chatFigures.get(programKey(context.userId, context.chat))?.solidStaged;
+        const staged = chatFigures.get(programKey(context.userId, context.chat))?.solidStaged, planNotes = [];
         if (buildPlans && !staged && !input?.plan) return { content: 'Nothing was built. Plan it first with solid_plan: what it is for, its jobs, every part with its size and what it sits on, what moves and what it carries. Once the plan is accepted, build it here.', failed: 'failed', mended: true };
         if (staged) {
             const made2 = new Set(made.spec.steps.filter((st) => st && st.make !== undefined).map((st) => plainName(st.make)));
             const unbuilt = (staged.parts || []).map((x) => x.name).filter((n) => !made2.has(plainName(n)) && ![...made2].some((m) => m.startsWith(plainName(n) + ' ')));
-            if (unbuilt.length) return { content: `Nothing was built. The plan has ${unbuilt.join(', ')}, which the form does not make: give each a make step named as planned.`, failed: 'failed' };
+            // Planned parts the form does not make (often a cut, such as a bore or a cavity, or screws) are a note, not a refusal.
+            if (unbuilt.length) planNotes.push(`To improve: the plan has ${unbuilt.join(', ')}, which the form does not make; make each that is a part of its own, or cut it into the part it belongs to.`);
         }
-        return buildSolid('form', { name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
+        return buildSolid('form', { notes: planNotes, name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
     }
 };
 const SOLID_BUILD = {
