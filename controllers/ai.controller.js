@@ -515,6 +515,8 @@ const currentLane = () => {
 // on under the same money rules as rentals. Every request is metered by the client itself, so a reply, its tool steps
 // and the chat's memory are all charged, and a request is refused once the credit left is below `least`.
 export const CLOUD_RULES = { markup: 0.30, least: 25, listMs: 10 * 60 * 1000 };
+// How long a reply waits before asking a failed online service again, each time.
+export const SERVICE_WAITS = [5000, 15000, 30000, 45000, 60000];
 export const cloudOn = () => billingOn() && Boolean(process.env.HYPERSTACK_API_KEY)
     && (moneyIsReal() || !hasRight([ROLES.USER], RIGHTS.USE_CLOUD_MODELS) || process.env.ADMIN_ONLY === 'true' || process.env.NODE_ENV === 'test');
 let cloudList = { at: 0, models: [] };
@@ -11858,14 +11860,15 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                         }
                         round += 1;
                     }
-                    // An online service that fails or is busy in the middle of a reply is asked again, three times at most,
-                    // after a short wait, so minutes of work are not lost to one failed request.
-                    if (!gone && serviceRetries < 3 && ['PROVIDER_DOWN', 'PROVIDER_BUSY'].includes(mapOllamaError(error).code)) {
+                    // An online service that fails, is busy or drops its answer in the middle of a reply is asked again, five
+                    // times over about two and a half minutes (a short outage lasts that long), so work is not lost to it.
+                    if (!gone && serviceRetries < SERVICE_WAITS.length && ['PROVIDER_DOWN', 'PROVIDER_BUSY'].includes(mapOllamaError(error).code)) {
                         serviceRetries += 1;
+                        logger.warn('[Chat] An online service failed mid-reply; asking again', { chatId: chat.id, model: chat.model, attempt: serviceRetries, detail: String(error?.detail || error?.message || '').slice(0, 400) });
                         reply.content = reply.content.slice(0, reply.content.length - said.length);
                         write({ type: 'replace', text: reply.content });
                         write({ type: 'note', text: 'The service did not answer. Trying again…' });
-                        await new Promise((resolve) => setTimeout(resolve, [3000, 8000, 20000][serviceRetries - 1]));
+                        await new Promise((resolve) => setTimeout(resolve, SERVICE_WAITS[serviceRetries - 1]));
                         round -= 1;
                         correcting = true;
                         continue;

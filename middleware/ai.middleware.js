@@ -2750,7 +2750,14 @@ async function* sharedParts(response, started) {
     // When the first piece came, and the service's own times where it gives them (llama.cpp does, on its last piece).
     let first = 0;
     let timings = null;
-    for await (const chunk of response.body) {
+    // A connection the service drops in the middle of an answer ("terminated") is the service failing, so it is asked again.
+    const pieces = async function* () {
+        try { for await (const chunk of response.body) yield chunk; } catch (error) {
+            if (error?.name === 'AbortError' || error instanceof OllamaError) throw error;
+            throw new OllamaError('PROVIDER_DOWN', `the service closed the connection mid-answer: ${String(error?.message || error).slice(0, 200)}`);
+        }
+    };
+    for await (const chunk of pieces()) {
         held += decoder.decode(chunk, { stream: true });
         const lines = held.split('\n');
         held = lines.pop();
