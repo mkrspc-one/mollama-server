@@ -1679,6 +1679,15 @@ function PartKit(S, opt) {
             case 'holes': {
               const p = one(), b = boundsOf(p.shape), face = String(st.face || 'top').toLowerCase(), d = field('diameter');
               if (!FACES[face]) here('face must be top, bottom, left, right, front or back');
+              // Where the holes go, however it was written: one point [x, y], a list of points, 0 or "center" for the middle,
+              // or points as {x, y}; each read as [u, v] across the face.
+              const spot = (v) => (Array.isArray(v) ? [Number(v[0]) || 0, Number(v[1]) || 0] : v && typeof v === 'object' ? [Number(v.x ?? v.u) || 0, Number(v.y ?? v.v) || 0] : [0, 0]);
+              if (st.at !== undefined && st.at !== null && !(Array.isArray(st.at) && st.at.length && st.at.every((x) => Array.isArray(x) || (x && typeof x === 'object')))) {
+                const was = JSON.stringify(st.at);
+                st.at = Array.isArray(st.at) && st.at.length >= 2 && st.at.every((x) => typeof x === 'number') ? [st.at] : [[0, 0]];
+                assumed.push(`do holes on ${st.part || st.from || "the part"}: at ${was} read as ${JSON.stringify(st.at)}`);
+              }
+              if (Array.isArray(st.at)) st.at = st.at.map(spot);
               const spots = st.at ? st.at : st.grid ? Array.from({ length: st.grid.count[0] * st.grid.count[1] }, (_, i) => [((i % st.grid.count[0]) - (st.grid.count[0] - 1) / 2) * st.grid.spacing[0], (Math.floor(i / st.grid.count[0]) - (st.grid.count[1] - 1) / 2) * st.grid.spacing[1]]) : st.around ? Array.from({ length: st.around.count }, (_, i) => [st.around.radius * Math.cos(i / st.around.count * 2 * Math.PI), st.around.radius * Math.sin(i / st.around.count * 2 * Math.PI)]) : [[0, 0]];
               const k = { top: 2, bottom: 2, left: 0, right: 0, front: 1, back: 1 }[face], sign = ['top', 'right', 'back'].includes(face) ? 1 : -1;
               const deep = st.depth === 'through' || st.depth === undefined ? b.max[k] - b.min[k] + 2 : field('depth');

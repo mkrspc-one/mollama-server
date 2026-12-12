@@ -593,7 +593,24 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   const shell = [...engineeringFaults(plan, facts, facts.motion).filter((fault) => /^Note: /.test(fault)), ...planned.filter((fault) => /thin shell/.test(fault)).map((fault) => `Note: ${fault.replace(/, but a (\w+) is a thin shell\. Hollow it:/, '. If this $1 should be a thin shell, hollow it:')}`), ...planned.filter((fault) => /^Note: /.test(fault)), ...(assumed || []).map((one) => `Assumed: ${one}.`)];
   const engineered = engineeringFaults(plan, facts, facts.motion);
   const physics = physicsOf(plan, facts);
-  const once = [...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault) && !/^Note: /.test(fault)), ...motion.faults, ...engineered.filter((fault) => !/^Note: /.test(fault)), ...physics.faults];
+  // A thin part standing well out past everything else with nothing on its end (a bare shaft out of a pepper mill's top,
+  // so it reads as a syringe): real objects end it in a knob, cap or handle, or keep it inside.
+  const bare = [];
+  for (const p of facts.parts || []) {
+    const others = facts.parts.filter((o) => o !== p);
+    if (!others.length) continue;
+    for (let k = 0; k < 3; k++) {
+      const across = Math.max(...[0, 1, 2].filter((m) => m !== k).map((m) => p.size[m]));
+      if (!(p.size[k] >= 4 * across)) continue;
+      const lo = Math.min(...others.map((o) => o.min[k])), hi = Math.max(...others.map((o) => o.min[k] + o.size[k])), span = hi - lo || 1;
+      for (const [out, end, sign] of [[p.min[k] + p.size[k] - hi, p.min[k] + p.size[k], 1], [lo - p.min[k], p.min[k], -1]]) {
+        if (out <= Math.max(10, 0.2 * span)) continue;
+        const capped = others.some((o) => [0, 1, 2].every((m) => (m === k ? o.min[m] <= end + 2 && o.min[m] + o.size[m] >= end - 2 : o.min[m] <= p.min[m] + p.size[m] && o.min[m] + o.size[m] >= p.min[m])));
+        if (!capped) bare.push(`${p.name} sticks out ${n(out)} mm ${sign > 0 ? ['past', 'behind', 'above'][k] : ['before', 'in front of', 'below'][k]} the rest of the object with nothing on its end, so the object does not read as what it is: end it in the part a real one has there (a knob, a cap, a handle, a nut), or shorten it.`);
+      }
+    }
+  }
+  const once = [...bare, ...(form ? formFaults(facts.relations, facts.pairs) : joinFaults(parts, facts.parts, facts.pairs)), ...planned.filter((fault) => !/thin shell/.test(fault) && !/^Note: /.test(fault)), ...motion.faults, ...engineered.filter((fault) => !/^Note: /.test(fault)), ...physics.faults];
   const always = [
     ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
     ...physics.breaks,
