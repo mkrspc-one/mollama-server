@@ -5712,7 +5712,7 @@ const SOLID_PARTS = {
         // While planned parts are still to come, the build is a step on the way: placed and checked, without the notes
         // that are only about the finished object, and the timeline says what comes next.
         const partial = staged ? solidTimeline(staged, made.spec).missing.length > 0 : false;
-        const outcome = await buildSolid('form', { partial, fromPlan: staged?.at, notes: planNotes, name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
+        const outcome = await buildSolid('form', { partial, fromPlan: staged?.at, notes: planNotes, name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([key, v]) => key !== 'parts' && v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
         if (staged) outcome.content = `${outcome.content}\n${solidTimeline(staged, made.spec, { built: !outcome.failed && !partial }).text}`;
         return { ...outcome, partial };
     }
