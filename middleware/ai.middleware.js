@@ -2676,7 +2676,7 @@ const cloudFault = (status, text = '') => {
     if (status === 429 || status === 529) return 'PROVIDER_BUSY';
     if ([400, 404, 422].includes(status) && /does not support (tools|tool use|function calling)|support tool use|(tools?|function calling|tool use) (is|are) not (supported|enabled|available)/i.test(text)) return 'NO_TOOL_SUPPORT';
     if (status === 404) return 'MODEL_NOT_FOUND';
-    if (status === 400 && /context|too long|too many tokens|maximum/i.test(text)) return 'TOO_LONG';
+    if (status === 413 || (status === 400 && /context|too long|too many tokens|maximum/i.test(text))) return 'TOO_LONG';
     return 'PROVIDER_DOWN';
 };
 const NOT_FOR_CHAT = /embed|whisper|tts|dall-e|image|moderation|audio|realtime|transcri|rerank|guard|speech|video/i;
@@ -2903,6 +2903,25 @@ async function* claudeParts(stream, started) {
 
 // Stands where the Ollama client stands, so the chat loop runs an online model without knowing the difference.
 // "known" is the list of models read at the last check, used for what each model can take.
+// A service's front server often takes at most about a megabyte a request, and pictures are most of a large one: the
+// oldest pictures are left out first, each with a note where it was, until the request fits.
+export const CLOUD_BODY_MOST = 900 * 1024;
+export const fitPictures = (body, most = CLOUD_BODY_MOST) => {
+    const size = () => Buffer.byteLength(JSON.stringify(body));
+    if (size() <= most) return 0;
+    let dropped = 0;
+    const holders = (body.messages || []).filter((message) => Array.isArray(message.content) && message.content.some((part) => part?.type === 'image_url'));
+    for (const message of holders) {
+        while (size() > most) {
+            const at = message.content.findIndex((part) => part?.type === 'image_url');
+            if (at < 0) break;
+            message.content[at] = { type: 'text', text: '[A picture was here; it was left out so the request fits.]' };
+            dropped += 1;
+        }
+        if (size() <= most) break;
+    }
+    return dropped;
+};
 export const createCloudClient = (entry, key, known = []) => {
     const factsOf = (name) => known.find((model) => model.name === name) || null;
     const shown = (name) => ({
@@ -3036,6 +3055,7 @@ export const createCloudClient = (entry, key, known = []) => {
                     ...(entry.id === 'pool' ? {} : { max_tokens: options.num_predict > 0 ? options.num_predict : (known.find((model) => model.name === request.model)?.cloud?.maxOutput || 16000) })
                 })
             };
+            if (entry.id !== 'pool') fitPictures(body);
             let response;
             try {
                 response = await askCloud(entry, key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: controller.signal });
