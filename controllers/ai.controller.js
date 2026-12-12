@@ -3912,6 +3912,18 @@ export const scriptAsBuild = (text, tools) => {
         if (parts.length >= 2 && ['cad_build', 'hairline_build', 'solid_build'].includes(kind.fn)) args.parts = parts.join('\n');
         return { calls: [{ function: { name: kind.fn, arguments: args } }], text: before.replace(/\s+$/, '') };
     }
+    // A Solidline parts form or plan written out as JSON in the reply ("Here is the updated plan: ```json {...}"), as
+    // Devstral, Mistral and Haiku 4.5 did after a failed build, is the call it was meant to be: the last one is run.
+    const objects = [...source.matchAll(/\{\s*"(?:name|size|steps|plan|does|parts)"\s*:/g)].map((one) => ({ at: one.index, read: jsonAt(source, one.index) })).filter((one) => one.read?.value && typeof one.read.value === 'object');
+    // The outermost object only: a plan inside a form is part of it.
+    const outer = objects.filter((one) => !objects.some((other) => other !== one && other.read.start < one.read.start && other.read.end >= one.read.end));
+    for (const { at, read } of outer.reverse()) {
+        const form = read.value, inner = form.plan && typeof form.plan === 'object' && !Array.isArray(form.plan) ? form.plan : null;
+        const until = source.slice(0, at).replace(/```json\s*$/, '').replace(/[`\s]+$/, '');
+        if (Array.isArray(form.steps) && known.has('solid_parts')) return { calls: [{ function: { name: 'solid_parts', arguments: form } }], text: until };
+        const plan = Array.isArray(form.parts) && (form.does || form.works) ? form : inner && Array.isArray(inner.parts) && (inner.does || inner.works) ? { name: form.name, size: form.size, ...inner } : null;
+        if (plan && known.has('solid_plan')) return { calls: [{ function: { name: 'solid_plan', arguments: plan } }], text: until };
+    }
     return { calls: [], text: source };
 };
 // The same, for the two search functions alone.
@@ -3926,7 +3938,8 @@ export const callResidue = (text) => {
     const source = String(text ?? '');
     const parts = source.split(/(```[\s\S]*?(?:```|$))/);
     const cleaned = parts.map((part, at) => {
-        if (at % 2 === 1) return part;
+        // A code block of call marks (Mistral: ```javascript solid_parts> <arg name="name">…) is a call, not code.
+        if (at % 2 === 1) return /<arg name=|<call name=|<\/arg>/.test(part) ? '' : part;
         let out = part.replace(CALL_JUNK, '').replace(WORDED_CALL, '');
         for (const one of [...out.matchAll(/\b[\w.-]+\[ARGS\]/g)].reverse()) {
             const read = jsonAt(out, one.index + one[0].length);
@@ -11584,7 +11597,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         let skillAsked = false;
         let junkAsked = false;
         let lastWords = '';
-        let reasked = 0, serviceRetries = 0;
+        let reasked = 0, serviceRetries = 0, wordsThisReply = false;
         let evalCount = 0;
         let evalSeconds = 0;
         let totalMs = 0;
@@ -11713,7 +11726,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                 if (think !== undefined) request.think = think;
                 const functions = searching || chatTools.length > 0 ? [...searchFunctions(), ...offeredTools().map((tool) => tool.definition)] : [];
                 const wordKey = `${currentTarget()?.id ?? ''} ${chat.model}`;
-                const inWords = functions.length > 0 && (facts.wordy || learnedWordy.has(wordKey));
+                const inWords = functions.length > 0 && (facts.wordy || learnedWordy.has(wordKey) || wordsThisReply);
                 let seen = 0;
                 if (inWords) {
                     request.messages = wordShape(messages, functions, String(prompt.filter((message) => message.role === 'user').at(-1)?.content ?? ''));
@@ -11886,6 +11899,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // Asked again up to three times; from the second, it is told why, so it writes the call whole and plain.
                     // With no functions offered in this step, it was a call that cannot be made: it is asked for words.
                     if (functions.length === 0) messages.push({ role: 'user', content: 'No function can be called in this step. Write your answer to the person in words now.' });
+                    // Twice unreadable (r7: GPT-OSS's long calls break Ollama's reader for its format): for the rest of this
+                    // reply its functions are offered in words and Mollama reads its calls itself.
+                    else if (reasked >= 2 && !inWords) { wordsThisReply = true; reasked = 0; }
                     else if (reasked >= 2) messages.push({ role: 'user', content: 'Your last function call could not be read: its input was not valid JSON. Call the function again with the whole input as one valid JSON object, nothing before or after it, and no comments inside it.' });
                     correcting = true;
                     continue;

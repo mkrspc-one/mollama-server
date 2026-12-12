@@ -1479,6 +1479,8 @@ function PartKit(S, opt) {
       if (read && read.make !== undefined && read.shape !== undefined) { const shape = shapeName(read.shape); if (shape !== read.shape) { assumed.push(`${at(k)} (make ${read.make}): shape "${read.shape}" read as ${shape}`); read.shape = shape; } }
       const raw = read;
       const st = raw && raw.make !== undefined ? fieldsOf(raw, assumed, `${at(k)} (make ${raw.make})`) : raw || {};
+      // "on" with no part in it (null, none, ground) stands the part on the ground.
+      if (st && st.on && typeof st.on === 'object' && !Array.isArray(st.on) && (st.on.part === null || st.on.part === undefined || /^(?:|none|null|ground|floor|nothing)$/i.test(String(st.on.part).trim()))) { delete st.on; assumed.push(`${at(k)}${st.make ? ` (make ${st.make})` : ''}: on names no part, so it stands on the ground`); }
       const here = (msg) => fail(`${at(k)}${st.make ? ` (make ${st.make})` : st.do ? ` (do ${st.do})` : st.joint ? ` (joint ${st.joint})` : ''}: ${msg}`);
       const need = (name, fn) => (parts.has(name) ? parts.get(name) : here(`there is no part "${name}" yet${parts.size ? ` (made so far: ${[...parts.keys()].map((n) => `"${n}"`).join(', ')})` : ''}; ${fn}`));
       const field = (key, test = (v) => typeof v === 'number' && isFinite(v) && v > 0) => (test(st[key]) ? st[key] : here(`${key} must be ${key === 'size' ? '[x, y, z]' : 'a number above 0'}, got ${JSON.stringify(st[key])}${WANTS[st.shape] ? `. A ${st.shape} takes ${WANTS[st.shape].join(', ')}${EXAMPLE[st.shape] ? `, such as ${EXAMPLE[st.shape]}` : ''}` : ''}`));
@@ -1647,7 +1649,15 @@ function PartKit(S, opt) {
         } else if (st.do !== undefined) {
           const op = String(st.do);
           if (NOT_HERE[op]) here(`Solidline has no ${NOT_HERE[op]}: use shape_build for that`);
-          const one = (key = 'part') => need(String(st[key]), 'make it first');
+          // A step that names no part works on the part made last (a cut written just after the part it cuts), and says so.
+          const one = (key = 'part') => {
+            const named = st[key] ?? (key === 'from' ? st.part : key === 'part' ? st.from : undefined);
+            if (named !== undefined && named !== null && String(named).trim()) return need(String(named), 'make it first');
+            const last = [...info.entries()].reverse().find(([, x]) => x.step && x.step.make !== undefined)?.[0];
+            if (!last) here(`give ${key}: the part it works on`);
+            assumed.push(`${at(k)} (do ${op}): no ${key} was named, so it works on ${last}, the part made last`);
+            return need(last, 'make it first');
+          };
           const swap = (name, s) => parts.set(name, { ...parts.get(name), shape: s });
           switch (op) {
             case 'hollow': { const p = one(), open = [].concat(st.open || []).map((f) => String(f).toLowerCase()); if (open.some((f) => !['top', 'bottom'].includes(f)) || open.length > 1) here('Solidline opens a hollow part at its top or its bottom, one of them'); swap(p.name, P.shell(p.shape, field('wall'), { open: open[0] })); break; }
