@@ -1107,9 +1107,39 @@ function PartKit(S, opt) {
       if (opts.cuts) {
         out.cuts = [];
         const volOf = new Map(names.map((n, i) => [n, home[i].volume()])), done = new Set();
+        const movedPairs = new Set();
+        // A part hinged straight onto the part it hits (a rod on its crank pin catching the crank's web) only needs moving
+        // along its hinge, beside what it hits: it is moved by the depth they share along that axis, and said.
+        out.shifts = [];
+        const posed = (n, T) => { const sp = parts[idx.get(n)].shape, A = T.get(n), at = app(A.R, sp.t); return keep(toSolid(moved(sp, A.R, [at[0] + A.t[0] - sp.t[0], at[1] + A.t[1] - sp.t[1], at[2] + A.t[2] - sp.t[2]]), I, [0, 0, 0])); };
+        const shifted = new Set();
+        for (const S of out.studies) for (const h of S.hits) {
+          // What it turns on, or what that is fixed to (a rod on a crank pin, the pin on the crankshaft).
+          const up = (n) => { const x = childOf.get(n); if (!x) return []; const out = [x.parent]; let y = childOf.get(x.parent); while (y && y.kind === 'fix' && out.length < 4) { out.push(y.parent); y = childOf.get(y.parent); } return out; };
+          const hingeOf = (n) => { const x = childOf.get(n); return x && x.kind === 'hinge' ? x : null; };
+          const j = [h.a, h.b].map((n) => (hingeOf(n) && up(n).includes(n === h.a ? h.b : h.a) ? hingeOf(n) : null)).find(Boolean);
+          if (!j || shifted.has(j.child)) continue;
+          try {
+            const T = poseOf({ ...S.frames[h.frame] }), both = keep(posed(h.a, T).intersect(posed(h.b, T)));
+            if (both.isEmpty()) continue;
+            const ax = app(T.get(j.child).R, j.axis), bb = both.boundingBox(), cb = posed(j.child, T).boundingBox();
+            const span = (b) => { const ends = [0, 1].flatMap((i) => [0, 1].flatMap((k) => [0, 1].map((m) => (i ? b.max[0] : b.min[0]) * ax[0] + (k ? b.max[1] : b.min[1]) * ax[1] + (m ? b.max[2] : b.min[2]) * ax[2]))); return [Math.min(...ends), Math.max(...ends)]; };
+            const [lo, hi] = span(bb), [clo, chi] = span(cb);
+            const other = j.child === h.a ? h.b : h.a, grow = ax.map((v) => Math.abs(v) * 30);
+            const around = keep(toSolid(P.box(bb.max[0] - bb.min[0] + 2 * grow[0], bb.max[1] - bb.min[1] + 2 * grow[1], bb.max[2] - bb.min[2] + 2 * grow[2]).move((bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2, bb.min[2] - grow[2]), I, [0, 0, 0]));
+            const piece = keep(posed(other, T).intersect(around)), [olo, ohi] = piece.isEmpty() ? [lo, hi] : span(piece.boundingBox());
+            if (olo < lo - 0.5 && ohi > hi + 0.5) continue;
+            const side = (clo + chi) / 2 >= (lo + hi) / 2 ? 1 : -1, by = +(hi - lo + 0.3).toFixed(2);
+            if (by > 0.6 * (chi - clo) + 20) continue;
+            shifted.add(j.child);
+            const rest = j.axis.map((v) => +(v * by * side).toFixed(2));
+            movedPairs.add(key(h.a, h.b));
+            out.shifts.push({ part: j.child, from: j.child === h.a ? h.b : h.a, by: rest });
+          } catch { /* left as a collision */ }
+        }
         for (const S of out.studies) for (const h of S.hits) {
           const kk = key(h.a, h.b);
-          if (done.has(kk) || !linkedBodies.has(key(bodyOf.get(h.a), bodyOf.get(h.b)))) continue;
+          if (done.has(kk) || movedPairs.has(kk) || !linkedBodies.has(key(bodyOf.get(h.a), bodyOf.get(h.b)))) continue;
           done.add(kk);
           const [big, small] = volOf.get(h.a) >= volOf.get(h.b) ? [h.a, h.b] : [h.b, h.a];
           // Every pose the two take in every study, each once.

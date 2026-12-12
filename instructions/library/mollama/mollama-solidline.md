@@ -36,7 +36,7 @@ drawing sheet (SVG and PDF) and `object.html`, a page that shows it anywhere. It
 | `works` | each job it does for the person, the parts that do it and how: `[{"job": "sets the angle", "parts": ["leg", "notches"], "how": "the leg's foot drops into one of three notches; the top's weight holds it there"}]` |
 | `truth` | the real numbers it rests on: `[{"part": "wheel", "measure": "diameter", "value": 60, "source": "608 bearing catalogue"}]` (width, depth, height, diameter, length, thickness; within 15%) |
 | `load` | what carries what down to the base |
-| `moves` | each motion and its range: `[{"part": "lid", "range": [0, 110]}]`; each needs a joint |
+| `moves` | each motion, its range and, when it is used at one angle or place, its `rest`: `[{"part": "stand", "range": [0, 30], "rest": 20}]`; each needs a joint, and a part with a rest is built standing in it |
 | `assembly` | the order it goes together and what holds each join: `[{"join": ["box", "lid"], "by": "pin", "fastener": "pin"}]` (screw, bolt, pin, fit, glue, snap...); every joint needs one |
 | `parts` | the parts by role: `base`, `structure`, `mechanism`, `controls`, `subject` (the one accent), `housing`, `fasteners` |
 

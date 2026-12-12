@@ -4319,7 +4319,10 @@ const heldWords = (text) => new Set((String(text).toLowerCase().match(/[a-z]{3,}
 // The held examples whose name (or the first words of their line in the index) hold a word of the plan, best first.
 // Said after the first build of a chat that carries a plan, once for each skill: the held examples that hold parts the
 // plan names, which open_skill_file then reads for the rest of the chat.
+// A worked example: a whole object, as against a page of calls, techniques or recipes.
+export const WHOLE_EXAMPLE = /^examples\/(?!techniques\/|script-shape|RECIPES|README|CALLS)[^]*\.(?:js|mjs|py)$/;
 export const offerHeld = (fn, given, userId, chat) => {
+    if (chat?.noExamples) return '';
     // A parts form says its plan in its steps (each part's name and shape) and its plan object (the parts by role, what it does).
     const json = (value) => { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } };
     const steps = json(given?.steps), planned = json(given?.plan);
@@ -4482,10 +4485,11 @@ const FIRST_PAGES = {
     'cadsmith-make-mechanism': [{ file: 'references/mech-api.md' }],
     'anatomy-anatomy': [{ file: 'examples/dial-indicator/build.mjs' }]
 };
-const firstPages = (skill, capacity, kept) => {
+const firstPages = (skill, capacity, kept, chat) => {
     const lines = [];
     for (const page of FIRST_PAGES[skill.id] || []) {
         const { file, until } = page;
+        if (chat?.noExamples && WHOLE_EXAMPLE.test(file)) continue;
         const key = `file:${skill.id}/${file}`;
         const whole = skillFileText(skill, file, null, true);
         if (!whole || kept?.has(key)) continue;
@@ -4662,13 +4666,13 @@ const openSkillTool = (listedAll, others = [], capacity = Infinity, light = fals
                 parameters: { type: 'object', properties: { skill: { type: 'string', enum: listed.map((skill) => skill.name), description: 'The name of the skill to open' }, part: { type: 'string', description: 'Only for a long skill you have opened: the number of one of its parts' } }, required: ['skill'] }
             }
         },
-        run: async (input, { kept } = {}) => {
+        run: async (input, { kept, chat } = {}) => {
             const skill = find(input);
             if (skill && isLong(skill, capacity)) {
                 const answer = skillInParts(skill, capacity, input?.part);
-                return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
+                return String(input?.part ?? '').trim() ? answer : { ...answer, content: `${answer.content}${partsHint(skill)}${firstPages(skill, capacity, kept, chat)}${companionsOf(skill, others)}` };
             }
-            if (skill) return { content: `${skill.text}${hereNotes(skill)}${firstPages(skill, capacity, kept)}${companionsOf(skill, others)}` };
+            if (skill) return { content: `${skill.text}${hereNotes(skill)}${firstPages(skill, capacity, kept, chat)}${companionsOf(skill, others)}` };
             const named = String(input?.skill ?? '').trim().toLowerCase();
             const off = named ? others.find((one) => one.name.toLowerCase() === named || one.id === named) : null;
             if (off) return { content: `${off.name} is not turned on in this chat. Ask the user to turn it on: call ask_user with the question "${off.name} would help with this. Turn it on?" and the choices "Turn on ${off.name}" and "Go on without it", and end there.`, failed: 'failed' };
@@ -4901,6 +4905,7 @@ const skillFileTool = (withFiles) => {
         },
         run: async (input, { kept, chat, userId } = {}) => {
             const skill = find(input);
+            if (chat?.noExamples && WHOLE_EXAMPLE.test(String(input?.file ?? '').trim().replace(/^\.?\//, ''))) return { content: 'The worked examples are held back in this chat. Build from the skill page and its reference pages, which say every call.' };
             const whole = skill ? skillFileText(skill, input?.file, chat ? heldOffered.get(programKey(userId, chat)) : null, true) : null;
             const stop = typeof input?.until === 'string' && input.until.trim() ? input.until.trim() : null;
             const lines = whole === null ? [] : whole.split('\n');
@@ -5358,7 +5363,7 @@ const buildSolid = async (given, input, context) => {
     const unreadable = form ? null : solidWritingFault(code);
     if (unreadable) return { content: `Nothing was built. ${unreadable}\nThe script is kept. Mend it with solid_change, giving the line numbers to replace.`, failed: 'failed', faults: [unreadable.split('\n')[0]] };
     const file = form ? `${name}.json` : `${name}.js`;
-    const args = ['build', file, '--name', name, '--out', 'output', '--preview', 'solid-preview.obj', ...(plan ? ['--plan', 'plan.json'] : []), ...(String(input?.size ?? '').trim() ? ['--size', String(input.size)] : []), ...(!form && String(input?.parts ?? '').trim() ? ['--parts', String(input.parts)] : []), ...(stripped ? ['--stripped', String(stripped)] : [])];
+    const args = ['build', file, '--name', name, '--out', 'output', '--preview', 'solid-preview.obj', '--look', 'solid-look.png', ...(plan ? ['--plan', 'plan.json'] : []), ...(String(input?.size ?? '').trim() ? ['--size', String(input.size)] : []), ...(!form && String(input?.parts ?? '').trim() ? ['--parts', String(input.parts)] : []), ...(stripped ? ['--stripped', String(stripped)] : [])];
     let answer;
     try {
         answer = await runInSandbox({ language: 'node', code: SOLID_JOB.replace('__ARGS__', () => JSON.stringify(args)), files: [...solidFiles(), { path: file, buffer: Buffer.from(`${code}\n`) }, ...(plan ? [{ path: 'plan.json', buffer: Buffer.from(JSON.stringify(plan)) }] : [])], seconds: 180, keep: chat ? `${userId}:${chat.id}` : null });
@@ -5407,6 +5412,10 @@ Compare where each part sits and its proportions, and change what differs from t
     const faults = [...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
     const notes = [...report.notes, ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];
     const preview = (answer.files || []).find((one) => one.path === 'solid-preview.obj');
+    // For a model that can see: its build's drawing beside the photograph looked up, to judge whether it reads as the thing.
+    const lookPicture = context?.sees ? (answer.files || []).find((one) => one.path === 'solid-look.png') : null, photo = chatFigures.get(programKey(userId, chat))?.solidLook?.photo;
+    const pictured = lookPicture ? { images: [lookPicture.buffer.toString('base64'), ...(photo ? [photo] : [])] } : {};
+    const lookLine = lookPicture ? `The picture${photo ? 's' : ''} with this: your build's drawing (front, top and right views)${photo ? ', then the photograph looked up' : ''}. Look at ${photo ? 'them side by side' : 'it'}: would someone know the object from it? If a main part is missing, hidden inside another or the wrong shape, change it.` : '';
     const made = (answer.files || []).filter((one) => /^output\//.test(one.path)).map((one) => ({ path: one.path.replace(/^output\//, ''), buffer: one.buffer }));
     const text = preview ? preview.buffer.toString('utf8') : '';
     const scene = report.scene ? Buffer.from(JSON.stringify(report.scene)).toString('base64') : null;
@@ -5416,7 +5425,7 @@ Compare where each part sits and its proportions, and change what differs from t
     const block = text && text.length <= MAX_CAD_BLOCK ? ['```component', `<Frame template="mollama-solidline/view.html" height="${moves ? 560 : 520}px" palette="${SOLID_PALETTE}">`,
         `<Part name="PARTS">${text.replace(/`/g, '')}</Part>`, ...(scene ? [`<Part name="JOINTS">${scene}</Part>`] : []), '</Frame>', '```'].join(String.fromCharCode(10)) : null;
     const facts_ = [report.head, ...report.measured, ...report.motionLines, ...notes, ...asked.map((one) => `Worth a look, not a fault: ${one}`), ...report.looks].join('\n');
-    if (faults.length) return { content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, mend].join('\n'), failed: 'failed', faults, next, mended: faults.every((fault) => /^Give the plan with the build/.test(fault)) };
+    if (faults.length) return { ...pictured, content: [`Not shown yet. ${faults.length} to fix in ${name}:`, ...faults, facts_, lookLine, mend].filter(Boolean).join('\n'), failed: 'failed', faults, next, mended: faults.every((fault) => /^Give the plan with the build/.test(fault)) };
     // One object a reply: a later build takes the earlier one's place, whatever it is called, and the earlier build's
     // files are no longer offered or kept.
     if (block) show(block, 'Solidline object', `Object ${name}`);
@@ -5435,7 +5444,7 @@ Compare where each part sits and its proportions, and change what differs from t
     const detailsSaid = kept?.get('solidDetails') || false;
     kept?.set('solidDetails', detailsSaid || report.details.length > 0);
     const details = !detailsSaid && report.details.length ? ['Details the real object has that this lacks (add the ones that matter with solid_change, or say you leave them):', ...report.details.map((one) => `- ${one}`)] : [];
-    return { content: [`Built ${name} and ${block ? `it is now drawn in the chat, part by part, for the user to turn and save as a page${moves ? ', with Play and a slider for each joint so it moves as its joints say' : ''}` : 'could not draw it in the chat'}; its STL, GLB and 3MF files, a zip of every part's own STL laid flat for printing, its drawing (SVG and PDF) and a page of it are offered to the user to save.`, facts_, ...details, 'Say what was built from these measurements, and only what they show.', report.critic].join('\n') };
+    return { ...pictured, content: [`Built ${name} and ${block ? `it is now drawn in the chat, part by part, for the user to turn and save as a page${moves ? ', with Play and a slider for each joint so it moves as its joints say' : ''}` : 'could not draw it in the chat'}; its STL, GLB and 3MF files, a zip of every part's own STL laid flat for printing, its drawing (SVG and PDF) and a page of it are offered to the user to save.`, facts_, ...details, 'Say what was built from these measurements, and only what they show.', lookLine, report.critic].filter(Boolean).join('\n') };
 };
 const SOLID_PLAN = { type: 'object', description: 'The engineering plan, with the first build: does (what it is for and how it works), truth [{part, measure, value, source}], load, moves [{part, range}], assembly [{join: [a, b], by, fastener}], parts {base, structure, mechanism, controls, subject, housing, fasteners}' };
 // Solidline in stages: first the plan (what it is for, its jobs, every part with its size and where it sits, what moves,
@@ -5454,7 +5463,7 @@ const SOLID_PLAN_FN = {
         does: { type: 'string', description: 'What it is for and how it works, in a sentence or two' },
         works: { type: 'array', items: { type: 'object' }, description: 'Each job it does for the person: {"job": "sets the angle", "parts": ["leg", "notches"], "how": "the leg\'s foot drops into a notch; the weight on the top holds it"}' },
         parts: { type: 'array', items: { type: 'object' }, description: 'Every part: {"name": "top plate", "shape": "box", "size": "280 x 210 x 5", "sits_on": "base" (or "between": ["a", "b"]), "role": "structure"}; roles: base, structure, mechanism, controls, subject, housing, fasteners' },
-        moves: { type: 'array', items: { type: 'object' }, description: 'What moves and how far: {"part": "top plate", "range": [0, 25]}' },
+        moves: { type: 'array', items: { type: 'object' }, description: 'What moves, how far, and where it rests when used: {"part": "top plate", "range": [0, 25], "rest": 20}' },
         loads: { type: 'array', items: { type: 'object' }, description: 'What each part carries: {"part": "top plate", "mass": "3 kg", "at": "spread", "held": "both ends"}' }
     }, required: ['name', 'size', 'does', 'works', 'parts'] },
     run: async (input, context) => {
@@ -5497,7 +5506,7 @@ export const solidPlanProblems = (plan, context = {}, hints = []) => {
         // planned part named in it counts, and nothing at all is the ground.
         const on = x?.sits_on ?? x?.on ?? (Array.isArray(x?.between) ? x.between[0] : x?.between);
         const onText = plainName(on), onPart = names.some((n) => n === onText || (' ' + onText + ' ').includes(' ' + n + ' '));
-        if (on !== undefined && on !== null && on !== '' && !onPart && !/^(?:ground|floor|table|desk|nothing|none|n a|null|-)$/i.test(onText)) out.push(`${x.name} sits on ${on}, which is not a planned part.`);
+        if (on !== undefined && on !== null && on !== '' && !onPart && !/^(?:ground|floor|table|desk|nothing|none|n a|null|-)$/i.test(onText)) hints.push(`${x.name} sits on ${on}, which names no planned part: the build's contact check will show whether it really rests on something.`);
     }
     if (parts.length > 1 && parts.filter((x) => { const o = x?.sits_on ?? x?.on ?? x?.between; return o === undefined || o === null || /^(?:none|nothing|ground|floor|-|)$/i.test(String(o).trim()); }).length > 1) out.push('Say what each part sits on or goes between, all but the one at the bottom, so the parts are joined into one object.');
     for (const m of plan.moves || []) if (!names.includes(plainName(m?.part))) out.push(`The plan says ${m?.part} moves, but it is not a planned part.`);
@@ -6290,10 +6299,10 @@ const LOOK_UP_OBJECT = {
             const more = asked.length ? asked : await commonsPictures(title).catch(() => []);
             const extra = (await Promise.all(more.map((one) => remoteImage(one.thumb).catch(() => null)))).map((image, at) => (image ? { image, ...more[at] } : null)).filter(Boolean);
             // A photograph of a whole scene gives no outline: the next photograph is tried.
-            let outline = null;
-            for (const one of [picture, ...extra.map((item) => item.image)].filter(Boolean)) if (!outline) outline = await photoOutline(one);
+            let outline = null, tracedPhoto = null;
+            for (const one of [picture, ...extra.map((item) => item.image)].filter(Boolean)) if (!outline) { outline = await photoOutline(one); if (outline) tracedPhoto = one; }
             // Kept for the chat: the parts the article names, for the plan's check, and the photograph's outline, for the build's.
-            if (context.chat) keepFigure(context.userId, context.chat, { parts: named, grid: outline?.grid || null, ratio: outline?.ratio || null }, 'solidLook');
+            if (context.chat) keepFigure(context.userId, context.chat, { parts: named, grid: outline?.grid || null, ratio: outline?.ratio || null, photo: tracedPhoto || picture || null }, 'solidLook');
             const traced = outline ? `The photograph's outline, roughly (# is the object, ${outline.ratio} times as tall as it is wide; the photograph may show it at an angle):
 ${outline.grid}` : '';
             const credits = extra.length ? `More photographs from Wikimedia Commons are attached: ${extra.map((one) => `"${one.title}" by ${one.author}, ${one.licence} (${one.page})`).join('; ')}. Name a photograph's author and licence if you show it.` : '';
@@ -8575,7 +8584,9 @@ export const mendStep = (fn, outcome, mend, { kind, before, after, build, plan }
         : mend.stuck ? `Call ${build} again with the whole script written fresh from your plan, every part of it. Do not mend it with ${change}: it has failed this way ${same} times.`
             : next || (!code ? `Call ${build} again with the whole script.` : whereAll.out.length > 0 ? `Mend it with ${change}: change only the lines named above, giving their numbers in lines.` : `Mend it with ${change}: send only the lines that change, giving their numbers in lines.`);
     const plain = planText(plan);
-    const also = [body, rest.replace(MEND_LINE, '').split('\n').filter((line) => !MEND_LINE.test(line)).join('\n').trim()].filter(Boolean).join('\n');
+    // What NEXT already says (how to mend it) is not said again.
+    const also = [body, rest.replace(MEND_LINE, '').split('\n').filter((line) => !MEND_LINE.test(line)).join('\n').trim()].filter(Boolean).join('\n')
+        .split('\n').filter((line) => !/^(?:The form is kept|The script is kept)\b/.test(line.trim()) && line.trim() !== action.trim()).join('\n').replace(/^\n+|\n+$/g, '');
     const extra = also ? scriptHelp(code, also, whereAll.shown) : '';
     return [
         `FAILED (attempt ${mend.attempts} of ${MEND_MOST}): ${error}`,
@@ -11110,6 +11121,7 @@ const presentChat = (chat, facts = null) => ({
     skillsOnly: Boolean(chat.skillsOnly),
     bare: Boolean(chat.bare),
     raw: Boolean(chat.raw),
+    noExamples: Boolean(chat.noExamples),
     summary: chat.summary,
     memoryThrough: memoryStart(chat),
     memory: memoryStart(chat) > 0 ? chat.memory : '',
@@ -11234,6 +11246,7 @@ export const createChat = asyncHandler(async (req, res) => {
     const mayCompare = hasRight(req.user.roles, RIGHTS.MANAGE_ALL_USERS);
     chat.raw = Boolean(req.body?.raw) && mayCompare;
     chat.bare = (Boolean(req.body?.bare) || chat.raw) && mayCompare;
+    chat.noExamples = Boolean(req.body?.noExamples) && mayCompare;
     if (!(await setChatDevice(req, chat))) return res.status(404).json({ success: false, message: 'Device not found' });
     deviceScope.enterWith(await chatTarget(req, chat));
     await chat.save();
@@ -12298,7 +12311,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
                     const outcome = refusedMend ? refusedMend : copied ? { content: COPIED_EXAMPLE(copied), failed: 'failed' } : results.has(same) && awayKeys.has(same) && !repeats.has(same) && mine?.fn !== 'open_component' ? (repeats.set(same, 1), { content: results.get(same) }) : results.has(same) && mine?.fn !== 'open_component' ? { content: repeatAnswer(mine ? mine.fn : name, same) } : failedBefore?.times >= 2 ? { content: `This exact call has failed ${failedBefore.times} times and was not run again: it would fail the same way. Do something different.\n\n${clip(failedBefore.content, 1500)}`, failed: 'failed' } : await Promise.race([
-                        mine ? runChatTool(mine, given, { chat, userId, write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
+                        mine ? runChatTool(mine, given, { chat, userId, sees: facts.capabilities.includes('vision'), write, stopped: () => gone, show, kept, said: () => reply.content, offer: (save) => { step.save = save; write({ type: 'toolSave', save }); return step; } })
                             : offered.includes(name) ? runSearchTool(name, input, given, web)
                                 : { content: `There is no function called ${clip(name, 60)}. The functions you can call are: ${offered.join(', ')}.`, failed: 'failed' },
                         stopSignal.then(() => ({ content: 'The reply was stopped.', failed: 'stopped' }))
@@ -14182,7 +14195,7 @@ const notRun = (tool, input, answer) => {
             : 'Nobody was there to answer. Go on without it, and tell the user what was not done so they can ask for it again.';
     return { content: `Mollama did not run ${what}: it asked whether ${what} may ${asksFor(tool, input)}, and ${why}.\n\n${next}`, failed: answer === 'unanswered' ? 'unanswered' : 'declined' };
 };
-const runChatTool = async (tool, input, { chat, userId, write, stopped, show, kept, offer, said }) => {
+const runChatTool = async (tool, input, { chat, userId, sees, write, stopped, show, kept, offer, said }) => {
     try {
         if (!(await freeOfLimit(userId)) && !underLimit(userId)) return { content: 'The limit on tool use for this hour has been reached. Answer without tools and say so.', failed: 'limited' };
         const changes = typeof tool.changes === 'function' ? tool.changes(input) : tool.changes;
@@ -14199,7 +14212,7 @@ const runChatTool = async (tool, input, { chat, userId, write, stopped, show, ke
         }
         const done = changes && chat.arena ? arenaReceiptOf(chat, tool.fn, input) : null;
         if (done !== null) return { content: `${done}\n\n(This was done earlier in this run, so it was not done again.)` };
-        const result = await tool.run(input, { show, kept, chat, userId, offer, said, write });
+        const result = await tool.run(input, { show, kept, chat, userId, offer, said, write, sees });
         if (changes && chat.arena && !result?.failed) keepArenaReceipt(chat, tool.fn, input, result?.content);
         return result;
     } catch (error) {

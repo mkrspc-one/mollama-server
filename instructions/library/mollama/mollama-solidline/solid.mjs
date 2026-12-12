@@ -5,6 +5,7 @@
 // Prints the report, then one line, SOLID {json}, for programs that read it. Needs Node 18 or later and nothing else.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -218,6 +219,15 @@ export const engineeringFaults = (plan, facts, motion) => {
   for (const m of [].concat(plan.moves || [])) {
     const what = String(m?.joint || m?.part || m?.what || '');
     if (what && !joints.some((j) => j.kind !== 'fix' && (j.name === what || j.child === what))) faults.push(`The plan says ${what} moves${m.range ? ` (${JSON.stringify(m.range)})` : ''}, but no joint moves it: give it a hinge or a slide.`);
+    // The pose it stands in: a stand that rests at 20° must be built at 20°, not drawn flat and only able to reach it.
+    const restWord = m?.rest ?? m?.rests ?? m?.rests_at ?? m?.at_rest ?? m?.sits_at;
+    const rest = typeof restWord === 'number' ? restWord : parseFloat(String(restWord ?? '').replace(',', '.'));
+    const j = joints.find((x) => x.kind !== 'fix' && (x.name === what || x.child === what));
+    if (j && Number.isFinite(rest)) {
+      const home = Number(j.home) || 0, unit = j.kind === 'slide' ? ' mm' : '°';
+      if (Math.abs(home - rest) > (j.kind === 'slide' ? 1 : 2)) faults.push(`The plan says ${what} rests at ${rest}${unit}, but it is built at ${+home.toFixed(1)}${unit}: build it in its resting pose (turn or move it there where it is placed) and give its joint home: ${rest}, so it is checked and drawn standing as it is used.`);
+      else if (j.limits && (rest < j.limits[0] - 1e-6 || rest > j.limits[1] + 1e-6)) faults.push(`The plan says ${what} rests at ${rest}${unit}, outside its joint's limits [${j.limits.join(', ')}].`);
+    }
   }
   const assembly = [].concat(plan.assembly || []);
   const joined = (a, b) => assembly.find((s) => Array.isArray(s?.join) && s.join.map(String).includes(a) && s.join.map(String).includes(b));
@@ -337,6 +347,7 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
   if (P.motionGiven()) {
     try {
       const pre = P.moveThrough(list, { cuts: true });
+      for (const m of pre.shifts || []) { const part = list.find((p) => p.name === m.part); if (!part) continue; part.shape = part.shape.move(...m.by); swept.push(`${m.part} caught ${m.from} as it turned, so it was moved [${m.by.join(', ')}] along its hinge to sit beside it; make sure what it turns on still reaches it`); }
       for (const c of pre.cuts || []) { const part = list.find((p) => p.name === c.part); if (!part) continue; part.shape = P.cut(part.shape, c.cutter); swept.push(`${c.part} has the room ${c.by} moves through cut out of it (in "${c.study}"), so ${c.by} moves in it without passing into it; leave 0.3 mm more for a printed fit`); }
     } catch { /* the motion is checked again below */ }
   }
@@ -627,6 +638,13 @@ export const main = async (argv = process.argv.slice(2)) => {
   const planned = plan?.parts && typeof plan.parts === 'object' ? Object.values(plan.parts).flat().map(String).join('\n') : '';
   const result = await build({ source, form, name, plan, size: o.size || form?.size || plan?.size || '', parts: o.parts || planned, out: o.out || 'output', preview: o.preview || null, stripped: slipped?.stripped || Number(o.stripped) || 0 });
   result.out = o.out || 'output';
+  // A picture of the drawing, for a model that can see to set beside the photograph (only where Chromium is there).
+  if (o.look && !result.error) {
+    try {
+      const svg = path.resolve(o.out || 'output', `${name}-drawing.svg`);
+      if (fs.existsSync(svg)) execFileSync('chromium', ['--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--window-size=1100,800', `--screenshot=${path.resolve(o.look)}`, pathToFileURL(svg).href], { stdio: 'ignore', timeout: 30000 });
+    } catch { /* no picture: the text views still say how it looks */ }
+  }
   console.log(reportText(result));
   console.log(`SOLID ${JSON.stringify(result.error ? { error: result.error, line: result.line ?? null, unreadable: !!result.unreadable } : { name: result.name, files: result.files, size: result.facts.size, parts: result.facts.parts, report: { ...result.report, play: undefined } })}`);
   return result.error ? 1 : 0;

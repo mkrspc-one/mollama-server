@@ -458,6 +458,8 @@ const chatSchema = new mongoose.Schema({
     bare: { type: Boolean, default: false },
     // With bare: the finished reply is not tidied either, so it is kept exactly as the model wrote it.
     raw: { type: Boolean, default: false },
+    // A benchmark round: the skills' worked examples (whole objects) are held back, so a score never comes from copying one.
+    noExamples: { type: Boolean, default: false },
     webSearch: { type: Boolean, default: true },
     summary: { type: String, default: '' },
     // A long chat's earlier messages folded into a memory: the model is sent the memory and the messages after it.
@@ -730,6 +732,7 @@ const chatFields = {
     skillsOnly: Joi.boolean(),
     bare: Joi.boolean(),
     raw: Joi.boolean(),
+    noExamples: Joi.boolean(),
     options: generationOptions
 };
 
