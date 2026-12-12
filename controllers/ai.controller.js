@@ -5494,10 +5494,17 @@ const SOLID_PLAN_FN = {
 // What a plan lacks: parts the request names, parts the lookup says the real object has, a job with no part or no how,
 // a part with no size or nothing to sit on, a motion of a part that is not planned.
 export const solidPlanProblems = (plan, context = {}, hints = []) => {
+    // Only what cannot be built at all holds a plan back (fewer than two parts, a part with no name); the rest is a note
+    // beside the accepted plan, since the build checks the object itself (r7: Mistral sent one plan 24 times over a job
+    // that said "legs" where the part was called leg).
     const out = [], parts = plan.parts || [], names = parts.map((x) => plainName(x?.name)).filter(Boolean);
+    // A name and its singular ("legs", "boxes"), and a name inside a longer one ("lip" in "front lip").
+    const forms = (w) => [...new Set([w, w.replace(/s$/, ''), w.replace(/es$/, '')])].filter(Boolean);
+    const fits = (n) => { const w = plainName(n); return !!w && names.some((x) => forms(w).some((f) => forms(x).includes(f) || (' ' + x + ' ').includes(' ' + f + ' ') || (' ' + f + ' ').includes(' ' + x + ' '))); };
+    const note = (text) => hints.push(text);
     if (parts.length < 2) out.push('Plan every part, at least two: an object is the parts that make it, each with a name, shape, size and what it sits on.');
-    if (!String(plan.does || '').trim()) out.push('Say what it is for and how it works in does.');
-    if (!String(plan.size || '').match(/\d/)) out.push('Give the overall size, width × depth × height in mm.');
+    if (!String(plan.does || '').trim()) note('Say what it is for and how it works in does.');
+    if (!String(plan.size || '').match(/\d/)) note('Give the overall size, width × depth × height in mm.');
     const request = [...(context.chat?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
     const lacking = askedParts(request, parts.map((x) => x?.name));
     if (lacking.length) hints.push(`The request names ${lacking.map((w) => `a ${w}`).join(', ')}, but the plan has no part for ${lacking.length > 1 ? 'them' : 'it'}.`);
@@ -5505,27 +5512,27 @@ export const solidPlanProblems = (plan, context = {}, hints = []) => {
     const real = (looked?.parts || []).map(plainName).filter((w) => w && !names.some((n) => n.includes(w) || w.includes(n)));
     if (real.length) hints.push(`What was looked up says a real one has ${real.slice(0, 6).join(', ')}, which the plan has no part for: add the ones this object needs, as parts of their own.`);
     const works = plan.works || [];
-    if (!works.length) out.push('Give works: each job the object does for the person, the parts that do it and how.');
+    if (!works.length) note('Give works: each job the object does for the person, the parts that do it and how.');
     for (const w of works) {
         const list = [].concat(w?.parts || []).map(plainName);
-        if (!list.length) out.push(`The job "${w?.job || '?'}" names no parts.`);
-        const missing = list.filter((n) => !names.includes(n));
-        if (missing.length) out.push(`The job "${w?.job || '?'}" needs ${missing.join(', ')}, which the plan does not list as parts.`);
-        if (!String(w?.how || '').trim()) out.push(`The job "${w?.job || '?'}" does not say how: what holds, stops, guides or carries.`);
+        if (!list.length) note(`The job "${w?.job || '?'}" names no parts.`);
+        const missing = list.filter((n) => !fits(n));
+        if (missing.length) note(`The job "${w?.job || '?'}" needs ${missing.join(', ')}, which the plan does not list as parts.`);
+        if (!String(w?.how || '').trim()) note(`The job "${w?.job || '?'}" does not say how: what holds, stops, guides or carries.`);
     }
     for (const x of parts) {
         const n = plainName(x?.name);
         if (!n) { out.push('Every part needs a name.'); continue; }
-        if (!(String(x?.size ?? '').match(/\d/) || [x?.radius, x?.height, x?.length, x?.diameter].some((v) => Number(v) > 0))) out.push(`${x.name} has no size: give its size in mm.`);
+        if (!(String(x?.size ?? '').match(/\d/) || [x?.radius, x?.height, x?.length, x?.diameter].some((v) => Number(v) > 0))) note(`${x.name} has no size: give its size in mm.`);
         // What a part sits on, in the model's own words ("block top", "cylinder top, screwed with 2 M3 screws", "none"): any
         // planned part named in it counts, and nothing at all is the ground.
-        const on = x?.sits_on ?? x?.on ?? (Array.isArray(x?.between) ? x.between[0] : x?.between);
+        const on = x?.sits_on ?? x?.on ?? x?.rests_on ?? x?.attached_to ?? x?.mounted_on ?? x?.joins ?? (Array.isArray(x?.between) ? x.between[0] : x?.between);
         const onText = plainName(on), onPart = names.some((n) => n === onText || (' ' + onText + ' ').includes(' ' + n + ' '));
         if (on !== undefined && on !== null && on !== '' && !onPart && !/^(?:ground|floor|table|desk|nothing|none|n a|null|-)$/i.test(onText)) hints.push(`${x.name} sits on ${on}, which names no planned part: the build's contact check will show whether it really rests on something.`);
     }
-    if (parts.length > 1 && parts.filter((x) => { const o = x?.sits_on ?? x?.on ?? x?.between; return o === undefined || o === null || /^(?:none|nothing|ground|floor|-|)$/i.test(String(o).trim()); }).length > 1) out.push('Say what each part sits on or goes between, all but the one at the bottom, so the parts are joined into one object.');
-    for (const m of plan.moves || []) if (!names.includes(plainName(m?.part))) out.push(`The plan says ${m?.part} moves, but it is not a planned part.`);
-    for (const l of plan.loads || []) if (!names.includes(plainName(l?.part))) out.push(`A load is on ${l?.part}, which is not a planned part.`);
+    if (parts.length > 1 && parts.filter((x) => { const o = x?.sits_on ?? x?.on ?? x?.between; return o === undefined || o === null || /^(?:none|nothing|ground|floor|-|)$/i.test(String(o).trim()); }).length > 1) note('Say what each part sits on or goes between, all but the one at the bottom, so the parts are joined into one object.');
+    for (const m of plan.moves || []) if (!fits(m?.part)) note(`The plan says ${m?.part} moves, but it is not a planned part.`);
+    for (const l of plan.loads || []) if (!fits(l?.part)) note(`A load is on ${l?.part}, which is not a planned part.`);
     return out;
 };
 // The staged plan as the engine's plan: roles grouped, jobs, motion and loads carried over.
