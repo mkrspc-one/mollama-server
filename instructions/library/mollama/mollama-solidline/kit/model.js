@@ -1515,6 +1515,12 @@ function PartKit(S, opt) {
           if (NOT_HERE[st.shape]) here(`Solidline has no ${NOT_HERE[st.shape]}: use shape_build for that, or build it from simpler shapes`);
           let s, meta = {};
           const usual = [];
+          // A round part given a size list ([diameter, height], or [w, d, h]) has its radius and height read from it, and said.
+          if (['cylinder', 'pin', 'rod'].includes(st.shape) && st.radius === undefined && st.diameter === undefined && Array.isArray(st.size) && st.size.length >= 2 && st.size.every((v) => Number(v) > 0)) {
+            const z = st.size.map(Number), d = z.length >= 3 ? Math.max(z[0], z[1]) : z[0];
+            st.radius = +(d / 2).toFixed(2); st[st.shape === 'cylinder' ? 'height' : 'length'] = z.at(-1);
+            usual.push(`radius ${st.radius} and ${st.shape === 'cylinder' ? 'height' : 'length'} ${z.at(-1)} from its size ${JSON.stringify(st.size)}`);
+          }
           // A round part given only its radius is as tall as it is wide, a usual proportion, and said.
           if (['cylinder', 'cone', 'tube'].includes(st.shape) && st.height === undefined && typeof (st.radius ?? st.outer ?? st.bottom) === 'number') { st.height = +((st.radius ?? st.outer ?? st.bottom) * 2).toFixed(1); usual.push(`height ${st.height} (as tall as it is wide)`); }
           if (st.shape === 'pin' && st.length === undefined && typeof st.radius === 'number') { st.length = +(st.radius * 8).toFixed(1); usual.push(`length ${st.length} (eight times its radius)`); }

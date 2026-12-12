@@ -11536,7 +11536,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         // A figure built cleanly, or out of tries, in this reply: its build and change are no longer offered (r7: models
         // rebuilt a working bracket 25 times and called a refused build 19 times, until the room or the time ran out).
         const closed = new Map();
-        const cleanBuilds = new Map();
+        const emptyChanges = { n: 0 }, cleanBuilds = new Map();
         const sameFaults = new Map();
         const figureCalls = new Map();
         const shownOnce = new Set();
@@ -12194,10 +12194,13 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     // A model that is not a strong coder is pointed at the shapes library where the skill has it.
                     const builderFns = builder ? (SKILL_FUNCTIONS[builder.id] || []).filter((entry) => !entry.ready || entry.ready()).map((entry) => entry.name) : [];
                     const buildFn = builderFns.includes('shape_build') && !isStrongCoder() ? 'shape_build' : builderFns.find((one) => FIRST_BUILDS.has(one)) || null;
-                    const tried = reply.steps.filter((step) => BUILD_STEP.test(String(step.tool || '')));
+                    // A plan is not a build: GPT-OSS had its Solidline plan accepted three times, then drew a diagram of it.
+                    const tried = reply.steps.filter((step) => BUILD_STEP.test(String(step.tool || '')) && !/ plan$/i.test(String(step.tool || '')));
+                    const planned = reply.steps.some((step) => / plan$/i.test(String(step.tool || '')) && /^Plan accepted/.test(String(step.answer || '')));
                     const outOfTries = [...mends.values()].some((mend) => mend.stopped);
                     const wanted = /\b(?:make|build|draw|model|design|create)\b/i.test(String(requestOf(chat) ?? ''));
                     const buildPush = !buildFn || !wanted || outOfTries ? null
+                        : tried.length === 0 && planned && builderFns.includes('solid_parts') ? 'Your plan is accepted, but nothing is built yet, and a diagram or description is not the object. Build it now with solid_parts: one make step for each planned part, named as planned. Do not mention this note.'
                         : tried.length === 0 ? `You can make this here: the ${builder.name} skill is on and its function ${buildFn} builds it and shows it in the chat. Do not send the user to other software. Open the skill with open_skill if you have not, then call ${buildFn} with your whole script. Do not mention this note.`
                             : tried.at(-1).failed ? `Your build failed, so nothing is shown yet, and you stopped. Do not answer yet: mend the script (the error and its lines are above) or call ${buildFn} again with the whole script, until it builds. Do not mention this note.` : null;
                     // A file that was asked for (a Word letter, a spreadsheet, a deck, a PDF) with its skill on is made
@@ -12339,7 +12342,9 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                     const figureHeld = figure ? chatFigures.get(programKey(userId, chat)) : null;
                     const mendFacts = figure ? { kind: figure, before: keptFigure(userId, chat, figure), build: buildFor(figure, figureHeld?.[figure]), plan: figureHeld?.[`${figure}Plan`] } : null;
                     const emptyChange = figure && /_change$/.test(mine.fn) && lastBuild && !lastBuild.failed && !['change', 'add', 'show', 'params', 'parts', 'size', 'pieces'].some((key) => given?.[key] !== undefined && given[key] !== null && String(given[key]).trim() !== '' && !(Array.isArray(given[key]) && given[key].length === 0));
-                    const refusedMend = figure && !copied ? (emptyChange ? { content: 'Nothing to change was given, and it is already built and shown to the user. Do not call this again. Write your answer to the user now: what is shown, in a sentence or two.' } : closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : closed.get(figure) === 'shown' ? { content: 'Not run: it is shown to the user as it is, and more changes in this reply are not making it better. Stop changing it. Write your answer to the user: what is shown and what is still off about it, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
+                    // An empty change is refused; a model that keeps sending one (r7: Devstral, 25 times) has its reply ended.
+                    if (figure && !copied && emptyChange) emptyChanges.n += 1;
+                    const refusedMend = figure && !copied ? (emptyChange ? { content: 'Nothing to change was given, and it is already built and shown to the user. Do not call this again. Write your answer to the user now: what is shown, in a sentence or two.', ...(emptyChanges.n >= 3 ? { ends: true } : {}) } : closed.get(figure) === 'built' ? { content: 'Not run: it is already built and shown to the user in this reply. Do not build or change it again now. Write your answer to the user: what was built, in a sentence or two.' } : closed.get(figure) === 'shown' ? { content: 'Not run: it is shown to the user as it is, and more changes in this reply are not making it better. Stop changing it. Write your answer to the user: what is shown and what is still off about it, in a sentence or two.' } : mendRefusal(mine.fn, mend, mendFacts) || repeatRefusal(mend, failedBefore, mendFacts)) : null;
                     const ranFigure = figure && !copied && !refusedMend && !results.has(same) && !(failedBefore?.times >= 2);
                     const began = Date.now();
                     // Stop does not wait for a tool that is still running: a search, a page being read, a question to the person.
