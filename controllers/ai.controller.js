@@ -5393,13 +5393,25 @@ export const cadPartScript = (id, step, out) => {
     const part = CAD_PARTS[id];
     let text = fs.readFileSync(path.join(CAD_PARTS_DIR, part.file), 'utf8');
     const used = [];
+    // A size given under a shorter name ("wire" for wire_d, "length" for free_length) counts when it points at one of the
+    // part's sizes and no other; an unclear one is said, not guessed.
+    const PLACING = new Set(['make', 'shape', 'on', 'between', 'through', 'turn', 'move', 'at', 'offset', 'part', 'material', 'role', 'face']);
+    const named = { ...step }, unclear = [];
+    for (const [key, value] of Object.entries(step || {})) {
+        if (PLACING.has(key) || part.sizes.some((size) => size.name === key) || !Number.isFinite(Number(value))) continue;
+        const word = key.toLowerCase();
+        const byName = part.sizes.filter((size) => size.name.split('_').includes(word));
+        const fits = byName.length ? byName : part.sizes.filter((size) => new RegExp(`\\b${word}\\b`, 'i').test(size.says));
+        if (fits.length === 1 && named[fits[0].name] === undefined) { named[fits[0].name] = value; used.push(`${key} read as ${fits[0].name}`); } else unclear.push(key);
+    }
     for (const size of part.sizes) {
-        const given = Number(step?.[size.name]);
-        if (step?.[size.name] === undefined || !Number.isFinite(given)) continue;
+        const given = Number(named?.[size.name]);
+        if (named?.[size.name] === undefined || !Number.isFinite(given)) continue;
         text = text.replace(new RegExp(`^${size.name}\\s*=\\s*-?\\d+(?:\\.\\d+)?`, 'm'), `${size.name} = ${given}`);
         used.push(`${size.name} ${given}`);
     }
     text = text.split('\n').filter((line) => !/^\s*export_(?:step|stl)\s*\(/.test(line)).join('\n');
+    if (unclear.length) used.push(`${unclear.join(', ')} not used (its sizes are ${part.sizes.map((size) => size.name).join(', ')})`);
     return { script: `${text}\nexport_stl(result, ${JSON.stringify(out)})\n`, used };
 };
 const CAD_PARTS_RUN = String.raw`

@@ -683,6 +683,7 @@ function PartKit(S, opt) {
           let m = null;
           try { m = new Mf(new K.Mesh({ numProp: 3, vertProperties: new Float32Array(vp), triVerts: tv })); } catch { m = null; }
           if (!m || m.status() !== 'NoError' || !(m.volume() > 0)) fail('a ready-made part could not be made into a closed solid');
+          try { const lean = m.simplify(0.05); if (lean.status() === 'NoError' && lean.volume() > 0.98 * m.volume()) m = lean; } catch { /* kept as it came */ }
           a.solid = m;
         }
         return place(a.solid.translate([0, 0, 0]));
@@ -855,7 +856,9 @@ function PartKit(S, opt) {
     const axis = typeof o.axis === 'string' && AXIS_WORDS[o.axis.trim().toLowerCase()] ? AXIS_WORDS[o.axis.trim().toLowerCase()] : vec(o.axis, 'axis', fn, [0, 0, 1]);
     if (!Math.hypot(...axis)) fail(`${fn}: axis cannot be [0, 0, 0]`);
     const limits = o.limits === undefined || o.limits === null ? null : Array.isArray(o.limits) && o.limits.length === 2 ? [num(o.limits[0], 'limits[0]', fn), num(o.limits[1], 'limits[1]', fn)] : fail(`${fn}: limits are [lowest, highest]`);
-    if (limits && limits[0] >= limits[1]) fail(`${fn}: limits must go from the lower to the higher, got ${JSON.stringify(limits)}`);
+    // Limits written high first ([0, -5]) are the same range: read low to high, and said.
+    if (limits && limits[0] > limits[1]) { motion.assumed.push(`${name}: limits ${JSON.stringify(limits)} read as [${limits[1]}, ${limits[0]}]`); limits.reverse(); }
+    if (limits && limits[0] === limits[1]) fail(`${fn}: limits must go from the lower to the higher, got ${JSON.stringify(limits)}`);
     // A point given as {x, y, z} is read; one that cannot be read (a word, a function not called) is worked out where
     // the two parts meet, and said.
     const readAt = (v) => { if (v === undefined || v === null) return null; const p = pointOf(v); if (p) return p; if (v && typeof v === 'object' && ['x', 'y', 'z'].every((k) => typeof v[k] === 'number')) return [v.x, v.y, v.z]; motion.assumed.push(`${name}: its at (${typeof v === 'function' ? 'a function, not a point' : JSON.stringify(v)}) is not a point, so it is worked out where its parts meet`); return null; };
