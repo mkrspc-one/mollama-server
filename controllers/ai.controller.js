@@ -5428,7 +5428,7 @@ Compare where each part sits and its proportions, and change what differs from t
     // on, or sits buried inside another. Everything else (the plan's bookkeeping, size against the plan, physics, the
     // photograph, gears, moves that collide, a bare part) goes with the object shown, as what to improve: on 12 Dec, 28 of
     // 103 refused builds were whole objects refused for these alone.
-    const WHOLE = /is not a closed solid|sits inside .* which is solid|touches no other part|do not touch|does not reach|floats/i;
+    const WHOLE = /is not a closed solid|sits inside .* which is solid|pass into each other where they stand|touches no other part|do not touch|does not reach|floats/i;
     const raised = [...unmeshed, ...unlike, ...report.always.filter((fault) => !/touches no other part/.test(fault)), ...joinsNew, ...report.always.filter((fault) => /touches no other part/.test(fault))];
     const faults = raised.filter((fault) => WHOLE.test(fault));
     const notes = [...report.notes, ...(input?.notes || []), ...raised.filter((fault) => !WHOLE.test(fault)).map((fault) => `To improve: ${fault}`), ...report.once.filter((fault) => !joinsNew.includes(fault)).map((fault) => `Still so: ${fault}`)];

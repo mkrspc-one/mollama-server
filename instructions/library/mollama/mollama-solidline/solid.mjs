@@ -614,6 +614,9 @@ export const reportOf = ({ facts, plan, size, parts, form, described = {}, assum
   const always = [
     ...facts.parts.filter((p) => !p.watertight).map((p) => `${p.name} is not a closed solid.`),
     ...physics.breaks,
+    // Two parts that pass into each other where they stand (a wheel up through its plate) are not one whole object; a
+    // fastener in a part with no hole for it, or a sliver of overlap, is said below as a note instead.
+    ...crossing.filter((p) => !insideOf(p) && !fixedTogether(p.a, p.b) && !FASTENS.test(p.a) && !FASTENS.test(p.b) && p.overlap > Math.max(50, 0.05 * Math.min(byName(p.a)?.volume || Infinity, byName(p.b)?.volume || Infinity))).map((p) => `${p.a} and ${p.b} pass into each other where they stand (${n(p.overlap)} mm³ shared): move one so they meet face to face, or cut the room one needs out of the other.`),
     ...crossing.filter(insideOf).map((p) => { const [inner, outer] = insideOf(p); return `${inner} sits inside ${outer}, which is solid there (${n(p.overlap)} mm³ shared): make ${outer} hollow round it ({"do": "hollow", "part": "${outer}", "wall": 2, "open": "bottom"}, or P.shell in a script), or cut ${inner}'s space out of ${outer}, so ${inner} has room.`; }),
     ...facts.floating.map((name) => { const near = facts.near?.[name]; return near && near.gap > 0 ? `${name} touches no other part: it floats ${n(near.gap)} mm from ${near.part}. Move it by .move(${near.move.join(', ')}), or place it with P.place against the part it sits on.` : `${name} touches no other part: it floats. Place it with P.place against the part it sits on.`; })
   ];
