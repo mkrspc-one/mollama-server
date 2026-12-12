@@ -913,6 +913,18 @@ function PartKit(S, opt) {
       motion.joints.splice(motion.joints.indexOf(cut), 1); childOf.delete(cut.child);
       motion.assumed.push(`${cut.child} fixed to ${cut.parent} made the joints go round in a circle, so that fixing was left out (${cut.child} is held already)`);
     }
+    // A circle of moving joints with no loop meant (a fork hung on the plate and the plate hung on the fork): the part made
+    // first in the circle (the base, usually) stays put, so the joint hanging it is left out, and said.
+    if (!motion.loops.length) for (let round = 0; round < 8; round++) {
+      let circle = null;
+      for (const n of names) { const seen = [n], path = []; let at = childOf.get(n); while (at) { path.push(at); if (seen.includes(at.parent)) { circle = path; break; } seen.push(at.parent); at = childOf.get(at.parent); } if (circle) break; }
+      if (!circle) break;
+      const root = names.find((n) => circle.some((j) => j.child === n));
+      const drop = circle.find((j) => j.child === root);
+      if (!drop) break;
+      motion.joints.splice(motion.joints.indexOf(drop), 1); childOf.delete(drop.child);
+      motion.assumed.push(`${drop.name} hung ${drop.child} from ${drop.parent}, which made the joints go round in a circle; ${drop.child} was made first, so it stays put and that joint was left out`);
+    }
     for (const n of names) { const seen = new Set([n]); let at = childOf.get(n); while (at) { if (seen.has(at.parent)) { problems.push(`the joints go round in a circle at "${n}": close loops with P.loop`); break; } seen.add(at.parent); at = childOf.get(at.parent); } }
     for (const s of motion.studies) for (const j of Object.keys(s.drive)) { if (!byName.has(j) || byName.get(j).kind === 'fix') problems.push(`study "${s.name}": there is no hinge or slide called "${j}"`); else if (driven.has(j)) problems.push(`study "${s.name}" drives "${j}", which "${driven.get(j).driver}" already drives: drive "${driven.get(j).driver}" instead`); }
     if (problems.length) return { ok: false, problems };
