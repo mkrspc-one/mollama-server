@@ -3000,6 +3000,7 @@ export const createCloudClient = (entry, key, known = []) => {
                         cloud: {
                             title: [model.display_name, model.displayName, model.name].find((text) => typeof text === 'string' && text.trim() && text !== idOf(model)) || null,
                             contextLength: model.context_length || model.context_window || model.max_input_tokens || model.max_context_length || model.supported_context_len || null,
+                            maxOutput: model.max_output_tokens || model.max_completion_tokens || model.top_provider?.max_completion_tokens || null,
                             vision: Boolean(model.supports_image_in || model.capabilities?.vision || model.capabilities?.image_input || model.architecture?.input_modalities?.includes?.('image') || model.input_modalities?.includes?.('image')),
                             ...(typeof model.tool_call_supported === 'boolean' ? { tools: model.tool_call_supported } : {}),
                             ...(Number.isFinite(model.input_token_cost_per_m) ? { costIn: model.input_token_cost_per_m, costOut: Number(model.output_token_cost_per_m) || 0 } : {})
@@ -3022,10 +3023,21 @@ export const createCloudClient = (entry, key, known = []) => {
                     ...(request.stream ? { stream_options: { include_usage: true } } : {}),
                     ...(typeof options.temperature === 'number' ? { temperature: options.temperature } : {}),
                     ...(typeof options.top_p === 'number' ? { top_p: options.top_p } : {}),
-                    ...(Number.isInteger(options.seed) ? { seed: options.seed } : {})
+                    ...(Number.isInteger(options.seed) ? { seed: options.seed } : {}),
+                    // A service left to its own default often stops a reply at a few thousand tokens, which cuts off a long
+                    // function call: the model's own limit is asked for, or 16,000 where the list does not say it.
+                    ...(entry.id === 'pool' ? {} : { max_tokens: options.num_predict > 0 ? options.num_predict : (known.find((model) => model.name === request.model)?.cloud?.maxOutput || 16000) })
                 })
             };
-            const response = await askCloud(entry, key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: controller.signal });
+            let response;
+            try {
+                response = await askCloud(entry, key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: controller.signal });
+            } catch (error) {
+                // A service that will not take that many is asked again with its own default.
+                if (!(error instanceof OllamaError) || !('max_tokens' in body) || !/max_tokens|max_completion|maximum.{0,20}(output|tokens)/i.test(String(error.detail || error.message || ''))) throw error;
+                delete body.max_tokens;
+                response = await askCloud(entry, key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: controller.signal });
+            }
             if (!request.stream) {
                 const answer = await response.json();
                 return { message: { content: textOf(answer.choices?.[0]?.message?.content) }, eval_count: answer.usage?.completion_tokens || 0, prompt_eval_count: answer.usage?.prompt_tokens || 0 };

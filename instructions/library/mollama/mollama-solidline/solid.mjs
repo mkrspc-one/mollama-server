@@ -4,9 +4,28 @@
 //                        [--out output] [--preview solid-preview.obj]
 // Prints the report, then one line, SOLID {json}, for programs that read it. Needs Node 18 or later and nothing else.
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crcOf = (b) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+export const zipOf = (entries) => {
+  const heads = [], dir = [];
+  let at = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name), packed = zlib.deflateRawSync(e.data, { level: 9 }), crc = crcOf(e.data);
+    const h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8); h.writeUInt32LE(crc, 14); h.writeUInt32LE(packed.length, 18); h.writeUInt32LE(e.data.length, 22); h.writeUInt16LE(name.length, 26);
+    heads.push(h, name, packed);
+    const d = Buffer.alloc(46); d.writeUInt32LE(0x02014b50, 0); d.writeUInt16LE(20, 4); d.writeUInt16LE(20, 6); d.writeUInt16LE(8, 10); d.writeUInt32LE(crc, 16); d.writeUInt32LE(packed.length, 20); d.writeUInt32LE(e.data.length, 24); d.writeUInt16LE(name.length, 28); d.writeUInt32LE(at, 42);
+    dir.push(d, name);
+    at += 30 + name.length + packed.length;
+  }
+  const size = dir.reduce((t, b) => t + b.length, 0), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(size, 12); end.writeUInt32LE(at, 16);
+  return Buffer.concat([...heads, ...dir, end]);
+};
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (file) => fs.readFileSync(path.join(HERE, file), 'utf8');
@@ -208,8 +227,9 @@ export const engineeringFaults = (plan, facts, motion) => {
     const [a, b] = s.join.map(String);
     for (const n of [a, b]) if (!has.has(n)) faults.push(`The assembly joins ${a} and ${b}, but there is no part ${n}.`);
     if (!HOLDS.test(String(s.by || '').replace(/[_-]+/g, ' '))) faults.push(`The assembly joins ${a} and ${b} by ${s.by ? `"${s.by}"` : 'nothing'}: say what holds them (a screw, a pin, a fit, glue, a snap).`);
-    // Glue, a fit, a weld or a snap holds without being a part of its own.
-    if (s.fastener && !has.has(String(s.fastener)) && !/^(?:glue|glued|adhesive|fit|press|press fit|interference|friction|weld|welded|solder|snap|clip|tape|magnet|thread|threaded|fixed|none)$/i.test(String(s.fastener).replace(/[_-]+/g, ' ').trim())) faults.push(`The assembly fastens ${a} and ${b} with ${s.fastener}, but there is no part ${s.fastener}: build it, or name the part that does.`);
+    // How two parts are held (glue, a press fit, a bearing bore) is taken as said; only hardware that is a part of its own
+    // (a screw, bolt, nut, rivet, pin, dowel, key or washer) must be built.
+    if (s.fastener && !has.has(String(s.fastener)) && /\b(?:screws?|bolts?|nuts?|rivets?|pins?|dowels?|keys?|washers?)\b/i.test(String(s.fastener)) && !/\b(?:fit|bore|glue|press)\b/i.test(String(s.fastener))) faults.push(`The assembly fastens ${a} and ${b} with ${s.fastener}, but there is no part ${s.fastener}: build it, or name the part that does.`);
   }
   for (const f of [].concat(roles.fasteners || [])) if (has.has(String(f)) && !assembly.some((s) => String(s?.fastener) === String(f) || (Array.isArray(s?.join) && s.join.map(String).includes(String(f))))) faults.push(`${f} is a fastener in the plan, but the assembly does not say what it holds.`);
   // The load path: from the base, through touching parts, joints and fixings, every part must be reached.
@@ -328,6 +348,15 @@ export const build = async ({ source, form = null, name = 'object', plan = null,
   write(`${name}.stl`, Buffer.from(P.files(list, 'stl')));
   write(`${name}.glb`, Buffer.from(P.files(list, 'glb')));
   write(`${name}.3mf`, Buffer.from(P.files(list, '3mf')));
+  // Every part on its own, laid on the bed at the middle, in one zip: what is printed is the parts, not the assembly.
+  try {
+    const own = list.map((part) => {
+      const m = check.parts.find((x) => x.name === part.name);
+      const at = m ? [-(m.min[0] + m.size[0] / 2), -(m.min[1] + m.size[1] / 2), -m.min[2]] : [0, 0, 0];
+      return { name: `${String(part.name).replace(/[^A-Za-z0-9_.-]+/g, '-')}.stl`, data: Buffer.from(P.files([{ ...part, shape: part.shape.move(...at) }], 'stl')) };
+    });
+    if (own.length > 1) write(`${name}-parts.zip`, zipOf(own));
+  } catch { /* the assembly's own files are enough */ }
   write(form ? `${name}.json` : `${name}.js`, form ? JSON.stringify(form, null, 1) : source);
   const obj = P.files(list, 'obj', { plain: true });
   if (preview) fs.writeFileSync(preview, obj);

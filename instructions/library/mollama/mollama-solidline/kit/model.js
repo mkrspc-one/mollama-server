@@ -1113,12 +1113,13 @@ function PartKit(S, opt) {
           done.add(kk);
           const [big, small] = volOf.get(h.a) >= volOf.get(h.b) ? [h.a, h.b] : [h.b, h.a];
           // Every pose the two take in every study, each once.
-          const sp = parts[idx.get(small)].shape, shapes = [], poses = new Set();
+          const sp = parts[idx.get(small)].shape, shapes = [], poses = new Set(), turns = [];
           for (const fr of out.studies.flatMap((x) => x.frames)) {
             const T = poseOf({ ...fr }), A = T.get(big), B = T.get(small), r = rel(A, B);
             if (poses.has(r)) continue; poses.add(r);
             const inv = { R: [A.R[0], A.R[3], A.R[6], A.R[1], A.R[4], A.R[7], A.R[2], A.R[5], A.R[8]] }; inv.t = scale3(app(inv.R, A.t), -1);
             const X = then(inv, B), at = app(X.R, sp.t);
+            turns.push(X.R);
             shapes.push(moved(sp, X.R, [at[0] + X.t[0] - sp.t[0], at[1] + X.t[1] - sp.t[1], at[2] + X.t[2] - sp.t[2]]));
           }
           // Only a part that moves along itself (a shaft turning in place, a piston sliding on its axis) is given room:
@@ -1128,7 +1129,14 @@ function PartKit(S, opt) {
           try {
             const cm = keep(toSolid(cutter, I, [0, 0, 0])), inside = keep(home[idx.get(big)].intersect(cm));
             const sweepVol = cm.volume(), takes = inside.isEmpty() ? 0 : inside.volume();
-            if (sweepVol > 3 * volOf.get(small) || takes > 0.25 * volOf.get(big)) continue;
+            // A rod swinging on its pin inside a piston sweeps far more than itself, but only its end is ever in the
+            // piston: what counts is the sweep within the larger part's reach against the smaller part's own share there.
+            const bb = home[idx.get(big)].boundingBox(), reach = keep(toSolid(P.box(bb.max[0] - bb.min[0] + 1, bb.max[1] - bb.min[1] + 1, bb.max[2] - bb.min[2] + 1).move((bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2, bb.min[2] - 0.5), I, [0, 0, 0]));
+            const sweepIn = keep(cm.intersect(reach)), restIn = keep(home[idx.get(small)].intersect(reach));
+            // ...and only while it rocks a little on its pin (a rod in its piston), never one that turns right round.
+            const rock = Math.max(0, ...turns.map((R) => { let tr = 0; for (let i = 0; i < 9; i++) tr += turns[0][i] * R[i]; return (Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) * 180) / Math.PI; }));
+            const near = rock <= 60 && (sweepIn.isEmpty() ? 0 : sweepIn.volume()) <= 4 * Math.max(restIn.isEmpty() ? 0 : restIn.volume(), 1);
+            if ((sweepVol > 3 * volOf.get(small) && !near) || takes > 0.25 * volOf.get(big)) continue;
           } catch { continue; }
           out.cuts.push({ part: big, by: small, study: out.studies.filter((x) => x.hits.some((y) => key(y.a, y.b) === kk)).map((x) => x.name).join('", "'), cutter });
         }
@@ -1444,7 +1452,16 @@ function PartKit(S, opt) {
       const here = (msg) => fail(`${at(k)}${st.make ? ` (make ${st.make})` : st.do ? ` (do ${st.do})` : st.joint ? ` (joint ${st.joint})` : ''}: ${msg}`);
       const need = (name, fn) => (parts.has(name) ? parts.get(name) : here(`there is no part "${name}" yet${parts.size ? ` (made so far: ${[...parts.keys()].map((n) => `"${n}"`).join(', ')})` : ''}; ${fn}`));
       const field = (key, test = (v) => typeof v === 'number' && isFinite(v) && v > 0) => (test(st[key]) ? st[key] : here(`${key} must be ${key === 'size' ? '[x, y, z]' : 'a number above 0'}, got ${JSON.stringify(st[key])}${WANTS[st.shape] ? `. A ${st.shape} takes ${WANTS[st.shape].join(', ')}${EXAMPLE[st.shape] ? `, such as ${EXAMPLE[st.shape]}` : ''}` : ''}`));
-      const n3 = (v, what) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && isFinite(x)) ? Array.from(v, Number) : here(`${what} must be [x, y, z], got ${JSON.stringify(v)}`));
+      // A point given as a part's name ("crank pin", or {part: "crank pin"}) is that part's centre as it stands, and said.
+      const partPoint = (v, what) => {
+        const named = typeof v === 'string' ? v : v && typeof v === 'object' && !Array.isArray(v) && typeof v.part === 'string' ? v.part : null;
+        const hit = named && [...parts.keys()].find((n) => n.toLowerCase() === named.trim().toLowerCase());
+        if (!hit) return null;
+        const b = boundsOf(parts.get(hit).shape), c = b.min.map((m, i) => +((m + b.max[i]) / 2).toFixed(2));
+        assumed.push(`${at(k)}: ${what} "${named}" read as the centre of ${hit}, [${c.join(', ')}]`);
+        return c;
+      };
+      const n3 = (v, what) => (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && isFinite(x)) ? Array.from(v, Number) : partPoint(v, what) || here(`${what} must be [x, y, z], got ${JSON.stringify(v)}`));
       try {
         if (st.make !== undefined) {
           let name = String(st.make).trim();

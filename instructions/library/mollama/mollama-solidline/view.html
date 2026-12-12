@@ -59,7 +59,8 @@ button .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-r
 /* Inside the app the frame dresses every button its own way; the round buttons and the icon buttons keep their shape. */
 #fabR,#fabL{width:40px!important;height:40px!important;padding:0!important;border-radius:50%!important;background:var(--primary-color)!important;border-color:var(--primary-color)!important;color:var(--background-color)!important}
 button.icon{width:28px!important;padding:0!important}
-.genie{position:absolute;bottom:58px;display:none;flex-direction:column;align-items:stretch;gap:8px;padding:10px;width:252px;max-height:calc(100% - 70px);overflow:auto}
+.genie{position:absolute;bottom:58px;display:none;flex-direction:column;align-items:stretch;gap:8px;padding:10px;width:252px;max-height:calc(100% - 70px);overflow-x:hidden;overflow-y:auto}
+.genie{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--text-color) 22%,transparent) transparent}.genie:hover{scrollbar-color:color-mix(in srgb,var(--text-color) 35%,transparent) transparent}.genie::-webkit-scrollbar{width:8px;height:8px}.genie::-webkit-scrollbar-track{background:transparent}.genie::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--text-color) 22%,transparent);border-radius:9999px}.genie::-webkit-scrollbar-button{display:none}
 .genie.open{display:flex}
 #genieR{right:10px}#genieL{left:10px}
 .grp{display:flex;flex-direction:column;gap:4px}
@@ -198,6 +199,24 @@ parts.forEach((p) => { p.centre = [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2
 const order = (play?.order || []).filter((n) => parts.some((p) => p.name === n));
 const ranked = order.length ? [...parts].sort((a, b) => (order.indexOf(a.name) + 1 || 999) - (order.indexOf(b.name) + 1 || 999)) : null;
 if (ranked) ranked.forEach((p, k) => { p.rank = k; const dir = play.leave?.[p.name]; if (dir) { const l = Math.hypot(...dir) || 1; p.out = dir.map((v) => (v / l) * span * 0.45); } });
+// Taken apart, no two parts may still touch: parts that leave the same way would stay stacked, so a part whose box
+// still meets another's is pushed further along its own way, the one put on later first, until every box stands clear.
+{
+  const gap = span * 0.04, later = (p) => (p.rank ?? p.index);
+  parts.forEach((p) => { if (Math.hypot(...p.out) < 1e-6) { p.out = [0, 0, 0]; p.out[axis] = span * 0.2; } });
+  const meets = (p, q) => [0, 1, 2].every((k) => p.min[k] + p.out[k] < q.max[k] + q.out[k] + gap && q.min[k] + q.out[k] < p.max[k] + p.out[k] + gap);
+  for (let round = 0; round < 60; round++) {
+    let moved = false;
+    for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
+      const [p, q] = [parts[i], parts[j]];
+      if (!meets(p, q)) continue;
+      const m = later(p) >= later(q) ? p : q, l = Math.hypot(...m.out);
+      m.out = m.out.map((v) => v + (v / l) * span * 0.08);
+      moved = true;
+    }
+    if (!moved) break;
+  }
+}
 const STAGGER = 0.35;
 let built = null;
 const apartOf = (p) => {
