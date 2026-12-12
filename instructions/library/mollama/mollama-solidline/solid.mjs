@@ -208,7 +208,8 @@ export const engineeringFaults = (plan, facts, motion) => {
     const [a, b] = s.join.map(String);
     for (const n of [a, b]) if (!has.has(n)) faults.push(`The assembly joins ${a} and ${b}, but there is no part ${n}.`);
     if (!HOLDS.test(String(s.by || '').replace(/[_-]+/g, ' '))) faults.push(`The assembly joins ${a} and ${b} by ${s.by ? `"${s.by}"` : 'nothing'}: say what holds them (a screw, a pin, a fit, glue, a snap).`);
-    if (s.fastener && !has.has(String(s.fastener))) faults.push(`The assembly fastens ${a} and ${b} with ${s.fastener}, but there is no part ${s.fastener}: build it, or name the part that does.`);
+    // Glue, a fit, a weld or a snap holds without being a part of its own.
+    if (s.fastener && !has.has(String(s.fastener)) && !/^(?:glue|glued|adhesive|fit|press|press fit|interference|friction|weld|welded|solder|snap|clip|tape|magnet|thread|threaded|fixed|none)$/i.test(String(s.fastener).replace(/[_-]+/g, ' ').trim())) faults.push(`The assembly fastens ${a} and ${b} with ${s.fastener}, but there is no part ${s.fastener}: build it, or name the part that does.`);
   }
   for (const f of [].concat(roles.fasteners || [])) if (has.has(String(f)) && !assembly.some((s) => String(s?.fastener) === String(f) || (Array.isArray(s?.join) && s.join.map(String).includes(String(f))))) faults.push(`${f} is a fastener in the plan, but the assembly does not say what it holds.`);
   // The load path: from the base, through touching parts, joints and fixings, every part must be reached.

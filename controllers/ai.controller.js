@@ -5493,10 +5493,13 @@ export const solidPlanProblems = (plan, context = {}) => {
         const n = plainName(x?.name);
         if (!n) { out.push('Every part needs a name.'); continue; }
         if (!(String(x?.size ?? '').match(/\d/) || [x?.radius, x?.height, x?.length, x?.diameter].some((v) => Number(v) > 0))) out.push(`${x.name} has no size: give its size in mm.`);
+        // What a part sits on, in the model's own words ("block top", "cylinder top, screwed with 2 M3 screws", "none"): any
+        // planned part named in it counts, and nothing at all is the ground.
         const on = x?.sits_on ?? x?.on ?? (Array.isArray(x?.between) ? x.between[0] : x?.between);
-        if (on !== undefined && on !== null && on !== '' && !names.includes(plainName(on)) && !/^(?:ground|floor|table|desk|nothing)$/i.test(String(on))) out.push(`${x.name} sits on ${on}, which is not a planned part.`);
+        const onText = plainName(on), onPart = names.some((n) => n === onText || (' ' + onText + ' ').includes(' ' + n + ' '));
+        if (on !== undefined && on !== null && on !== '' && !onPart && !/^(?:ground|floor|table|desk|nothing|none|n a|null|-)$/i.test(onText)) out.push(`${x.name} sits on ${on}, which is not a planned part.`);
     }
-    if (parts.length > 1 && parts.filter((x) => (x?.sits_on ?? x?.on ?? x?.between) === undefined).length > 1) out.push('Say what each part sits on or goes between, all but the one at the bottom, so the parts are joined into one object.');
+    if (parts.length > 1 && parts.filter((x) => { const o = x?.sits_on ?? x?.on ?? x?.between; return o === undefined || o === null || /^(?:none|nothing|ground|floor|-|)$/i.test(String(o).trim()); }).length > 1) out.push('Say what each part sits on or goes between, all but the one at the bottom, so the parts are joined into one object.');
     for (const m of plan.moves || []) if (!names.includes(plainName(m?.part))) out.push(`The plan says ${m?.part} moves, but it is not a planned part.`);
     for (const l of plan.loads || []) if (!names.includes(plainName(l?.part))) out.push(`A load is on ${l?.part}, which is not a planned part.`);
     return out;
@@ -5524,7 +5527,7 @@ const SOLID_PARTS = {
             const unbuilt = (staged.parts || []).map((x) => x.name).filter((n) => !made2.has(plainName(n)) && ![...made2].some((m) => m.startsWith(plainName(n) + ' ')));
             if (unbuilt.length) return { content: `Nothing was built. The plan has ${unbuilt.join(', ')}, which the form does not make: give each a make step named as planned.`, failed: 'failed' };
         }
-        return buildSolid('form', { name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: input?.plan || (staged ? stagedAsPlan(staged) : undefined), form: made.spec }, context);
+        return buildSolid('form', { name: input?.name, save_to: input?.save_to, size: input?.size || staged?.size, plan: staged ? { ...stagedAsPlan(staged), ...(input?.plan && typeof input.plan === 'object' ? Object.fromEntries(Object.entries(input.plan).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length))) : {}) } : input?.plan, form: made.spec }, context);
     }
 };
 const SOLID_BUILD = {
@@ -8913,7 +8916,7 @@ const skillOwners = (chat, withFiles) => {
     return owners;
 };
 // The functions that start a skill's work. Each needs its skill's page read first; changes, reads and lookups do not.
-const FIRST_BUILDS = new Set(['solid_parts', 'solid_build', 'hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
+const FIRST_BUILDS = new Set(['solid_plan', 'solid_parts', 'solid_build', 'hairline_build', 'anatomy_build', 'cad_build', 'mech_run', 'art_build', 'visual_explainer_render']);
 // Build turns (study R7, R8): a skill that builds an object or a figure. Visual Explainer's page is left out, as it is a
 // default skill for ordinary explanations.
 const BUILD_FUNCTIONS = new Set([...FIRST_BUILDS].filter((fn) => fn !== 'visual_explainer_render'));
@@ -11566,7 +11569,7 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
         let skillAsked = false;
         let junkAsked = false;
         let lastWords = '';
-        let reasked = 0;
+        let reasked = 0, serviceRetries = 0;
         let evalCount = 0;
         let evalSeconds = 0;
         let totalMs = 0;
@@ -11841,6 +11844,18 @@ const runTurn = async ({ chat, body, userId, res, live }) => {
                             continue;
                         }
                         round += 1;
+                    }
+                    // An online service that fails or is busy in the middle of a reply is asked again, three times at most,
+                    // after a short wait, so minutes of work are not lost to one failed request.
+                    if (!gone && serviceRetries < 3 && ['PROVIDER_DOWN', 'PROVIDER_BUSY'].includes(mapOllamaError(error).code)) {
+                        serviceRetries += 1;
+                        reply.content = reply.content.slice(0, reply.content.length - said.length);
+                        write({ type: 'replace', text: reply.content });
+                        write({ type: 'note', text: 'The service did not answer. Trying again…' });
+                        await new Promise((resolve) => setTimeout(resolve, [3000, 8000, 20000][serviceRetries - 1]));
+                        round -= 1;
+                        correcting = true;
+                        continue;
                     }
                     // A small model sometimes writes a function call that Ollama cannot read, which ends the reply with
                     // an error. It is asked once more, as a second attempt usually comes out right.
